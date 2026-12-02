@@ -9,6 +9,10 @@
  */
 import path from "node:path";
 
+import { BadRequestException } from "sonamu";
+
+import { SD } from "../../../i18n/sd.generated";
+
 export const ANTIGRAVITY_PROVIDER = "antigravity";
 
 /** 유일한 등록 행 이름. (provider, name) unique index 가 싱글턴을 강제한다. */
@@ -58,6 +62,14 @@ export const ANTIGRAVITY_MODEL_EFFORTS = {
   "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
 } as const satisfies Record<AntigravityModel, readonly string[]>;
 
+/** 호출자가 고칠 수 있는 요청 오류(지원하지 않는 모델·effort). HTTP 400 으로 응답한다. */
+export class AntigravityRequestError extends BadRequestException {
+  constructor(message: string) {
+    super(SD("error.detail")(message));
+    this.name = "AntigravityRequestError";
+  }
+}
+
 export type AntigravityEffort = (typeof ANTIGRAVITY_MODEL_EFFORTS)[AntigravityModel][number];
 
 /** 미지정이면 기본 effort 를 쓴다. 표에 없는 값은 다른 effort 로 대체하지 않고 거부한다. */
@@ -69,7 +81,7 @@ export function resolveAntigravityEffort(
   const match = supported.find((level) => level === effort);
 
   if (match === undefined) {
-    throw new Error(
+    throw new AntigravityRequestError(
       `effort "${effort}" is not supported for ${ANTIGRAVITY_PROVIDER}/${model} (supported: ${supported.join(", ")})`,
     );
   }
@@ -110,7 +122,7 @@ export function assertSupportedAntigravityModel(model?: string): AntigravityMode
   const canonical = canonicalAntigravityModel(model);
 
   if (!isSupportedAntigravityModel(canonical)) {
-    throw new Error(
+    throw new AntigravityRequestError(
       `Unsupported antigravity model: ${model ?? "<default>"} (supported: ${ANTIGRAVITY_SUPPORTED_MODELS.join(", ")})`,
     );
   }

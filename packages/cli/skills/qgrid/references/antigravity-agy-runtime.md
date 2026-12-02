@@ -223,11 +223,11 @@ Each condition fails with a distinct message:
 | `agy` missing on PATH | `agy CLI not found on PATH; install the Antigravity CLI (...)` |
 | `agy` older than 1.5.8 | `agy <v> is older than the minimum supported 1.5.8; run \`agy update\`` |
 | Host not signed in | `agy is not signed in on this host; run \`agy\` interactively to sign in, then reconnect antigravity/local` |
-| Unsupported model | `Unsupported antigravity model: ...` |
+| Unsupported model (400) | `Unsupported antigravity model: ...` |
 | Tool attempt | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
 | Quota gate | `All antigravity tokens exceeded quota threshold: antigravity/local (threshold N%)` |
 | Wrong target name | `Active token not found: antigravity/...` |
-| Effort outside the model's table | `effort "max" is not supported for antigravity/gemini-4-hydrogen (supported: low, medium, high, xhigh)` |
+| Effort outside the model's table (400) | `effort "max" is not supported for antigravity/gemini-4-hydrogen (supported: low, medium, high, xhigh)` |
 | Unsafe host settings | `~/.gemini/antigravity-cli/settings.json is unsafe for qgrid: useG1Credits is true; ...` |
 | Wrong permission mode at spawn | `agy started with permission_mode "..."; qgrid requires "request-review" (...)` |
 | Invariant violation | `antigravity registration is invalid: active antigravity rows (...) break the singleton; exactly one row named antigravity/local is allowed; fix the tokens table and reconnect` |

@@ -143,6 +143,14 @@ describe("AntigravityDispatcher", () => {
     expect(runAgySessionMock).not.toHaveBeenCalled();
   });
 
+  it("지원하지 않는 모델·effort 는 호출자 오류(400)로 거부한다", async () => {
+    const d = ready();
+    await expect(d.generate(baseReq({ model: "antigravity/unknown" }))).rejects.toMatchObject({
+      statusCode: 400,
+    });
+    await expect(d.generate(baseReq({ effort: "max" }))).rejects.toMatchObject({ statusCode: 400 });
+  });
+
   it("effort 는 low/medium/high/xhigh 만 받고 나머지는 다른 값으로 뭉개지 않고 거부한다", async () => {
     const d = ready();
     for (const effort of ["minimal", "max", "ultra", ""]) {
