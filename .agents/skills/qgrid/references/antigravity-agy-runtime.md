@@ -80,8 +80,9 @@ The existing `(provider, name)` unique index enforces the singleton; no migratio
   (`onTokenRemoved`), reconcile replaces from active rows. Antigravity rows never trigger the
   Anthropic keepalive reschedule.
 - A proven sign-in failure (auth marker during the probe or a request) records
-  `reauth_required = true` through the shared auth-death path; the row stays active because it is
-  the provider's only token. Reconnect clears it.
+  `reauth_required = true` through the shared auth-death path. The next reconcile deactivates rows
+  with `reauth_required` (as for every provider). Reconnect clears the flag and, for a row
+  deactivated that way, turns it active again; a manually deactivated row stays inactive.
 
 ## Process Model And Isolation
 
@@ -143,6 +144,7 @@ agy --print=
   --effort <low|medium|high|xhigh>
   --print-timeout <ceil(timeoutMs/1000)>s
   --disable-slash-commands
+  --settings '{"toolPermission":"request-review","useG1Credits":false}'
 ```
 
 Child env is exactly `PATH`, `HOME`, `TMPDIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`. The
@@ -165,6 +167,7 @@ hidden: true
 mainAgent: true
 subagent: false
 inheritCustomizations: false
+excludeDefaultComponents: true
 tools:
   - finish
 ---
@@ -230,7 +233,7 @@ Each condition fails with a distinct message:
 | Invariant violation | `antigravity registration is invalid: active antigravity rows (...) break the singleton; exactly one row named antigravity/local is allowed; fix the tokens table and reconnect` |
 | Generic add / edit | `antigravity is registered through registerAntigravity (host agy sign-in), not addToken` / `antigravity/local cannot be renamed` |
 | Stray row at registration | `remove stray active antigravity token row(s) first: ... (only antigravity/local may exist)` |
-| OpenAI-only options (both cold-only routes, 400) | `Antigravity route does not support OpenAI-only option(s): verbosity, serviceTier` |
+| Options the route cannot carry (400) | `Antigravity route does not support option(s): verbosity, serviceTier` |
 
 An unauthenticated `agy -p` prints `Authentication required. Please visit the URL to log in:` and
 waits; qgrid detects that marker only on non-JSON stdout lines and on stderr (a JSON delta or result
