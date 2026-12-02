@@ -15,9 +15,17 @@ export type QgridOpenAIEffort = "low" | "medium" | "high" | "xhigh" | "max" | "u
  */
 export type QgridAnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
+/**
+ * Antigravity 경로(agy CLI `--effort`)의 reasoning effort. 어휘 밖의 값은 서버가 다른 값으로 뭉개지
+ * 않고 요청을 거부한다. 미지정이면 qgrid 기본 `low` 를 쓴다.
+ */
+export type QgridAntigravityEffort = "low" | "medium" | "high" | "xhigh";
+
 export type QgridOpenAIModel = Extract<QgridSupportedModel, `openai/${string}`>;
 
 export type QgridAnthropicModel = Extract<QgridSupportedModel, `anthropic/${string}`>;
+
+export type QgridAntigravityModel = Extract<QgridSupportedModel, `antigravity/${string}`>;
 
 type QgridCommonProviderConfig = {
   serverUrl?: string;
@@ -100,8 +108,15 @@ export type QgridAnthropicProviderConfig = QgridCommonProviderConfig & {
   defaultEffort?: QgridAnthropicEffort;
 };
 
+export type QgridAntigravityProviderConfig = QgridCommonProviderConfig & {
+  defaultEffort?: QgridAntigravityEffort;
+};
+
 /** `qgrid()` 는 모델 ID prefix 로 오버로드되므로 보통 provider 별 타입이 추론된다. */
-export type QgridProviderConfig = QgridOpenAIProviderConfig | QgridAnthropicProviderConfig;
+export type QgridProviderConfig =
+  | QgridOpenAIProviderConfig
+  | QgridAnthropicProviderConfig
+  | QgridAntigravityProviderConfig;
 
 type QgridCommonProviderOptions = {
   /**
@@ -159,15 +174,34 @@ export type QgridAnthropicProviderOptions = QgridCommonProviderOptions & {
 };
 
 /**
- * `providerOptions.qgrid` 의 공용 타입. AI SDK 의 providerOptions 는 모델과 연결되지 않은 JSON
- * 레코드라 여기서는 두 provider 타입의 union 이다. provider 를 아는 호출자는
- * `QgridOpenAIProviderOptions` / `QgridAnthropicProviderOptions` 를 직접 쓰는 편이 정확하다.
+ * `providerOptions.qgrid` — Antigravity(agy CLI, Gemini) 모델용. 등록이 하나뿐이라 `tokenName` 은
+ * `antigravity/local` 만 유효하다. 텍스트 입력만 받고 `thinking: false` 는 서버가 거부한다.
  */
-export type QgridProviderOptions = QgridOpenAIProviderOptions | QgridAnthropicProviderOptions;
+export type QgridAntigravityProviderOptions = QgridCommonProviderOptions & {
+  /** reasoning 깊이. 미지정이면 qgrid 기본 low. 어휘 밖의 값은 서버가 거부한다. */
+  effort?: QgridAntigravityEffort;
+  /**
+   * qgrid 서버의 agy 프로세스 제한(ms). Anthropic `timeoutMs` 와 같은 규칙(양의 정수, 최대 30분,
+   * 기본 240초)이며 non-stream HTTP 전송 예산도 같은 방식으로 60초 더 길게 잡힌다.
+   */
+  timeoutMs?: number;
+};
+
+/**
+ * `providerOptions.qgrid` 의 공용 타입. AI SDK 의 providerOptions 는 모델과 연결되지 않은 JSON
+ * 레코드라 여기서는 provider 타입들의 union 이다. provider 를 아는 호출자는
+ * `QgridOpenAIProviderOptions` / `QgridAnthropicProviderOptions` / `QgridAntigravityProviderOptions`
+ * 를 직접 쓰는 편이 정확하다.
+ */
+export type QgridProviderOptions =
+  | QgridOpenAIProviderOptions
+  | QgridAnthropicProviderOptions
+  | QgridAntigravityProviderOptions;
 
 /** SDK 내부용: 어느 provider 옵션이든 읽을 수 있게 합친 형태. 패키지 밖으로 내보내지 않는다. */
 export type QgridResolvedProviderOptions = Omit<QgridOpenAIProviderOptions, "effort"> &
-  Omit<QgridAnthropicProviderOptions, "effort"> & { effort?: string };
+  Omit<QgridAnthropicProviderOptions, "effort"> &
+  Omit<QgridAntigravityProviderOptions, "effort"> & { effort?: string };
 
 /**
  * OpenAI cache affinity 좌표(구 codex thread 좌표)
@@ -276,6 +310,8 @@ export type QgridSupportedModel =
   | "anthropic/claude-opus-5-5"
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
+  // Antigravity(agy CLI) 가 서비스하는 Gemini base slug. effort 는 providerOptions.qgrid.effort 로 고른다.
+  | "antigravity/gemini-4-hydrogen"
   | QgridGrokModel;
 
 /** Observed image response values. Usage is response-level and appears on the first image only. */

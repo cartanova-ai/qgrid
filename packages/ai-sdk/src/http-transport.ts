@@ -71,7 +71,9 @@ export function createQgridRequestTransport(
   modelId: QgridSupportedModel,
   timeoutMs?: number,
 ): QgridRequestTransport | undefined {
-  if (!modelId.startsWith("anthropic/")) return undefined;
+  // 서버가 CLI 프로세스를 돌리는 경로(Anthropic Claude Code, Antigravity agy)만 서버 제한보다 긴
+  // 전송 예산이 필요하다. 나머지 직접 전송 경로는 Undici 기본값을 쓴다.
+  if (!modelId.startsWith("anthropic/") && !modelId.startsWith("antigravity/")) return undefined;
 
   const options = anthropicTransportOptions(timeoutMs);
 

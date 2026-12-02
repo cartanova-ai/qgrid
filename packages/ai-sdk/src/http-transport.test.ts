@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   anthropicTransportOptions,
+  closeQgridRequestTransport,
+  createQgridRequestTransport,
   qgridFetch,
   toQgridTransportError,
 } from "./http-transport";
@@ -161,5 +163,19 @@ describe("qgrid HTTP transport", () => {
         serverUrl: "http://localhost:44900",
       }),
     ).toBe(error);
+  });
+});
+
+describe("createQgridRequestTransport provider scope", () => {
+  it("서버가 CLI 프로세스를 돌리는 Anthropic/Antigravity 만 확장 전송 예산을 받는다", async () => {
+    expect(createQgridRequestTransport("openai/gpt-6-luna", 600_000)).toBeUndefined();
+    const anthropic = createQgridRequestTransport("anthropic/claude-opus-5", 600_000);
+    const antigravity = createQgridRequestTransport("antigravity/gemini-4-hydrogen", 600_000);
+    expect(anthropic?.timeoutMs).toBe(660_000);
+    expect(antigravity?.timeoutMs).toBe(660_000);
+    await Promise.all([
+      closeQgridRequestTransport(anthropic),
+      closeQgridRequestTransport(antigravity),
+    ]);
   });
 });

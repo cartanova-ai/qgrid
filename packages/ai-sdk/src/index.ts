@@ -31,6 +31,8 @@ import {
   type QueryOutput,
   type QgridAnthropicModel,
   type QgridAnthropicProviderConfig,
+  type QgridAntigravityModel,
+  type QgridAntigravityProviderConfig,
   type QgridGrokModel,
   type QgridInputPart,
   type QgridOpenAIModel,
@@ -403,7 +405,12 @@ async function deriveCacheAffinityKey(
   modelId: QgridSupportedModel,
   sessionKey?: string,
 ): Promise<string | undefined> {
-  if (!sessionKey || modelId.startsWith("anthropic/")) return undefined;
+  // Anthropic(Claude Code)과 Antigravity(agy)는 매 요청 새 프로세스에 전체 history 를 재생하는
+  // cold-only 경로라 affinity 키가 뜻이 없다.
+  if (!sessionKey || modelId.startsWith("anthropic/") || modelId.startsWith("antigravity/")) {
+    return undefined;
+  }
+
   const bytes = new TextEncoder().encode(`${CACHE_AFFINITY_NAMESPACE}\0${modelId}\0${sessionKey}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
 
@@ -519,6 +526,10 @@ export function qgrid(
 export function qgrid(
   modelId: QgridAnthropicModel,
   config?: QgridAnthropicProviderConfig,
+): LanguageModelV3;
+export function qgrid(
+  modelId: QgridAntigravityModel,
+  config?: QgridAntigravityProviderConfig,
 ): LanguageModelV3;
 export function qgrid(modelId: QgridGrokModel, config?: QgridGrokProviderConfig): LanguageModelV3;
 export function qgrid(
@@ -1128,6 +1139,10 @@ export type {
   QgridAnthropicModel,
   QgridAnthropicProviderConfig,
   QgridAnthropicProviderOptions,
+  QgridAntigravityEffort,
+  QgridAntigravityModel,
+  QgridAntigravityProviderConfig,
+  QgridAntigravityProviderOptions,
   QgridDecisionModel,
   QgridGrokModel,
   QgridGrokSpeechModel,
