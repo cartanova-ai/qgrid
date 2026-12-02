@@ -8,6 +8,7 @@
  *
  * @see https://platform.openai.com/docs/pricing
  * @see https://platform.claude.com/docs/en/about-claude/pricing
+ * @see https://ai.google.dev/gemini-api/docs/pricing
  */
 
 import { GROK_USD_PER_TICK } from "../grok/grok-constants";
@@ -413,6 +414,18 @@ export function grokReportedCost(reportedTicks: number | undefined): GrokMediaCo
     : { costUsd: usdFromGrokTicks(reportedTicks), costSource: "provider", ticks: reportedTicks };
 }
 
+// ── Antigravity (Gemini via agy) ────────────────────────────────────
+//
+// 구독 경로라 실제 청구액은 아니지만, 다른 provider 와 같은 축에서 비교하기 위해 Gemini API 공개
+// Standard 단가를 적용한다. 출처: https://ai.google.dev/gemini-api/docs/pricing (2026-12-01 확인)
+//  - Gemini 4 Hydrogen: $1.50/$7.50(thinking 포함), cache read $0.075, 1M 컨텍스트 단일 단가.
+// cache write(storage 과금)는 agy usage 가 보고하지 않으므로 단가를 두지 않는다.
+const ANTIGRAVITY_COSTS = new Map<string, ModelCosts>(
+  Object.entries({
+    "gemini-4-hydrogen": { inputTokens: 1.5, outputTokens: 7.5, cachedInputTokens: 0.075 },
+  }),
+);
+
 /** Codex 백엔드가 이 모델에 허용하는 최대 effort. 카탈로그에 없는 모델은 xhigh 까지다. */
 export function openaiModelMaxEffort(model: string): OpenAIEffort {
   return OPENAI_COSTS.get(model)?.maxEffort ?? "xhigh";
@@ -425,6 +438,7 @@ export function getModelCosts(model: string): ModelCosts {
     OPENAI_COSTS.get(normalizedModel) ??
     ANTHROPIC_COSTS.get(normalizedModel) ??
     GROK_COSTS.get(normalizedModel) ??
+    ANTIGRAVITY_COSTS.get(normalizedModel) ??
     DEFAULT_COSTS
   );
 }

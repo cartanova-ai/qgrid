@@ -35,6 +35,8 @@ export const TOKEN_IDENTITY_KEYS = {
   anthropic: "accountUuid",
   openai: "accountId",
   grok: "userId",
+  // 싱글턴 등록 행(antigravity/local)이라 계정 식별자가 없다. 출처 판별자를 키로 둔다.
+  antigravity: "authSource",
 } as const satisfies Record<ProviderId, string>;
 
 export type TokenIdentityKey = (typeof TOKEN_IDENTITY_KEYS)[ProviderId];
@@ -187,6 +189,25 @@ class TokenModelClass extends BaseModelClass<
   ): Promise<TokenSubsetMapping[T] | undefined> {
     const { qb } = this.getSubsetQueries(subset);
     qb.where("tokens.active", true);
+    qb.where("tokens.provider", provider);
+    qb.where("tokens.name", name);
+
+    const result = await this.executeSubsetQuery({
+      subset,
+      qb,
+      params: { num: 1, page: 1, queryMode: "list" },
+    });
+
+    return result.rows[0];
+  }
+
+  /** active 여부와 무관한 (provider, name) 조회. unique index 가 있어 최대 한 행이다. */
+  async findByProviderAndName<T extends TokenSubsetKey>(
+    subset: T,
+    provider: string,
+    name: string,
+  ): Promise<TokenSubsetMapping[T] | undefined> {
+    const { qb } = this.getSubsetQueries(subset);
     qb.where("tokens.provider", provider);
     qb.where("tokens.name", name);
 

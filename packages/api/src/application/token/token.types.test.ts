@@ -53,3 +53,21 @@ describe("TokenSaveParams", () => {
     ).toThrow();
   });
 });
+
+describe("AntigravityCredentials", () => {
+  it("secret 없는 Keychain 판별자만 허용한다", () => {
+    const parsed = TokenSaveParams.parse({
+      provider: "antigravity",
+      credentials: { authSource: "system-keychain" },
+      name: "antigravity/local",
+    });
+    expect(parsed.credentials).toEqual({ authSource: "system-keychain" });
+    expect(() =>
+      TokenSaveParams.parse({
+        provider: "antigravity",
+        credentials: { authSource: "file" },
+        name: "antigravity/local",
+      }),
+    ).toThrow();
+  });
+});

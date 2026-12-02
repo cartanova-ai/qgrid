@@ -35,7 +35,7 @@ export interface ClaudeStreamJsonLine {
   };
 }
 
-function userInputToText(input: Array<UserInput>): string {
+export function userInputToText(input: Array<UserInput>): string {
   return input.flatMap((i) => (i.type === "text" ? [i.text] : [])).join("\n");
 }
 
@@ -70,7 +70,7 @@ function responseItemText(item: ResponseItem): string {
     .join("\n");
 }
 
-function flattenColdHistory(coldHistory: Array<JsonValue>): string {
+export function flattenColdHistory(coldHistory: Array<JsonValue>): string {
   const parts: Array<string> = [];
 
   for (const raw of coldHistory) {
