@@ -322,30 +322,13 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
   const s = status.data;
   const problem = antigravityProblem(token, s);
 
-  const cliLabel =
-    s?.cli === undefined || s.cli === null
-      ? "agy 확인 중"
-      : s.cli.kind === "missing"
-        ? "agy 없음"
-        : `agy ${s.cli.version}`;
-
-  const signedIn =
-    s?.quota?.kind === "ok"
-      ? "로그인 확인"
-      : s?.quota?.kind === "auth_required"
-        ? "로그인 필요"
-        : null;
-
   // 차단하지 않는 전역 설정 경고(permissions.allow 등). 문제 문장과 별개로 작게 노출한다.
   const settingsWarnings = s?.cli?.kind === "ok" ? s.cli.settingsWarnings : [];
 
+  // 다른 provider 카드와 같은 모양을 유지한다. agy 버전·로그인 상태는 조치가 필요할 때만 problem 으로
+  // 보여 준다. 요금제는 agy 가 공식 출력으로 내려 주지 않아 배지를 두지 않는다(2026-12-02 확인).
   return (
     <div className="space-y-1.5 py-1">
-      <p className="text-[10px] text-sand-500">
-        {cliLabel}
-        {signedIn ? ` · ${signedIn}` : ""}
-        {s && s.inFlight > 0 ? ` · 실행 중 ${s.inFlight}` : ""}
-      </p>
       {!token.active ? (
         <p className="text-[11px] text-sand-400">Inactive — antigravity/* 요청이 거부됩니다.</p>
       ) : usage.isLoading ? (
