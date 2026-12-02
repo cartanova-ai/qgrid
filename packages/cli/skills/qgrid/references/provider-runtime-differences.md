@@ -1,6 +1,6 @@
 # Provider Runtime Differences
 
-Use this reference when comparing OpenAI, Anthropic, and Grok behavior, debugging provider-specific bugs, or reviewing cross-provider changes. Sources: `packages/api/src/utils/providers/{openai,anthropic,grok}/*`, `packages/api/src/application/qgrid/qgrid.dispatcher.ts`, and `references/grok-runtime.md`.
+Use this reference when comparing OpenAI, Anthropic, Grok, and Antigravity behavior, debugging provider-specific bugs, or reviewing cross-provider changes. Sources: `packages/api/src/utils/providers/{openai,anthropic,grok}/*`, `packages/api/src/application/qgrid/qgrid.dispatcher.ts`, and `references/grok-runtime.md`.
 
 | Topic | OpenAI via Codex | Anthropic via Claude Code | Grok via grok-build fingerprint |
 |---|---|---|---|
@@ -27,6 +27,30 @@ Use this reference when comparing OpenAI, Anthropic, and Grok behavior, debuggin
 | Streaming close | `AbortSignal` cancels selection or active transport | Abort kills the fresh child process | `AbortSignal` cancels selection or active SSE; success requires `response.completed` |
 | Media/voice | Standalone Codex Images, realtime STT/TTS, GPT-Live conversations, and native Decisions | Explicitly unsupported | Image generation/editing, async video URL jobs, STT, and TTS on `api.x.ai` |
 
+## Antigravity via agy
+
+The fourth route shares the Anthropic cold-only shape (fresh spawn, full-history replay, schema
+contract as system text, no coordinate replay) but differs in these ways. Details live in
+`antigravity-agy-runtime.md`.
+
+| Topic | Antigravity via agy |
+|---|---|
+| Process lifetime | Fresh `agy --print= --input-format stream-json` process per request |
+| Registration | Exactly one row `antigravity/local`; login is the host's `agy` Keychain sign-in, no secret in qgrid |
+| Token selection | None; the single registration or a distinct error (unregistered vs inactive vs invalid: two active rows or a non-canonical name fail closed) |
+| Model routing | `antigravity/<base slug>`; qgrid sends base slug + `--effort` (never the `-low/-medium/-high` slug) |
+| Effort vocabulary | `low`, `medium`, `high`, `xhigh`; anything else is rejected, not dropped |
+| Unsupported options | `verbosity`, `reasoningSummary`, `serviceTier`, image generation, `webSearch`, `thinking: false` fail with 400 |
+| System prompt | Per-request agent file in the isolated cwd's `.agents/agents/qgrid-<uuid>/agent.md` (`tools: [finish]`, `inheritCustomizations: false`, `excludeDefaultComponents: true`) |
+| Built-in tools | Not disableable; prompt is sent only after `init.permission_mode = request-review`, and any `step_type: "tool"` event aborts the request |
+| Structured output | Prompt contract only; `--json-schema` is not used (permission gate denies the result tool) |
+| Usage | `inputTokens = input_tokens + cache_read_tokens`, `cachedInputTokens = cache_read_tokens`, reasoning = `thinking_tokens`, no cache write |
+| Quota | `/usage` Gemini buckets (weekly on the tested account; a five-hour bucket is reported when a plan exposes it), most-used window gates, 60-second cache |
+| Cost source | qgrid price table (public Gemini API prices), `pricing_table` |
+| Host settings | `useG1Credits: true` or `toolPermission ≠ request-review` in `~/.gemini/antigravity-cli/settings.json` fails registration and generation closed; `permissions.allow` warns |
+| Cancellation | Abort/timeout kills the child and deletes the agent file |
+| Image input/output | Text only; the SDK drops user images with a warning and image generation is rejected |
+
 ## Routing contract
 
 Provider routing happens in `packages/api/src/application/qgrid/qgrid.dispatcher.ts`.
@@ -34,6 +58,7 @@ Provider routing happens in `packages/api/src/application/qgrid/qgrid.dispatcher
 - `openai/<model>` routes to `OpenAIDispatcher`.
 - `anthropic/<model>` routes to `AnthropicDispatcher`.
 - `grok/<model>` routes to `GrokDispatcher`.
+- `antigravity/<model>` routes to `AntigravityDispatcher` through the same cold-only branch as Anthropic.
 - models without provider prefix produce "Direct LLM API fallback not implemented".
 
 Do not silently route prefix-less Claude model names such as `claude-sonnet-4-6` to Anthropic. Tests intentionally guard against this.
@@ -53,6 +78,6 @@ All three providers return `GenerateResult` with:
 
 `qgrid.dispatcher.ts` maps this into `QueryOutput`, applies tool-call emulation, calculates fallback cost, and keeps the legacy `QgridThreadCoord` response shape for opaque OpenAI cache affinity.
 
-OpenAI and Grok receive strictified output schemas from `buildStrictOutputSchema`; Anthropic receives the original schema as prompt text.
+OpenAI and Grok receive strictified output schemas from `buildStrictOutputSchema`; Anthropic and Antigravity receive the original schema as prompt text and only have its syntax validated.
 
 Tool calling uses qgrid's shared action-envelope path. It is not native provider tool execution on any public route (`packages/api/src/application/qgrid/qgrid.dispatcher.ts`, `tool-emulation.ts`).

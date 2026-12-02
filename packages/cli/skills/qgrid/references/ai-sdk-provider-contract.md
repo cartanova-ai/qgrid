@@ -36,7 +36,7 @@ Main files:
 `qgrid(modelId, config)` supports:
 
 - `serverUrl`: default `process.env.QGRID_URL`, then `http://localhost:44900`.
-- `defaultEffort`: default `low`. `qgrid()` is overloaded on the model id prefix, so this is typed `QgridOpenAIEffort` (`low | medium | high | xhigh | max | ultra`) for `openai/*` and `QgridAnthropicEffort` (`low | medium | high | xhigh | max`) for `anthropic/*`.
+- `defaultEffort`: default `low`. `qgrid()` is overloaded on the model id prefix, so this is typed `QgridOpenAIEffort` (`low | medium | high | xhigh | max | ultra`) for `openai/*`, `QgridAnthropicEffort` (`low | medium | high | xhigh | max`) for `anthropic/*`, and `QgridAntigravityEffort` (`low | medium | high | xhigh`) for `antigravity/*`.
 - `projectName`: default `process.env.QGRID_PROJECT_NAME`.
 
 Strongly recommend setting `QGRID_PROJECT_NAME` in the environment for real workloads. The config-level `projectName` override is valid, but the env var is the preferred project-wide default. It is stored as `request_logs.project_name` and makes high-volume request logs usable: operators can filter by project/workflow, identify which task produced which request, compare token/cache/cost/TTFT metrics by workload, and debug noisy callers without scanning prompts manually.
@@ -70,18 +70,19 @@ Do not write `providerOptions: { ... } satisfies QgridProviderOptions`: the expo
 
 Language-model `providerOptions.qgrid` supports:
 
-- `tokenName`: strict active-token targeting for both providers. Include the provider prefix and
+- `tokenName`: strict active-token targeting for every provider. Include the provider prefix and
   match it to the model (`anthropic/yds` with `anthropic/*`, for example). Missing, inactive, or
   over-threshold targets fail without falling back to another token. An explicitly empty value is
-  rejected by the SDK before transport; omission keeps weighted round-robin routing.
+  rejected by the SDK before transport; omission keeps weighted round-robin routing. On
+  `antigravity/*` the only valid value is `antigravity/local`.
 - `logger`: request-log switch. Omitted or `true` is the default and enables qgrid logging; `false` guarantees that generation creates zero qgrid request-log rows.
-- `sessionKey`: source for model-scoped opaque OpenAI prompt-cache affinity. Disabled for Anthropic models.
+- `sessionKey`: source for model-scoped opaque OpenAI prompt-cache affinity. Disabled for Anthropic and Antigravity models (both are fresh-spawn, cold-only routes).
 - `thinking`: optional boolean for both providers. Omission preserves existing model behavior. True enables thinking with the normal request effort → config `defaultEffort` → default resolution; it does not guarantee thinking tokens on every response. False ignores both efforts, including in request logging, and rejects unsupported or unverified model/runtime combinations. Generate, stream, tool continuation, and structured output carry the same boolean. Update SDK and server together: older servers can ignore the field. No `defaultThinking` or public `effort: "none"` is exposed. Haiku/Sonnet 5.5 off requires Claude Code >=2.1.295; Sonnet uses `between_tools` and may retain thinking blocks between tools.
-- `effort`: provider-specific vocabulary. OpenAI (ChatGPT-subscription Codex route): `low | medium | high | xhigh | max | ultra`, where GPT-6 Astra, GPT-6 Sol, GPT-5.6 Sol, and Terra support `ultra`, and GPT-6 Luna and GPT-5.6 Luna support through `max`; `ultra` is accepted where supported but sent to the backend as `max` because qgrid does not run Codex sub-agent delegation; `none`/`minimal` are not public effort values; use `thinking: false` for verified off-capable models. Anthropic (Claude Code `--effort`): `low | medium | high | xhigh | max`. The server resolves the value per provider and model (`providers/common/effort.ts`): anything outside the provider set, or above the Codex model's supported maximum, is silently dropped and treated as unspecified. With thinking omitted, Anthropic falls back to qgrid's default `low`; OpenAI omits `reasoning.effort` so the backend default applies. With `thinking: true`, OpenAI explicitly falls back to `low` for absent or unsupported effort, including raw API requests. With `thinking: false`, both providers ignore caller/default effort and apply their off policy instead. Invalid effort itself produces no error or metadata, only a debug log; unsupported thinking-off requests still fail explicitly. Use `QgridOpenAIProviderOptions` / `QgridAnthropicProviderOptions` for provider-typed `satisfies`; `QgridProviderOptions` is their union.
+- `effort`: provider-specific vocabulary. OpenAI (ChatGPT-subscription Codex route): `low | medium | high | xhigh | max | ultra`, where GPT-6 Astra, GPT-6 Sol, GPT-5.6 Sol, and Terra support `ultra`, and GPT-6 Luna and GPT-5.6 Luna support through `max`; `ultra` is accepted where supported but sent to the backend as `max` because qgrid does not run Codex sub-agent delegation; `none`/`minimal` are not public effort values; use `thinking: false` for verified off-capable models. Anthropic (Claude Code `--effort`): `low | medium | high | xhigh | max`. The server resolves the value per provider and model (`providers/common/effort.ts`): anything outside the provider set, or above the Codex model's supported maximum, is silently dropped and treated as unspecified. With thinking omitted, Anthropic falls back to qgrid's default `low`; OpenAI omits `reasoning.effort` so the backend default applies. With `thinking: true`, OpenAI explicitly falls back to `low` for absent or unsupported effort, including raw API requests. With `thinking: false`, both providers ignore caller/default effort and apply their off policy instead. Invalid effort itself produces no error or metadata, only a debug log; unsupported thinking-off requests still fail explicitly. Antigravity (agy `--effort`): `low | medium | high | xhigh`; unlike the other routes a value outside that set is rejected with an error rather than dropped, and `thinking: false` is rejected because agy has no off switch. Use `QgridOpenAIProviderOptions` / `QgridAnthropicProviderOptions` / `QgridAntigravityProviderOptions` for provider-typed `satisfies`; `QgridProviderOptions` is their union.
 - `verbosity`: OpenAI/Codex route only.
 - `reasoningSummary`: OpenAI/Codex route only.
 - `serviceTier`: OpenAI/Codex route only.
-- `timeoutMs`: Anthropic server-side Claude Code process timeout in milliseconds. It must be a positive integer no greater than 30 minutes and defaults to 240 seconds. For non-stream `generateText`, the SDK derives request-scoped Undici `headersTimeout` and `bodyTimeout` values as `timeoutMs + 60_000` without changing the process-global dispatcher. That request goes through undici's own `fetch`, from the same package as its `Agent`; see `references/decision-rationale.md`.
+- `timeoutMs`: server-side CLI process timeout in milliseconds for the Anthropic (Claude Code) and Antigravity (agy) routes. It must be a positive integer no greater than 30 minutes and defaults to 240 seconds. For non-stream `generateText`, the SDK derives request-scoped Undici `headersTimeout` and `bodyTimeout` values as `timeoutMs + 60_000` without changing the process-global dispatcher. That request goes through undici's own `fetch`, from the same package as its `Agent`; see `references/decision-rationale.md`.
 - `fallbackModels`: deprecated, ignored compatibility field. The provider emits a standard unsupported-option warning when supplied; remove it from callers. It is not Claude Code's upstream Fable safety-refusal fallback.
 
 `imageGeneration` and `imageGenerationOptions` are not public SDK options. Language-model generation and streaming reject either key before transport, directing callers to `generateImage` with `qgrid.image()`. Use flat `QgridImageProviderOptions`; do not add deprecated language-model shims for the removed fields.
@@ -249,9 +250,11 @@ Usage maps qgrid standard usage into AI SDK V3 usage:
 - `inputTokens.noCache = max(input - cacheRead - cacheWrite, 0)`
 - `outputTokens.total = output_tokens`
 
-## Anthropic sessionKey guard
+## Anthropic and Antigravity sessionKey guard
 
-Do not store or replay `sessionKey` affinity coordinates for `anthropic/*` models. Anthropic fresh-spawn runtime uses its own prefix-cache behavior.
+Do not store or replay `sessionKey` affinity coordinates for `anthropic/*` or `antigravity/*` models. Both fresh-spawn runtimes replay full history and have no qgrid-managed cache affinity.
+
+The supported Antigravity id is `antigravity/gemini-4-hydrogen` (a base slug; pick the effort tier through `providerOptions.qgrid.effort`). The route takes text only: the SDK drops user images with a warning, as on `anthropic/*`.
 
 ## Logger integration
 

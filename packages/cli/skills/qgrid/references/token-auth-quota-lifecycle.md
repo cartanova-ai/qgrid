@@ -10,6 +10,7 @@ Use this reference before changing token storage, OAuth flows, token activation,
 - Anthropic OAuth flow
 - OpenAI OAuth and refresh flow
 - Grok OAuth, refresh, and quota flow
+- Antigravity singleton registration
 - Token sync and reconcile
 - Provider runtime consequences
 - Quota threshold semantics
@@ -32,7 +33,7 @@ Use this reference before changing token storage, OAuth flows, token activation,
 
 `tokens` stores:
 
-- `provider`: provider string such as `openai` or `anthropic`.
+- `provider`: provider string such as `openai`, `anthropic`, `grok`, or `antigravity`.
 - `credentials`: JSONB credentials.
 - `name`: display/logging name.
 - `active`: whether provider dispatchers may use it.
@@ -88,6 +89,14 @@ Grok credentials (`packages/api/src/utils/providers/grok/grok-types.ts`):
   sessionId: string;
   agentId: string;
   subscriptionTier?: string;
+}
+```
+
+Antigravity credentials (no secret; the login lives in the server host's `agy` Keychain):
+
+```ts
+{
+  authSource: "system-keychain";
 }
 ```
 
@@ -194,6 +203,41 @@ Quota and spending controls use two proxy reads (`grok-quota.ts`, `grok-dispatch
 
 The observed weekly billing window begins at subscription start, not a calendar boundary (`docs/diagnosis/2026-10-16-grok-live-probe.md`). Quota exhaustion blocks only the affected request class until period end (one-hour fallback); a fresh below-threshold billing read clears blocks (`grok-dispatcher.ts`).
 
+## Antigravity Singleton Registration
+
+Antigravity has no OAuth flow in qgrid. The operator signs into `agy` on the server host, then the
+dashboard's "Register Antigravity" calls `QgridFrame.registerAntigravity()`:
+
+1. `agy --version` must be present and at least the minimum version (no auto-install or upgrade), and
+   the host's `~/.gemini/antigravity-cli/settings.json` must not set `useG1Credits: true` or a
+   `toolPermission` other than `request-review` (fail-closed; `permissions.allow` only warns).
+2. The read-only `agy -p "/usage" --output-format json` probe must succeed; an "Authentication
+   required" marker means the host is not signed in and the call fails with re-login guidance.
+3. No stray active `antigravity/*` row may exist (400 naming the rows) — registration never papers
+   over an invariant violation.
+4. The fixed row `(antigravity, antigravity/local)` is created, or updated in place with
+   `reauth_required = false` when it already exists ("reconnect"). The `(provider, name)` unique
+   index makes a second row with that name impossible; the generic `addToken` rejects
+   `provider = antigravity` and `updateToken` rejects renaming the row or setting
+   `weight`/`keepaliveEnabled` on it, so the singleton holds on every write path.
+
+Row semantics: `active` and `quota_threshold` behave as for other providers; `weight` has no
+routing meaning; the name is not editable. The account-identity key for this provider is
+`authSource`, which every row shares, so the singleton is also the dedup key. A proven sign-in
+failure during a probe or request records `reauth_required = true` through the shared auth-death
+path; reconnecting clears it. `QgridFrame.antigravityStatus()` exposes the row plus live
+CLI/settings/sign-in/quota state and any `invalidReason` for the dashboard card. The subscriber
+replaces the dispatcher's single registration on active INSERT/UPDATE, marks it inactive on inactive
+rows, and clears it on DELETE; more than one active row or a non-canonical active name makes the
+dispatcher fail closed until reconcile sees a valid set. On restart the dispatcher also reads the
+fixed row regardless of `active`, so an inactive registration is reported as inactive, not missing.
+Antigravity changes never reschedule the Anthropic keepalive.
+
+Quota threshold uses every Gemini bucket from `/usage` (`100 - remaining%` of the most-used
+window; weekly on the tested account, five-hour reported when a plan exposes it), cached 60 seconds.
+Lookup failure is fail-open; a sign-in or CLI failure from the probe is fail-closed. See
+`antigravity-agy-runtime.md` for the full runtime contract.
+
 ## Token Sync And Reconcile
 
 On server start, qgrid creates PostgreSQL triggers for `tokens_changed`.
@@ -298,7 +342,7 @@ When a refresh fails in a way that only re-login can fix, qgrid removes the toke
 
 `tokenName` addresses one exact token instead of letting the router choose. It is resolved at the qgrid frame boundary into the dispatcher's existing `preferredTokenId`, so dispatchers stay provider-neutral and no second targeting contract exists.
 
-- Resolution requires an active token matching both provider and name. The provider is read from the name prefix (`anthropic/yds`), and `tokens` carries a `(provider, name)` unique index so the address is unambiguous.
+- Resolution requires an active token matching both provider and name. The provider is read from the name prefix (`anthropic/yds`), and `tokens` carries a `(provider, name)` unique index so the address is unambiguous. For Antigravity only `antigravity/local` is a valid address; any other `antigravity/...` name is rejected instead of ignored.
 - A targeted request never falls back. Missing, inactive, or over-threshold targets fail rather than silently serving from another account — the whole point of addressing a token is that the answer comes from that account.
 - Targeted selection does not consume weighted round-robin state. Without that guarantee, background targeting such as keepalive would skew the token distribution of ordinary traffic.
 - Targeting is distinct from cache affinity. Affinity sets `preferredTokenId` as a preference and still falls back when the token is ineligible; explicit targeting adds `requirePreferredToken` so the same field becomes strict. The Anthropic path only ever receives explicit targeting — affinity coordinates are not forwarded there, so making it strict cannot break affinity behavior.

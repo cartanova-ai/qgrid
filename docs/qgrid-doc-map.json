@@ -52,12 +52,14 @@
         "packages/api/src/utils/providers/grok/grok-dispatcher.ts",
         "packages/api/src/utils/providers/grok/grok-oauth.ts",
         "packages/api/src/utils/providers/grok/grok-media-client.ts",
-        "packages/api/src/utils/providers/grok/grok-voice-client.ts"
+        "packages/api/src/utils/providers/grok/grok-voice-client.ts",
+        "packages/api/src/utils/providers/antigravity/antigravity-dispatcher.ts"
       ],
       "skill": [
         "packages/cli/skills/qgrid/references/openai-codex-runtime.md",
         "packages/cli/skills/qgrid/references/anthropic-claude-code-runtime.md",
-        "packages/cli/skills/qgrid/references/grok-runtime.md"
+        "packages/cli/skills/qgrid/references/grok-runtime.md",
+        "packages/cli/skills/qgrid/references/antigravity-agy-runtime.md"
       ],
       "notion": {
         "title": "Provider 런타임",
