@@ -1,3 +1,7 @@
+import {
+  ANTIGRAVITY_MODEL_EFFORTS,
+  isSupportedAntigravityModel,
+} from "../../utils/providers/antigravity/antigravity-constants";
 import { ANTHROPIC_EFFORTS, OPENAI_EFFORTS } from "../../utils/providers/common/effort";
 import {
   getModelCosts,
@@ -31,6 +35,11 @@ function efforts(id: string): string[] {
   if (provider === "anthropic") return [...ANTHROPIC_EFFORTS];
 
   if (provider === "grok") return GROK_REASONING_EFFORTS.toReversed();
+
+  if (provider === "antigravity") {
+    return isSupportedAntigravityModel(model) ? [...ANTIGRAVITY_MODEL_EFFORTS[model]] : [];
+  }
+
   const max = OPENAI_EFFORTS.indexOf(openaiModelMaxEffort(model));
 
   return OPENAI_EFFORTS.slice(0, max + 1);
@@ -54,7 +63,8 @@ function textModel(id: string, available: boolean): CatalogTextModel {
       fastMultiplier: openaiFastMultiplier(id),
     },
     efforts: efforts(id),
-    imageInput: providerOf(id) !== "anthropic",
+    // agy -p 경로는 텍스트 입력만 받는다.
+    imageInput: providerOf(id) !== "anthropic" && providerOf(id) !== "antigravity",
   };
 }
 

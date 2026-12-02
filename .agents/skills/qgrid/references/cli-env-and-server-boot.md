@@ -10,9 +10,10 @@ Use this reference for qgrid startup, configuration, and runtime-facing environm
 
 When npm reports a newer `@cartanova/qgrid-cli`, including patch releases, the CLI installs that exact resolved version and restarts from the updated binary. Do not use a moving `@latest` install target for this path; exact versions avoid stale pnpm global project ranges. The npm lookup and global install are best-effort: a registry/package-manager outage is logged prominently and boot continues on the current qgrid version. A successful install is still verified against the exact resolved version before restart.
 
-The CLI checks one runtime CLI at startup and only warns when it is missing (it does not install it):
+The CLI checks runtime CLIs at startup and only warns when one is missing (it does not install them):
 
 - `claude` (Claude Code), required for Anthropic tokens. OpenAI and Grok tokens need no local CLI: qgrid calls their backends directly.
+- `agy` (Antigravity CLI), optional, for the `antigravity/local` registration. The server boots without it; the Antigravity dispatcher itself rejects a missing or older-than-minimum `agy` with an install or `agy update` hint.
 
 ## CLI database env vars
 
@@ -85,7 +86,8 @@ When helping a user set up qgrid locally, check for `QGRID_PROJECT_NAME` or conf
    2. Starts `TokenSubscriber` for LISTEN/NOTIFY plus periodic reconcile.
    3. Starts `OpenAIDispatcher` and `AnthropicDispatcher`.
    4. Constructs `GrokRefreshCoordinator`, `GrokMediaClient`, and `GrokVoiceClient`, injects them into `GrokDispatcher`, starts it, then reconciles Grok tokens (`packages/api/src/sonamu.config.ts`).
-   5. Logs server URL and provider readiness counts.
+   5. Starts `AntigravityDispatcher`, which loads the `antigravity/local` row, sweeps stale `qgrid-*` agent files, and checks `agy` in the background.
+   6. Logs server URL and provider readiness counts.
 
 On shutdown, it stops provider dispatchers and the token subscriber.
 

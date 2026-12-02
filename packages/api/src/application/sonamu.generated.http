@@ -582,6 +582,19 @@ Content-Type: application/json
 
 ###
 
+POST {{baseUrl}}/api/qgrid/registerAntigravity
+Content-Type: application/json
+
+{}
+
+###
+
+GET {{baseUrl}}/api/qgrid/antigravityStatus
+	?
+Content-Type: application/json
+
+###
+
 POST {{baseUrl}}/api/qgrid/oauthStart
 Content-Type: application/json
 

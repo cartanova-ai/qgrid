@@ -59,6 +59,7 @@ const PROVIDER_LABELS = new Map([
   ["openai", "OpenAI"],
   ["anthropic", "Anthropic"],
   ["grok", "Grok"],
+  ["antigravity", "Antigravity"],
 ]);
 
 // dispatcher 원문 에러(NO_OPENAI_WORKERS 등)와, 토큰 0개라 부팅이 끝나지 않는 환경의
@@ -69,6 +70,11 @@ function humanizeError(
   tokens: ChatTokenOption[] | undefined,
 ): string {
   const missing = tokens !== undefined && providerTokenMissing(tokens, provider);
+
+  // Antigravity 는 토큰 추가가 아니라 서버 호스트 agy 계정 등록이다. 안내 문구를 따로 둔다.
+  if (/No active antigravity\/local registration/i.test(message)) {
+    return "Antigravity 등록이 없거나 비활성 상태입니다. Tokens 페이지에서 Register Antigravity 를 눌러 서버 호스트의 agy 계정을 등록·활성화해주세요.";
+  }
 
   const noTokenError =
     /NO_OPENAI_WORKERS|no ready openai workers|no anthropic tokens available/i.test(message);

@@ -94,6 +94,12 @@ Choose by affected area:
 | Anthropic model constants/1M suffix | `packages/api/src/utils/providers/anthropic/anthropic-constants.test.ts` |
 | Anthropic quota parser | `packages/api/src/utils/providers/anthropic/anthropic-quota.test.ts` |
 | shared cost accounting | `packages/api/src/utils/providers/common/model-cost.test.ts` |
+| Antigravity CLI check, host settings gate, `/usage` parser and Gemini buckets, child env | `packages/api/src/utils/providers/antigravity/agy-cli.test.ts` |
+| Antigravity stream-json parsing (fixture-backed), init/permission mode, auth marker, usage mapping, tool-step detection | `packages/api/src/utils/providers/antigravity/agy-stream-adapter.test.ts` |
+| Antigravity spawn args, agent file lifecycle, init-gated stdin, timeout/abort/tool abort | `packages/api/src/utils/providers/antigravity/agy-session.test.ts` |
+| Antigravity singleton fail-closed, cold start, model effort table, most-used quota bucket | `packages/api/src/utils/providers/antigravity/antigravity-dispatcher.test.ts`, `antigravity-quota.test.ts` |
+| Antigravity registration, generic token API guards, targeting, weekly usage row | `packages/api/src/application/qgrid/qgrid.frame.test.ts` |
+| Antigravity routing and unsupported-option rejection (400) | `packages/api/src/application/qgrid/qgrid.dispatcher.test.ts` |
 | TTFT tracker | `packages/api/src/utils/providers/common/ttft.test.ts` |
 
 Run focused Vitest files from the owning package when possible, then broaden if the change crosses package boundaries.
@@ -102,7 +108,7 @@ Run focused Vitest files from the owning package when possible, then broaden if 
 
 Real-provider E2E requires a prepared isolated qgrid server, a registered token, and explicit opt-in. It consumes subscription quota; do not run it against production as part of routine checks. Never report mocked tests as live-provider verification.
 
-The default entry point is `packages/ai-sdk/e2e/e2e.ts` (`mise exec -- pnpm --dir packages/ai-sdk e2e`). It checks text, streaming, and tool-plus-structured output, and follows each returned `requestLogId` to the persisted parent and steps. Set `QGRID_REAL_PROVIDER_ACCEPTANCE=1`, `QGRID_URL`, and `QGRID_MODEL` explicitly. A comma-separated model list explicitly selects multiple provider runs. Each run uses a unique project label; no production logs are deleted. Exact prose, token counts, costs, and timing are not acceptance criteria.
+The default entry point is `packages/ai-sdk/e2e/e2e.ts` (`mise exec -- pnpm --dir packages/ai-sdk e2e`). It checks text, streaming, and tool-plus-structured output, and follows each returned `requestLogId` to the persisted parent and steps. Set `QGRID_REAL_PROVIDER_ACCEPTANCE=1`, `QGRID_URL`, and `QGRID_MODEL` explicitly. A comma-separated model list explicitly selects multiple provider runs. Each run uses a unique project label; no production logs are deleted. For Antigravity, pass `QGRID_MODEL=antigravity/gemini-4-hydrogen` against a server whose host is signed into `agy` with `antigravity/local` registered and active. Exact prose, token counts, costs, and timing are not acceptance criteria.
 
 CI runs the DB-free tests plus existing package and empty-DB boot checks. Live E2E remains an explicit command; unavailable credentials or infrastructure mean unverified, not passed.
 
@@ -259,6 +265,48 @@ OpenAI `ImageGenerationError` kinds:
 `re-login required`:
 
 - Anthropic usage refresh failed and qgrid could not recover with stored refresh token.
+
+Antigravity:
+
+`No active antigravity/local registration`:
+
+- The fixed row is missing or inactive. Register from the dashboard or toggle it active.
+
+`agy is not signed in on this host`:
+
+- The read-only `/usage` probe or a request saw the CLI's authentication prompt. Sign in with `agy` on the server host (same user/HOME as the qgrid process) and press Reconnect; the row's `reauth_required` clears on success.
+
+`agy CLI not found on PATH` / `agy X is older than the minimum supported ...`:
+
+- Install or update the Antigravity CLI on the host (`agy update`). qgrid never does this itself. `which agy` can resolve to a wrapper script (for example a terminal app's shim) before the real binary; the server uses whatever `agy` its own PATH finds.
+
+`~/.gemini/antigravity-cli/settings.json is unsafe for qgrid: ...`:
+
+- The host's global agy settings enable paid credit fallback (`useG1Credits`) or a non-default `toolPermission`. Fix the file on the host (qgrid never edits it) and press Reconnect.
+
+`antigravity registration is invalid: ...`:
+
+- More than one active antigravity row, or an active row not named `antigravity/local`. Deactivate or delete the stray rows; the next subscriber event or reconcile clears the state.
+
+`effort "..." is not supported for antigravity/<model>`:
+
+- The model's effort table (`ANTIGRAVITY_MODEL_EFFORTS`) is stricter than the vocabulary. Compare it with `agy models` on the serving host.
+
+`Unsupported antigravity model: ...`:
+
+- The model is not in `ANTIGRAVITY_SUPPORTED_MODELS`. The upstream catalog changes without notice (Gemini 3.x disappeared by 2026-12-01); run `agy models` on the host and update the constants, catalog group, SDK union, and pricing together.
+
+`Antigravity route does not support option(s): ...` (400):
+
+- `verbosity`, `reasoningSummary`, `serviceTier`, image generation, `webSearch`, or `thinking: false` were sent to an `antigravity/*` model. The route rejects them instead of silently dropping them.
+
+`agy attempted to call tool "..."`:
+
+- Isolation violation: the model emitted a tool step. The request was aborted before any output was accepted. Check the agent file contract (`tools: [finish]`) and the CLI version.
+
+`agy session closed without result`:
+
+- The child exited without a `result` event. The message carries the exit code and stderr; check the model/effort combination and the CLI version.
 
 ## Debugging Rules
 

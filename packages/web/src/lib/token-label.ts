@@ -1,6 +1,7 @@
 import { type TokenCredentials } from "@/services/token/token.types";
 
 export function maskAccessToken(credentials: TokenCredentials): string {
+  if (!("accessToken" in credentials)) return "system keychain";
   const token = credentials.accessToken;
 
   if (!token) return "—";

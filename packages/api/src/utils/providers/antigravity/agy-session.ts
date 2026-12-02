@@ -1,0 +1,382 @@
+/**
+ * agy-session — 요청마다 fresh `agy` spawn 과 요청별 agent 파일(시스템 프롬프트)로 한 턴을 실행한다.
+ * 운영자 전역 hooks.json 은 agent 프론트매터로 막을 수 없어 여전히 로드된다(잔여 위험).
+ * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
+ */
+import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import { MAX_QUERY_TIMEOUT_MS } from "../../../application/qgrid/qgrid.types";
+import { type JsonValue, type UserInput } from "../common/provider-types";
+import { createTtftTracker } from "../common/ttft";
+import {
+  AGY_AUTH_REQUIRED_MARKER,
+  agyChildEnv,
+  AntigravityAuthRequiredError,
+  ensureAntigravityCwd,
+  isSpawnMissingError,
+  missingCliError,
+} from "./agy-cli";
+import { buildAgyUserMessage, serializeAgyUserMessage } from "./agy-input";
+import {
+  type AgyStreamResult,
+  type AgyStreamState,
+  handleAgyStreamLine,
+} from "./agy-stream-adapter";
+import {
+  ANTIGRAVITY_AGENT_NAME_PREFIX,
+  ANTIGRAVITY_AGENT_TOOLS,
+  ANTIGRAVITY_AGY_COMMAND,
+  ANTIGRAVITY_REQUIRED_PERMISSION_MODE,
+  ANTIGRAVITY_SESSION_SETTINGS,
+  antigravityAgentsDir,
+  type AntigravityEffort,
+  type AntigravityModel,
+} from "./antigravity-constants";
+
+/** agy 가 request-review 가 아닌 권한 모드로 떴다. 프롬프트를 보내기 전에 끊는다. */
+export class AntigravityPermissionModeError extends Error {
+  readonly code = "ANTIGRAVITY_PERMISSION_MODE" as const;
+  constructor(readonly permissionMode: string | null) {
+    super(
+      `agy started with permission_mode ${permissionMode === null ? "<missing>" : JSON.stringify(permissionMode)}; qgrid requires "${ANTIGRAVITY_REQUIRED_PERMISSION_MODE}" (check toolPermission in ~/.gemini/antigravity-cli/settings.json)`,
+    );
+    this.name = "AntigravityPermissionModeError";
+  }
+}
+
+export class AntigravityIsolationError extends Error {
+  readonly code = "ANTIGRAVITY_ISOLATION_VIOLATION" as const;
+  constructor(readonly toolName: string) {
+    super(
+      `agy attempted to call tool "${toolName}"; qgrid model calls must not use tools, so the request was aborted`,
+    );
+    this.name = "AntigravityIsolationError";
+  }
+}
+
+/**
+ * 호출자 system 앞에 항상 붙는 서문. 도구 스키마는 `finish` 만 남지만 모델이 도구 사용을 시도하지 않게
+ * 명시한다. 서문 없이 스키마 계약만 주면 모델이 run_command/list_dir 를 시도한다.
+ */
+export const ANTIGRAVITY_NO_TOOLS_PREAMBLE = [
+  "You are answering through the qgrid proxy on behalf of an API caller.",
+  "You have no tools available: never call any tool, never read or write files, never run commands,",
+  "and never ask the user a question. Answer the request directly in a single response.",
+].join("\n");
+
+export function makeAgentName(): string {
+  return `${ANTIGRAVITY_AGENT_NAME_PREFIX}${randomUUID()}`;
+}
+
+/** agent.md 본문. 프론트매터 값은 고정 ASCII 라 YAML 이스케이프가 필요 없다. */
+export function buildAgentDefinition(agentName: string, system?: string): string {
+  const frontmatter = [
+    "---",
+    `name: ${agentName}`,
+    "description: qgrid proxy model call (auto-generated per request, removed on completion)",
+    "hidden: true",
+    "mainAgent: true",
+    "subagent: false",
+    "inheritCustomizations: false",
+    // 기본 프롬프트 섹션과 내장 도구를 뺀다.
+    "excludeDefaultComponents: true",
+    "tools:",
+    ...ANTIGRAVITY_AGENT_TOOLS.map((tool) => `  - ${tool}`),
+    "---",
+  ].join("\n");
+
+  const body =
+    system && system.trim().length > 0
+      ? `${ANTIGRAVITY_NO_TOOLS_PREAMBLE}\n\n${system}`
+      : ANTIGRAVITY_NO_TOOLS_PREAMBLE;
+
+  return `${frontmatter}\n\n# Core Instructions\n\n${body}\n`;
+}
+
+export function buildAgyArgs(opts: {
+  agentName: string;
+  model: AntigravityModel;
+  effort: AntigravityEffort;
+  timeoutMs: number;
+}): Array<string> {
+  return [
+    // stdin stream-json 입력을 쓰는 print 모드. 프롬프트 인자는 비운다.
+    "--print=",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--agent",
+    opts.agentName,
+    "--model",
+    opts.model,
+    "--effort",
+    opts.effort,
+    "--print-timeout",
+    `${Math.max(1, Math.ceil(opts.timeoutMs / 1000))}s`,
+    // 프롬프트 안의 `/skill ...` 이 슬래시 명령·스킬로 확장되지 않게 한다.
+    "--disable-slash-commands",
+    "--settings",
+    JSON.stringify(ANTIGRAVITY_SESSION_SETTINGS),
+  ];
+}
+
+export function agentDirFor(agentsDir: string, agentName: string): string {
+  return path.join(agentsDir, agentName);
+}
+
+export const AGENT_DIR_MODE = 0o700;
+export const AGENT_FILE_MODE = 0o600;
+
+/** 호출자 system 프롬프트 전문이 들어가므로 소유자 전용 권한으로 쓴다. umask 에 좌우되지 않게 chmod 로 고정한다. */
+export function writeAgentFile(agentsDir: string, agentName: string, content: string): string {
+  const dir = agentDirFor(agentsDir, agentName);
+  mkdirSync(dir, { recursive: true, mode: AGENT_DIR_MODE });
+  chmodSync(dir, AGENT_DIR_MODE);
+  const file = path.join(dir, "agent.md");
+  writeFileSync(file, content, { mode: AGENT_FILE_MODE });
+  chmodSync(file, AGENT_FILE_MODE);
+
+  return dir;
+}
+
+export function removeAgentDir(agentsDir: string, agentName: string): void {
+  try {
+    rmSync(agentDirFor(agentsDir, agentName), { recursive: true, force: true });
+  } catch {
+    // best-effort. 남으면 다음 기동의 sweep 이 지운다.
+  }
+}
+
+/**
+ * 비정상 종료(서버 crash 등)로 남은 `qgrid-*` agent 디렉토리를 지운다. 같은 호스트의 다른 qgrid
+ * 인스턴스가 지금 쓰고 있을 수 있어 요청 최대 시간의 2배보다 오래된 것만 지운다.
+ */
+export function sweepStaleAgentDirs(
+  agentsDir: string = antigravityAgentsDir(),
+  maxAgeMs = 2 * MAX_QUERY_TIMEOUT_MS,
+  now: number = Date.now(),
+): Array<string> {
+  let entries: Array<string>;
+
+  try {
+    entries = readdirSync(agentsDir);
+  } catch {
+    return [];
+  }
+
+  const removed: Array<string> = [];
+
+  for (const entry of entries) {
+    if (!entry.startsWith(ANTIGRAVITY_AGENT_NAME_PREFIX)) continue;
+    const dir = path.join(agentsDir, entry);
+
+    try {
+      if (now - statSync(dir).mtimeMs < maxAgeMs) continue;
+      rmSync(dir, { recursive: true, force: true });
+      removed.push(entry);
+    } catch {
+      // 다른 인스턴스가 동시에 지웠거나 권한 문제 — 무시.
+    }
+  }
+
+  return removed;
+}
+
+export interface AgySessionRequest {
+  model: AntigravityModel;
+  effort: AntigravityEffort;
+  system?: string;
+  timeoutMs: number;
+  coldHistory?: Array<JsonValue>;
+  input: Array<UserInput>;
+  abortSignal?: AbortSignal;
+}
+
+export interface AgySessionResult extends AgyStreamResult {
+  agentName: string;
+  ttftMs: number | null;
+}
+
+export interface AgySessionDeps {
+  spawn?: typeof nodeSpawn;
+  agentsDir?: string;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  command?: string;
+}
+
+const STDERR_CAP = 4096;
+
+/**
+ * agy 세션 한 턴을 실행한다.
+ * @param onDelta agent_response text_delta(스트리밍 델타). 비스트림 호출은 no-op 을 넘긴다.
+ */
+export function runAgySession(
+  req: AgySessionRequest,
+  onDelta: (text: string) => void,
+  deps: AgySessionDeps = {},
+): Promise<AgySessionResult> {
+  const spawn = deps.spawn ?? nodeSpawn;
+  const command = deps.command ?? ANTIGRAVITY_AGY_COMMAND;
+  const agentsDir = deps.agentsDir ?? antigravityAgentsDir(deps.cwd);
+  const agentName = makeAgentName();
+
+  const args = buildAgyArgs({
+    agentName,
+    model: req.model,
+    effort: req.effort,
+    timeoutMs: req.timeoutMs,
+  });
+
+  const stdinPayload = serializeAgyUserMessage(
+    buildAgyUserMessage({ coldHistory: req.coldHistory, input: req.input }),
+  );
+
+  return new Promise<AgySessionResult>((resolve, reject) => {
+    if (req.abortSignal?.aborted) {
+      reject(new Error("aborted"));
+
+      return;
+    }
+
+    const cwd = ensureAntigravityCwd(deps.cwd);
+    // agent 파일은 spawn 직전에 쓴다. 이미 취소된 요청에는 쓰지 않는다(위 abort 검사).
+    writeAgentFile(agentsDir, agentName, buildAgentDefinition(agentName, req.system));
+    const cleanupAgent = () => removeAgentDir(agentsDir, agentName);
+
+    let child: ChildProcess;
+
+    try {
+      child = spawn(command, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        cwd,
+        env: deps.env ?? agyChildEnv(),
+      });
+    } catch (e) {
+      cleanupAgent();
+      reject(
+        isSpawnMissingError(e) ? missingCliError() : e instanceof Error ? e : new Error(String(e)),
+      );
+
+      return;
+    }
+
+    let settled = false;
+    let buffer = "";
+    let stderrBuf = "";
+    const state: AgyStreamState = {};
+    const ttftTracker = createTtftTracker();
+    const onTrackedDelta = ttftTracker.wrapDelta(onDelta);
+    const stderrSuffix = () => (stderrBuf.trim() ? ` — stderr: ${stderrBuf.trim()}` : "");
+    let cleanupAbort: (() => void) | undefined;
+
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanupAbort?.();
+      cleanupAgent();
+      fn();
+    };
+
+    const fail = (error: Error, kill = true) =>
+      settle(() => {
+        if (kill) child.kill();
+        reject(error);
+      });
+
+    const timer = setTimeout(() => {
+      fail(new Error(`agy session timeout after ${req.timeoutMs / 1000}s`));
+    }, req.timeoutMs);
+
+    const onAbort = () => fail(new Error("aborted"));
+    cleanupAbort = () => req.abortSignal?.removeEventListener("abort", onAbort);
+    req.abortSignal?.addEventListener("abort", onAbort, { once: true });
+
+    child.stderr?.on("data", (d: Buffer) => {
+      stderrBuf = (stderrBuf + d.toString()).slice(-STDERR_CAP);
+
+      if (stderrBuf.includes(AGY_AUTH_REQUIRED_MARKER)) fail(new AntigravityAuthRequiredError());
+    });
+
+    // init 은 stdin 을 읽기 전에 나온다. 프롬프트는 init 이 permission_mode 를 증명한 뒤에만 보내, 운영자
+    // 설정이 도구를 자동 승인하는 모드면 모델이 무엇을 받기 전에 끊는다. 그 전에 닫히면 close 핸들러가 실패를 보고한다.
+    let stdinSent = false;
+
+    const sendPrompt = () => {
+      if (stdinSent) return;
+      stdinSent = true;
+      ttftTracker.markStart();
+      child.stdin?.write(stdinPayload);
+      child.stdin?.end();
+    };
+
+    child.stdout?.on("data", (d: Buffer) => {
+      if (settled) return;
+      buffer += d.toString();
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+
+      for (const line of lines) {
+        const outcome = handleAgyStreamLine(line, onTrackedDelta, state);
+
+        if (outcome.type === "none") continue;
+
+        if (outcome.type === "init") {
+          if (outcome.permissionMode !== ANTIGRAVITY_REQUIRED_PERMISSION_MODE) {
+            fail(new AntigravityPermissionModeError(outcome.permissionMode));
+
+            return;
+          }
+
+          sendPrompt();
+          continue;
+        }
+
+        if (outcome.type === "tool") {
+          fail(new AntigravityIsolationError(outcome.toolName));
+
+          return;
+        }
+
+        if (outcome.type === "auth_required") {
+          fail(new AntigravityAuthRequiredError());
+
+          return;
+        }
+
+        // result: 프로세스는 곧 스스로 종료한다. Anthropic 경로와 같이 종료를 기다리지 않는다.
+        settle(() =>
+          resolve({
+            ...outcome.result,
+            agentName,
+            ttftMs: ttftTracker.value(),
+          }),
+        );
+
+        return;
+      }
+    });
+
+    child.on("close", (code) => {
+      fail(
+        new Error(`agy session closed without result (exit ${code ?? "null"})${stderrSuffix()}`),
+        false,
+      );
+    });
+    child.on("error", (err) => {
+      fail(
+        isSpawnMissingError(err) ? missingCliError() : new Error(`agy spawn error: ${err.message}`),
+        false,
+      );
+    });
+
+    child.stdin?.on("error", () => {
+      // 자식이 먼저 죽으면 EPIPE 가 난다. close/error 핸들러가 실패를 보고한다.
+    });
+  });
+}

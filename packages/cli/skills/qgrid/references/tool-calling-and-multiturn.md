@@ -274,7 +274,12 @@ Anthropic/Claude Code:
   validates the `{"result": ...}` envelope and maps `tool_call` to qgrid `tool-call` content.
 - Violations fail honestly — no tolerant fallback (medpath 13.5k corruption precedent).
 
-In both providers, native provider tools are not the public abstraction. The public abstraction is AI SDK tools plus qgrid structured-output emulation.
+Antigravity/agy:
+
+- Same text contract as Anthropic: the envelope is appended to the agent body (system channel), the reply is fence-stripped and decoded by `parseEnvelope`.
+- `--json-schema` is not used and Antigravity's own tools are never exposed; a tool step from the CLI aborts the request.
+
+In every provider, native provider tools are not the public abstraction. The public abstraction is AI SDK tools plus qgrid structured-output emulation.
 
 ## Applying Emulated Tool Calls
 

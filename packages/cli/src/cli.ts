@@ -31,6 +31,14 @@ const RUNTIME_CLI_DEPENDENCIES = [
     missingReason: "Anthropic tokens require Claude Code.",
     installGuide: "https://code.claude.com/docs/en/setup",
   },
+  {
+    // 선택 기능이다. 없거나 오래되면 서버가 Antigravity 등록·요청만 안내와 함께 거부한다.
+    command: "agy",
+    label: "Antigravity CLI (then sign in with `agy`)",
+    missingReason:
+      "Antigravity registration (antigravity/* models) needs the agy CLI on this host.",
+    installGuide: "https://antigravity.google/docs/cli",
+  },
 ] as const;
 
 function commandVersion(command: string, env: NodeJS.ProcessEnv = process.env): string | null {

@@ -11,6 +11,7 @@ Do not copy these notes blindly into implementation. Use them to find the releva
 - OpenAI/Codex runtime
 - Anthropic/Claude Code runtime
 - Grok (xAI subscription) runtime
+- Antigravity/agy runtime
 - Token sync and quota thresholds
 - Weighted token routing
 - Request logs, metrics, and dashboard
@@ -178,6 +179,25 @@ Key decisions:
 - **D8 — preserve tool emulation:** Grok remains on qgrid's shared strict action-envelope tool contract. The provider can emit native function calls, but qgrid callers continue to receive the same emulated AI SDK multi-step lifecycle as the other routes.
 
 Current implementation evidence is in `grok-constants.ts`, `grok-dispatcher.ts`, `grok-oauth.ts`, `grok-media-client.ts`, `packages/api/src/application/qgrid/qgrid.frame.ts`, and `qgrid.dispatcher.ts`. See `references/grok-runtime.md` for operational details and unverified gaps.
+
+## Antigravity/agy Runtime
+
+Sources:
+
+- `packages/api/src/utils/providers/antigravity/__fixtures__/README.md` (2026-09-04 measurements on agy 1.1.23)
+- `references/antigravity-agy-runtime.md`
+
+Key decisions:
+
+- The prefix is `antigravity/*` because it names the runtime (agy), not the model vendor. V1 serves Gemini base slugs only (currently `gemini-4-hydrogen`); Antigravity-hosted Claude/GPT models are out of scope.
+- Runtime choice (user decision 2026-12-01): the agy-spawn route was revived on top of 2.23 instead of the Google OAuth direct-HTTP branch (`codex/antigravity-direct-http`). The Antigravity terms page (undated) read on 2026-12-01 differed from the 2026-11-30 read and now explicitly allows headless `agy` and calling it from another harness, but still prohibit using its OAuth credentials outside the official runtime (which the direct-HTTP route does), using the harness as a raw model proxy, and pooling one entitlement across users. Running agy as a shared qgrid backend remains a provider-policy risk the operator accepts; the enforcement stated in the terms is suspension of Antigravity access with an appeal path, not of the whole Google account.
+- One registration per host (`antigravity/local`), persisted as a normal `tokens` row so active/threshold/reauth/logging attribution reuse existing machinery. The OAuth secret stays in the host's `agy` Keychain; qgrid never reads it, and a shared database cannot make the row portable across hosts.
+- The system prompt travels as a per-request agent file because `--agent` takes only a name and agy has no system-prompt flag. On 1.1.23 only the global `~/.gemini/config/agents/` directory worked in `-p` mode; since 1.2.11 the file lives under the isolated cwd's `.agents/agents/` instead, so the operator's HOME is untouched (re-measured 2026-12-02). Files are removed on every exit path and stale ones swept at boot.
+- Built-in tools and default prompt sections are removed with `excludeDefaultComponents: true` (1.2.1+; input fell from 3,676 to 463 tokens on 1.5.22), keeping `tools: [finish]` because the turn cannot end without it. The tool-step abort remains as a backstop, and every spawn forces `toolPermission: request-review` and `useG1Credits: false` through session `--settings`; that flag first appears in agy 1.5.8, which sets the minimum supported version.
+- Structured output uses the SON-532 prompt contract, not `--json-schema`: under the default headless permission mode the CLI's `finish` result tool is denied, leaving `structured_output` null after four wasted turns.
+- Effort comes from one per-model table (`gemini-4-hydrogen`: `low | medium | high | xhigh`, xhigh added with Gemini 4 Hydrogen on agy 1.2.3) and is rejected with a plain error listing the supported values rather than coerced when out of vocabulary; models are base slugs with `--effort` because the CLI rejects suffixed slugs combined with `--effort`.
+- Options the route cannot carry (`verbosity`, `reasoningSummary`, `serviceTier`, image generation, `webSearch`, `thinking: false`) fail with 400 instead of being dropped (user decision 2026-09-08). The Anthropic route keeps its existing behavior.
+- Cost uses the public Gemini API price table (user decision 2026-09-04) so dashboard totals stay comparable across providers. The model list is hardcoded and went stale within three months (Gemini 3.x → Gemini 4 Hydrogen); a live `agy models` catalog is a possible follow-up.
 
 ## Token Sync And Quota Thresholds
 

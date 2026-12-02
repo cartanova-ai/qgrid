@@ -41,7 +41,7 @@ describe("runtime CLI dependency check", () => {
     vi.restoreAllMocks();
   });
 
-  it("claude가 있으면 버전만 확인하고 설치·업데이트하지 않는다", () => {
+  it("claude·agy가 있으면 버전만 확인하고 설치·업데이트하지 않는다", () => {
     execFileSyncMock.mockReturnValue("1.2.3 (Claude Code)\n" as never);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -50,11 +50,11 @@ describe("runtime CLI dependency check", () => {
     const invocations = execFileSyncMock.mock.calls.map(([command, args]) =>
       [command, ...(args ?? [])].join(" "),
     );
-    expect(invocations).toEqual(["claude --version"]);
+    expect(invocations).toEqual(["claude --version", "agy --version"]);
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("claude가 없으면 설치하지 않고 경고만 한다", () => {
+  it("claude·agy가 없으면 설치하지 않고 경고만 한다", () => {
     execFileSyncMock.mockImplementation(() => {
       throw new Error("ENOENT");
     });
@@ -62,7 +62,8 @@ describe("runtime CLI dependency check", () => {
 
     warnMissingRuntimeCliDependencies();
 
-    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
+    expect(execFileSyncMock).toHaveBeenCalledTimes(2);
     expect(warn.mock.calls.join("\n")).toContain("claude CLI not found");
+    expect(warn.mock.calls.join("\n")).toContain("agy CLI not found");
   });
 });

@@ -48,7 +48,29 @@ export const GrokCredentials = z.object({
 
 export type GrokCredentials = z.infer<typeof GrokCredentials>;
 
-export const TokenCredentials = z.union([AnthropicCredentials, OpenAICredentials, GrokCredentials]);
+// Antigravity 는 secret 을 저장하지 않는다. OAuth 토큰은 서버 호스트의 `agy` Keychain 로그인에만 있고,
+// 이 행은 "등록됨/활성/임계치/재인증 상태" 의 원본이다. `/usage` 가 계정 식별자를 주지 않아 판별자만 둔다.
+export const AntigravityCredentials = z.object({
+  authSource: z.literal("system-keychain"),
+});
+
+export type AntigravityCredentials = z.infer<typeof AntigravityCredentials>;
+
+/** access/refresh token 을 직접 보관하는 OAuth provider(OpenAI, Anthropic, Grok). */
+export const OAuthTokenCredentials = z.union([
+  AnthropicCredentials,
+  OpenAICredentials,
+  GrokCredentials,
+]);
+
+export type OAuthTokenCredentials = z.infer<typeof OAuthTokenCredentials>;
+
+export const TokenCredentials = z.union([
+  AnthropicCredentials,
+  OpenAICredentials,
+  GrokCredentials,
+  AntigravityCredentials,
+]);
 
 export type TokenCredentials = z.infer<typeof TokenCredentials>;
 

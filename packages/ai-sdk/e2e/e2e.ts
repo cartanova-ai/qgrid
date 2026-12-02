@@ -5,7 +5,12 @@ import { randomUUID } from "node:crypto";
 import { generateText, Output, isStepCount, streamText, tool } from "ai";
 import { z } from "zod";
 
-import { qgrid, type QgridAnthropicModel, type QgridOpenAIModel } from "../src/index";
+import {
+  qgrid,
+  type QgridAnthropicModel,
+  type QgridAntigravityModel,
+  type QgridOpenAIModel,
+} from "../src/index";
 
 async function main() {
   assert.equal(
@@ -17,7 +22,7 @@ async function main() {
   const models = process.env.QGRID_MODEL?.split(",").map((model) => model.trim());
   assert.ok(serverUrl, "Set QGRID_URL to an isolated test server");
   assert.ok(
-    models?.length && models.every((model) => /^(openai|anthropic)\/.+/.test(model)),
+    models?.length && models.every((model) => /^(openai|anthropic|antigravity)\/.+/.test(model)),
     "Set QGRID_MODEL to an explicit provider/model (comma-separated for multiple models)",
   );
   const projectName = `qgrid-e2e-${randomUUID()}`;
@@ -74,7 +79,9 @@ async function main() {
     const config: { serverUrl: string; projectName: string } = { serverUrl, projectName };
     const model = modelId.startsWith("openai/")
       ? qgrid(modelId as QgridOpenAIModel, config)
-      : qgrid(modelId as QgridAnthropicModel, config);
+      : modelId.startsWith("antigravity/")
+        ? qgrid(modelId as QgridAntigravityModel, config)
+        : qgrid(modelId as QgridAnthropicModel, config);
     console.log(`\n${modelId} (${projectName})`);
 
     const text = await generateText({ model, prompt: "Give a short greeting.", maxRetries: 0 });

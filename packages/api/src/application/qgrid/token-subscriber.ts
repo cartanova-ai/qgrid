@@ -5,7 +5,11 @@ import { z } from "zod";
 
 import { type TokenSubsetA } from "../sonamu.generated";
 import { TokenModel } from "../token/token.model";
-import { AnthropicCredentials, OpenAICredentials } from "../token/token.types";
+import {
+  AnthropicCredentials,
+  AntigravityCredentials,
+  OpenAICredentials,
+} from "../token/token.types";
 import { type QgridDispatcherClass } from "./qgrid.dispatcher";
 import { type SubscriberStatus } from "./qgrid.types";
 
@@ -25,6 +29,14 @@ function openAICredentialsOf(row: CredentialRow): OpenAICredentials | undefined 
   const parsed = OpenAICredentials.safeParse(row.credentials);
 
   if (!parsed.success) logger.warn(`skipping token ${row.name}: credentials are not OpenAI`);
+
+  return parsed.data;
+}
+
+function antigravityCredentialsOf(row: CredentialRow): AntigravityCredentials | undefined {
+  const parsed = AntigravityCredentials.safeParse(row.credentials);
+
+  if (!parsed.success) logger.warn(`skipping token ${row.name}: credentials are not Antigravity`);
 
   return parsed.data;
 }
@@ -213,6 +225,7 @@ export class TokenSubscriber {
         );
       // 삭제된 토큰의 provider를 모를 수 있으므로 모든 풀에서 제거한다.
       this.dispatcher.anthropicDispatcher?.onTokenRemoved(payload.id);
+      this.dispatcher.antigravityDispatcher?.onTokenRemoved(payload.id);
       await this.removeGrokToken(payload.id);
       logger.info(`NOTIFY ${payload.op} id=${payload.id} → removed from cache`);
 
@@ -231,6 +244,7 @@ export class TokenSubscriber {
           logger.warn(`openai token remove failed: ${e instanceof Error ? e.message : String(e)}`),
         );
       this.dispatcher.anthropicDispatcher?.onTokenRemoved(payload.id);
+      this.dispatcher.antigravityDispatcher?.onTokenRemoved(payload.id);
       await this.removeGrokToken(payload.id);
       logger.info(`NOTIFY ${payload.op} id=${payload.id} → missing, removed from cache`);
 
@@ -323,6 +337,20 @@ export class TokenSubscriber {
             logger.warn(`grok token sync failed: ${e instanceof Error ? e.message : String(e)}`),
           );
       }
+    } else if (row.provider === "antigravity") {
+      const antigravityDispatcher = this.dispatcher.antigravityDispatcher;
+      const credentials = antigravityCredentialsOf(row);
+
+      if (!credentials || !row.active) {
+        antigravityDispatcher?.onTokenRemoved(payload.id);
+      } else {
+        antigravityDispatcher?.onTokenUpserted({
+          id: row.id,
+          name: row.name,
+          credentials,
+          quotaThreshold: row.quota_threshold,
+        });
+      }
     }
 
     logger.info(`NOTIFY ${payload.op} id=${payload.id} (${row.name}) active=${row.active}`);
@@ -387,6 +415,15 @@ export class TokenSubscriber {
       .catch((e) =>
         logger.warn(`openai reconcile failed: ${e instanceof Error ? e.message : String(e)}`),
       );
+    this.dispatcher.antigravityDispatcher?.replaceTokens(
+      rows.flatMap((r) => {
+        const credentials = r.provider === "antigravity" ? antigravityCredentialsOf(r) : undefined;
+
+        return credentials
+          ? [{ id: r.id, name: r.name, credentials, quotaThreshold: r.quota_threshold }]
+          : [];
+      }),
+    );
     const grokDispatcher = this.dispatcher.grokDispatcher;
 
     if (grokDispatcher) {

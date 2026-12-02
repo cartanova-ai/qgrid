@@ -1,11 +1,16 @@
 // provider 라우팅과 토큰 캐시·통계. 캐시는 TokenSubscriber가 갱신한다.
 
-import { InternalServerErrorException, ServiceUnavailableException } from "sonamu";
+import {
+  BadRequestException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
+} from "sonamu";
 
 import { SD } from "../../i18n/sd.generated";
 import { type AnthropicDispatcher } from "../../utils/providers/anthropic/anthropic-dispatcher";
 import { createFenceStripTransform } from "../../utils/providers/anthropic/fence-strip";
-import { getAccessToken } from "../../utils/providers/common/credentials";
+import { type AntigravityDispatcher } from "../../utils/providers/antigravity/antigravity-dispatcher";
+import { getAccessToken, isOAuthTokenCredentials } from "../../utils/providers/common/credentials";
 import { calculateCostUsd } from "../../utils/providers/common/model-cost";
 import {
   type GenerateRequest,
@@ -112,7 +117,39 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   grok: "Grok",
+  antigravity: "Antigravity",
 };
+
+/**
+ * Anthropic(Claude Code)과 Antigravity(agy)는 같은 cold-only CLI 계약이다: 요청마다 fresh spawn 에 전체
+ * history 를 재생하고, 스키마/envelope 계약은 CLI 의 `--json-schema` 대신 system 텍스트로 전달한다
+ * (Claude Code 는 불필요한 내부 재시도를, agy 는 headless 권한 게이트의 결과 도구 거부를 일으킨다).
+ */
+function isColdSpawnProvider(provider?: string): provider is "anthropic" | "antigravity" {
+  return provider === "anthropic" || provider === "antigravity";
+}
+
+// Antigravity(agy -p) 경로가 전달할 곳이 없는 옵션. 조용히 버리면 호출자는 적용된 줄 알고 성공을
+// 받으므로 400 으로 거부한다. thinking:false 는 agy 에 끄는 수단이 없다.
+function rejectUnsupportedAntigravityOptions(input: InternalQueryInput): void {
+  const present: string[] = (["verbosity", "reasoningSummary", "serviceTier"] as const).filter(
+    (key) => input[key] !== undefined,
+  );
+
+  if (input.imageGeneration) present.push("imageGeneration");
+
+  if (input.imageGenerationOptions !== undefined) present.push("imageGenerationOptions");
+
+  if (input.webSearch) present.push("webSearch");
+
+  if (input.thinking === false) present.push("thinking: false");
+
+  if (present.length === 0) return;
+
+  throw new BadRequestException(
+    SD("error.detail")(`Antigravity route does not support option(s): ${present.join(", ")}`),
+  );
+}
 
 export class QgridDispatcherClass {
   tokens = new Map<number, TokenSubsetA>();
@@ -128,11 +165,12 @@ export class QgridDispatcherClass {
   #openaiDispatcher: OpenAIDispatcher | null = null;
   #anthropicDispatcher: AnthropicDispatcher | null = null;
   #grokDispatcher: GrokProviderDispatcher | null = null;
+  #antigravityDispatcher: AntigravityDispatcher | null = null;
 
   // HTTP가 dispatcher보다 먼저 열리므로 초기화 중과 초기화 실패를 구분한다.
-  // grok 은 bootstrap 이 붙기 전까지 상태가 없으며, 없으면 기동 중으로 본다.
+  // grok/antigravity 는 bootstrap 이 붙기 전까지 상태가 없으며, 없으면 기동 중으로 본다.
   startupState: Record<"openai" | "anthropic", ProviderStartupState> &
-    Partial<Record<"grok", ProviderStartupState>> = {
+    Partial<Record<"grok" | "antigravity", ProviderStartupState>> = {
     openai: "starting",
     anthropic: "starting",
   };
@@ -166,6 +204,15 @@ export class QgridDispatcherClass {
   set grokDispatcher(dispatcher: GrokProviderDispatcher | null) {
     this.#grokDispatcher = dispatcher;
     this.register("grok", dispatcher);
+  }
+
+  get antigravityDispatcher(): AntigravityDispatcher | null {
+    return this.#antigravityDispatcher;
+  }
+
+  set antigravityDispatcher(dispatcher: AntigravityDispatcher | null) {
+    this.#antigravityDispatcher = dispatcher;
+    this.register("antigravity", dispatcher);
   }
 
   register(provider: ProviderId, dispatcher: StreamingProviderDispatcher | null): void {
@@ -203,7 +250,9 @@ export class QgridDispatcherClass {
 
   getStats(): TokenStats[] {
     return [...this.tokens.values()].map((r) => ({
-      token: maskToken(getAccessToken(r.credentials)),
+      token: isOAuthTokenCredentials(r.credentials)
+        ? maskToken(getAccessToken(r.credentials))
+        : "keychain",
       name: r.name,
       provider: r.provider,
       requests: this.requestCounts.get(`${r.provider}\0${r.name}`) ?? 0,
@@ -216,8 +265,9 @@ export class QgridDispatcherClass {
     const answerKind = input.jsonSchema ? ("json" as const) : ("text" as const);
     const { provider, dispatcher } = this.resolveDispatcher(input, route.provider);
 
-    if (provider === "anthropic") {
-      if (input.webSearch) throw new Error("web search is not available on anthropic/ models");
+    if (isColdSpawnProvider(provider)) {
+      if (provider === "antigravity") rejectUnsupportedAntigravityOptions(input);
+      else if (input.webSearch) throw new Error("web search is not available on anthropic/ models");
       const decision = decideConvRouting(input);
 
       const result = await dispatcher.generate({
@@ -282,7 +332,9 @@ export class QgridDispatcherClass {
     const answerKind = input.jsonSchema ? ("json" as const) : ("text" as const);
     const { provider, dispatcher } = this.resolveDispatcher(input, route.provider);
 
-    if (provider === "anthropic") {
+    if (isColdSpawnProvider(provider)) {
+      if (provider === "antigravity") rejectUnsupportedAntigravityOptions(input);
+
       // 구조화 응답은 최종 텍스트와 델타 모두 코드펜스를 제거한다.
       const hasSchemaContract = input.jsonSchema !== undefined || Boolean(input.tools?.length);
       const fenceStrip = hasSchemaContract ? createFenceStripTransform() : undefined;
@@ -452,9 +504,8 @@ export function buildAndValidateStrictOutputSchema(
   input: Pick<QueryInput, "model" | "tools" | "jsonSchema">,
   provider = parseProviderRoute(input.model).provider,
 ): JsonValue | undefined {
-  // Claude Code의 --json-schema는 불필요한 내부 재시도를 유발한다.
-  // Anthropic은 원본 스키마를 검증한 뒤 프롬프트로 전달하고, 응답 검증은 소비자에 맡긴다.
-  if (provider === "anthropic") {
+  // 원본 스키마만 검증해 프롬프트로 전달하고, 응답 검증은 소비자에 맡긴다.
+  if (isColdSpawnProvider(provider)) {
     parseAndValidateCallerSchemas(input);
 
     return undefined;

@@ -21,6 +21,21 @@ import { z } from "zod";
 
 import { type LocalizedString, SD } from "../../i18n/sd.generated";
 import {
+  agyCliCheckToError,
+  AntigravityAuthRequiredError,
+  checkAgyCli,
+  probeAgyUsage,
+} from "../../utils/providers/antigravity/agy-cli";
+import {
+  ANTIGRAVITY_PROVIDER,
+  ANTIGRAVITY_TOKEN_NAME,
+  ANTIGRAVITY_WEEKLY_WINDOW_MINS,
+} from "../../utils/providers/antigravity/antigravity-constants";
+import {
+  invalidateAntigravityQuota,
+  readAntigravityQuota,
+} from "../../utils/providers/antigravity/antigravity-quota";
+import {
   getAccessToken,
   getExpiresAt,
   getRefreshToken,
@@ -124,7 +139,12 @@ import { type StreamOutEvent, TranscribeStreamSession } from "./transcribe-strea
 type RefreshableToken = Pick<TokenSubsetA, "id" | "name" | "provider" | "credentials">;
 
 import { TokenModel, type TokenUpdateFields } from "../token/token.model";
-import { GrokCredentials as StoredGrokCredentials, TokenCredentials } from "../token/token.types";
+import {
+  type AntigravityCredentials,
+  GrokCredentials as StoredGrokCredentials,
+  TokenCredentials,
+  type TokenSaveParams,
+} from "../token/token.types";
 import {
   CONSOLE_CALLBACK_URL,
   type AnthropicUsageRaw,
@@ -153,6 +173,8 @@ import {
 } from "./qgrid.dispatcher";
 import {
   type QueryInput,
+  type AntigravityRegisterResult,
+  type AntigravityStatusResponse,
   type AppendStepInput,
   type CreateRunInput,
   DecideInput,
@@ -2054,6 +2076,14 @@ class QgridFrameClass extends BaseFrameClass {
     credentials: TokenCredentials,
     name: string,
   ): Promise<{ added: boolean }> {
+    if (provider === ANTIGRAVITY_PROVIDER) {
+      throw new BadRequestException(
+        SD("error.detail")(
+          "antigravity is registered through registerAntigravity (host agy sign-in), not addToken",
+        ),
+      );
+    }
+
     await TokenModel.save([
       {
         provider,
@@ -2101,6 +2131,19 @@ class QgridFrameClass extends BaseFrameClass {
 
     if (Object.keys(patch).length === 0) return { updated: false };
 
+    // antigravity/local 은 이름이 싱글턴 키라 바꿀 수 없다.
+    const existing = await TokenModel.findOne("A", { id });
+
+    if (
+      existing?.provider === ANTIGRAVITY_PROVIDER &&
+      name !== undefined &&
+      name !== ANTIGRAVITY_TOKEN_NAME
+    ) {
+      throw new BadRequestException(
+        SD("error.detail")(`${ANTIGRAVITY_TOKEN_NAME} cannot be renamed`),
+      );
+    }
+
     const updated = await TokenModel.updateFields(id, patch);
 
     return { updated: updated > 0 };
@@ -2130,6 +2173,97 @@ class QgridFrameClass extends BaseFrameClass {
     }
 
     return { active: result.active };
+  }
+
+  /**
+   * 서버 호스트의 현재 `agy` 로그인을 qgrid 등록 행으로 저장한다. addToken 을 쓰지 않는 전용 경로:
+   * CLI 존재/버전 → 읽기 전용 `/usage` 로 로그인 확인 → 고정 행 `antigravity/local` upsert.
+   * 두 번째 호출은 재연결(같은 행 갱신, reauth_required 해제)이며 새 로그인이 아니다.
+   */
+  @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
+  async registerAntigravity(): Promise<AntigravityRegisterResult> {
+    const cli = await checkAgyCli();
+
+    if (cli.kind !== "ok") {
+      throw new BadRequestException(
+        SD("error.detail")(agyCliCheckToError(cli)?.message ?? "agy CLI unavailable"),
+      );
+    }
+
+    try {
+      await probeAgyUsage();
+    } catch (e) {
+      const message =
+        e instanceof AntigravityAuthRequiredError
+          ? e.message
+          : `agy account verification failed: ${e instanceof Error ? e.message : String(e)}`;
+
+      throw new BadRequestException(SD("error.detail")(message));
+    }
+
+    invalidateAntigravityQuota();
+
+    // 고정 이름이 아닌 active antigravity 행이 있으면 dispatcher 가 fail-closed 상태다. 등록으로 덮지 않고 알린다.
+    const strays = (await TokenModel.findActiveByProvider("A", ANTIGRAVITY_PROVIDER)).filter(
+      (row) => row.name !== ANTIGRAVITY_TOKEN_NAME,
+    );
+
+    if (strays.length > 0) {
+      throw new BadRequestException(
+        SD("error.detail")(
+          `remove stray active antigravity token row(s) first: ${strays.map((r) => r.name).join(", ")} (only ${ANTIGRAVITY_TOKEN_NAME} may exist)`,
+        ),
+      );
+    }
+
+    const credentials: AntigravityCredentials = { authSource: "system-keychain" };
+
+    const existing = await TokenModel.findByProviderAndName(
+      "A",
+      ANTIGRAVITY_PROVIDER,
+      ANTIGRAVITY_TOKEN_NAME,
+    );
+
+    if (existing) {
+      // ord/quota_threshold/weight 는 보존하고 재연결 사실(reauth_required 해제)을 기록한다. 인증 만료로
+      // 표시된 행은 reconcile 이 이미 비활성화했으므로 다시 켠다. 수동 비활성 행은 그대로 둔다.
+      const reconnect: TokenSaveParams = {
+        id: existing.id,
+        provider: ANTIGRAVITY_PROVIDER,
+        credentials,
+        name: ANTIGRAVITY_TOKEN_NAME,
+        reauth_required: false,
+      };
+
+      if (existing.reauth_required) reconnect.active = true;
+
+      await TokenModel.save([reconnect]);
+      logger.info(`antigravity registration reconnected (id=${existing.id}, agy ${cli.version})`);
+      notifyTokenAdded(ANTIGRAVITY_TOKEN_NAME, ANTIGRAVITY_PROVIDER);
+
+      return { reconnected: true };
+    }
+
+    const [tokenId] = await TokenModel.save([
+      { provider: ANTIGRAVITY_PROVIDER, credentials, name: ANTIGRAVITY_TOKEN_NAME },
+    ]);
+
+    logger.info(`antigravity registration created (id=${tokenId}, agy ${cli.version})`);
+    notifyTokenAdded(ANTIGRAVITY_TOKEN_NAME, ANTIGRAVITY_PROVIDER);
+
+    return { reconnected: false };
+  }
+
+  /** 대시보드 Antigravity 카드용 — 서버 호스트 CLI/로그인/quota 라이브 상태(60초 캐시). */
+  @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"] })
+  async antigravityStatus(): Promise<AntigravityStatusResponse> {
+    const live = await QgridDispatcher.antigravityDispatcher?.refreshStatus();
+
+    return {
+      cli: live?.cli ?? null,
+      quota: live?.quota ?? null,
+      invalidReason: live?.invalidReason ?? null,
+    };
   }
 
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
@@ -2934,7 +3068,10 @@ class QgridFrameClass extends BaseFrameClass {
       webSearch: input.delegation?.webSearch ?? false,
     };
 
-    if (delegation.webSearch && delegation.model.startsWith("anthropic/")) {
+    if (
+      delegation.webSearch &&
+      (delegation.model.startsWith("anthropic/") || delegation.model.startsWith("antigravity/"))
+    ) {
       throw new BadRequestException(
         SD("qgrid.invalidInput")("delegation.webSearch is available on openai/ and grok/ models"),
       );
@@ -3205,6 +3342,27 @@ class QgridFrameClass extends BaseFrameClass {
         tier: snapshot?.lastTier ?? storedTier ?? null,
         onDemandExcluded: snapshot?.onDemandExcluded ?? false,
         zdrVideoExcluded: snapshot?.zdrVideoExcluded ?? false,
+        keepaliveApplicable: false,
+      };
+    }
+
+    if (entry.provider === ANTIGRAVITY_PROVIDER) {
+      if (!entry.active) {
+        return { provider: ANTIGRAVITY_PROVIDER, fiveHour: null, sevenDay: null };
+      }
+
+      const quota = await readAntigravityQuota();
+
+      if (quota.kind !== "ok") return { error: quota.reason };
+
+      return {
+        provider: ANTIGRAVITY_PROVIDER,
+        fiveHour: null,
+        sevenDay: {
+          utilization: quota.utilizationPct,
+          resetsAt: quota.resetsAt,
+          windowDurationMins: ANTIGRAVITY_WEEKLY_WINDOW_MINS,
+        },
         keepaliveApplicable: false,
       };
     }

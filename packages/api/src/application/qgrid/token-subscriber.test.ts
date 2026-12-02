@@ -297,3 +297,82 @@ describe("TokenSubscriber OpenAI notifications", () => {
     expect(onTokensChanged).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("TokenSubscriber Antigravity singleton registration", () => {
+  beforeEach(() => {
+    findOneMock.mockReset();
+    findActiveMock.mockReset();
+  });
+
+  function antigravityRow(active = true) {
+    return {
+      id: 3,
+      provider: "antigravity",
+      active,
+      name: "antigravity/local",
+      credentials: { authSource: "system-keychain" },
+      quota_threshold: 80,
+      weight: 1,
+    };
+  }
+
+  function subscriberWithAntigravity(antigravityDispatcher: Record<string, unknown>) {
+    return new TokenSubscriber(
+      {} as never,
+      {
+        tokens: new Map(),
+        replaceCache: vi.fn(),
+        openaiDispatcher: null,
+        anthropicDispatcher: null,
+        antigravityDispatcher,
+      } as never,
+    );
+  }
+
+  const registration = {
+    id: 3,
+    name: "antigravity/local",
+    credentials: { authSource: "system-keychain" },
+    quotaThreshold: 80,
+  };
+
+  it("active INSERT/UPDATE 는 등록 갱신, inactive·DELETE 는 등록 제거", async () => {
+    const antigravityDispatcher = {
+      onTokenUpserted: vi.fn(),
+      onTokenRemoved: vi.fn(),
+    };
+    const subscriber = subscriberWithAntigravity(antigravityDispatcher);
+
+    findOneMock.mockResolvedValueOnce(antigravityRow(true));
+    await subscriber.handleNotification(JSON.stringify({ op: "INSERT", id: 3 }));
+    findOneMock.mockResolvedValueOnce(antigravityRow(true));
+    await subscriber.handleNotification(JSON.stringify({ op: "UPDATE", id: 3 }));
+    expect(antigravityDispatcher.onTokenUpserted.mock.calls).toEqual([[registration], [registration]]);
+
+    findOneMock.mockResolvedValueOnce(antigravityRow(false));
+    await subscriber.handleNotification(JSON.stringify({ op: "UPDATE", id: 3 }));
+    await subscriber.handleNotification(JSON.stringify({ op: "DELETE", id: 3 }));
+    expect(antigravityDispatcher.onTokenRemoved.mock.calls).toEqual([[3], [3]]);
+  });
+
+  it("reconcile 은 active antigravity 행으로 등록을 재동기화한다", async () => {
+    const antigravityDispatcher = { replaceTokens: vi.fn() };
+    const subscriber = subscriberWithAntigravity(antigravityDispatcher);
+    findActiveMock.mockResolvedValueOnce([antigravityRow(true)]);
+
+    await subscriber.reconcile();
+
+    expect(antigravityDispatcher.replaceTokens).toHaveBeenCalledWith([registration]);
+  });
+
+  it("antigravity 변경은 Anthropic keepalive 재예약을 유발하지 않는다", async () => {
+    const subscriber = subscriberWithAntigravity({ onTokenUpserted: vi.fn() });
+    const onTokensChanged = vi.fn();
+    subscriber.tokenChangeHandler = onTokensChanged;
+    findOneMock.mockResolvedValueOnce(antigravityRow(true));
+
+    await subscriber.handleNotification(JSON.stringify({ op: "INSERT", id: 3 }));
+
+    expect(onTokensChanged).not.toHaveBeenCalled();
+  });
+});

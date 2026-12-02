@@ -23,7 +23,14 @@ function getExpiresAt(token: Token): number | null {
     return Number.isNaN(ms) ? null : ms;
   }
 
+  if ("authSource" in c) return null;
+
   return c.expiresAt;
+}
+
+// 고정 이름(antigravity/local) 행은 이름을 바꿀 수 없다 — 이름이 곧 싱글턴 키다.
+function isNameEditable(token: Token): boolean {
+  return token.provider !== "antigravity";
 }
 
 interface ExpiryLabel {
@@ -199,14 +206,16 @@ export function TokenTable({ data, isLoading }: TokenTableProps) {
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          aria-label="Edit token"
-                          className="p-1 rounded text-sand-400 hover:text-sienna-500 transition-colors duration-150"
-                          onClick={() => openEdit(token)}
-                        >
-                          <PencilIcon className="size-4" />
-                        </button>
+                        {isNameEditable(token) && (
+                          <button
+                            type="button"
+                            aria-label="Edit token"
+                            className="p-1 rounded text-sand-400 hover:text-sienna-500 transition-colors duration-150"
+                            onClick={() => openEdit(token)}
+                          >
+                            <PencilIcon className="size-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label="Delete token"

@@ -46,6 +46,12 @@ Prompt cache can still work when prefixes are stable, but:
 - Claude Code OAuth token cache behavior has provider-specific quirks documented in `docs/solutions`;
 - schema/tool-envelope text is appended to the system prompt, so changing it changes the cacheable prefix.
 
+## Antigravity cache behavior
+
+Antigravity uses a fresh `agy` process per request and replays full history in one stdin message.
+qgrid does not replay `sessionKey`. The CLI reports `cache_read_tokens`; fresh processes showed no
+cache reads in measurements, so treat cache hits as a bonus rather than a routing input.
+
 ## Usage normalization
 
 Qgrid's standard usage meaning:
@@ -55,7 +61,7 @@ Qgrid's standard usage meaning:
 - `cache_creation_tokens`: input written to prompt cache;
 - `output_tokens`: output tokens.
 
-OpenAI Responses usage already reports input as total input including cached input. Anthropic's native input, cache creation, and cache read categories are mutually exclusive, so qgrid sums them into standard total input while preserving cache subfields.
+OpenAI Responses usage already reports input as total input including cached input. Anthropic's native input, cache creation, and cache read categories are mutually exclusive, so qgrid sums them into standard total input while preserving cache subfields. Antigravity's `input_tokens` and `cache_read_tokens` are also exclusive (`total_tokens = input_tokens + output_tokens`), so qgrid sums them the same way; `thinking_tokens` becomes reasoning output and cache creation is 0.
 
 Cache-hit rate uses `input_tokens` as its denominator. Do not add cache subfields again.
 
@@ -69,6 +75,7 @@ Cache-hit rate uses `input_tokens` as its denominator. Do not add cache subfield
 - Query, stream, tool turns, and completed chat drivers preserved after image failures share the tier-aware calculation. Image costs stay separate and receive no Fast multiplier. Persist step costs and sum them once; do not reprice existing logs or infer their missing tiers.
 - OpenAI image generation stores a separate `image_cost_usd` estimate because the direct private route does not expose exact image-tool billing.
 - Anthropic prefers a positive Claude Code `total_cost_usd`; otherwise qgrid uses its price table.
+- Antigravity has no provider cost; qgrid prices Gemini usage with the public Gemini API Standard table (Gemini 4 Hydrogen: $1.50 input, $7.50 output including thinking, $0.075 cached input, checked 2026-12-01).
 - Preserve Anthropic's five-minute and one-hour cache-creation token split and price each TTL separately.
 - Persist per-step cost, source, and cache-write split. Only legacy rows without a source are repriced.
 - OpenAI long-context surcharge applies to the whole request when input exceeds the configured threshold.

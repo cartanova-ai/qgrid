@@ -9,7 +9,12 @@ import { systemHash } from "./conv-routing";
 import { OpenAIDispatcher } from "../../utils/providers/openai/openai-dispatcher";
 import { ImageGenerationError } from "../../utils/providers/openai/openai-responses-runtime";
 import { normalizeOpenAIEvent } from "../../utils/providers/openai/openai-backend-protocol";
-import { buildStrictOutputSchema, completedDriverFromImageFailure, QgridDispatcherClass } from "./qgrid.dispatcher";
+import {
+  buildAndValidateStrictOutputSchema,
+  buildStrictOutputSchema,
+  completedDriverFromImageFailure,
+  QgridDispatcherClass,
+} from "./qgrid.dispatcher";
 import { QueryInput, type QueryOutput } from "./qgrid.types";
 import { PNG } from "pngjs";
 import { estimateImageGenerationCostMicroUsd } from "./qgrid-image-generation";
@@ -1438,5 +1443,141 @@ describe("QgridDispatcherClass", () => {
     await expect(
       dispatcher.query({ prompt: "hi", model: "openai/gpt-5.5" }),
     ).resolves.toMatchObject({ ttftMs: 0 });
+  });
+});
+
+describe("QgridDispatcherClass antigravity route", () => {
+  it("AntigravityDispatcher 미초기화 시 503, 초기화 실패 시 500 이며 Antigravity 라벨을 쓴다", async () => {
+    const dispatcher = new QgridDispatcherClass();
+    await expect(
+      dispatcher.query({ prompt: "hi", model: "antigravity/gemini-4-hydrogen" }),
+    ).rejects.toMatchObject({ statusCode: 503 });
+    dispatcher.startupState.antigravity = "failed";
+    const error = await dispatcher
+      .query({ prompt: "hi", model: "antigravity/gemini-4-hydrogen" })
+      .catch((e) => e);
+    expect(error).toMatchObject({ statusCode: 500 });
+    expect(String(error.message)).toContain("Antigravity");
+  });
+
+  it("antigravity query 는 스키마 계약을 system 에 합성하고 outputSchema 는 넘기지 않는다", async () => {
+    const dispatcher = new QgridDispatcherClass();
+    const generate = vi.fn(async (_req: GenerateRequest) =>
+      providerResult({
+        tokenName: "antigravity/local",
+        model: "gemini-4-hydrogen",
+        text: '{"result":"ok"}',
+      }),
+    );
+    dispatcher.antigravityDispatcher = { generate } as never;
+
+    const result = await dispatcher.query({
+      prompt: "hi",
+      system: "base",
+      model: "antigravity/gemini-4-hydrogen",
+      jsonSchema: JSON.stringify({ type: "object", properties: { result: { type: "string" } } }),
+      effort: "high",
+      timeout: 5_000,
+      preferredTokenId: 3,
+      requirePreferredToken: true,
+      runContext: {
+        threadCoord: { workerId: 3, threadId: "old", epoch: 0, systemHash: systemHash("base") },
+      },
+    });
+
+    const req = generate.mock.calls[0]?.[0];
+    expect(req?.model).toBe("antigravity/gemini-4-hydrogen");
+    expect(req?.systemPrompt).toContain("base");
+    expect(req?.systemPrompt).toContain("<output-json-schema>");
+    expect(req?.outputSchema).toBeUndefined();
+    expect(req?.effort).toBe("high");
+    expect(req?.timeoutMs).toBe(5_000);
+    expect(req?.preferredTokenId).toBe(3);
+    expect(result.tokenName).toBe("antigravity/local");
+    expect(result.text).toBe('{"result":"ok"}');
+  });
+
+  it("antigravity queryStream 은 계약 주입 시 델타의 코드펜스를 벗기고 잔여를 done 전에 방출한다", async () => {
+    const dispatcher = new QgridDispatcherClass();
+    const generateStream = vi.fn(async (_req: GenerateRequest, cb: GenerateStreamCallbacks) => {
+      cb.onDelta("```json\n");
+      cb.onDelta('{"result":"o');
+      cb.onDelta('k"}\n```');
+      cb.onComplete(providerResult({ tokenName: "antigravity/local", text: '{"result":"ok"}' }));
+    });
+    dispatcher.antigravityDispatcher = { generateStream } as never;
+
+    const deltas: string[] = [];
+    let done: QueryOutput | undefined;
+    await dispatcher.queryStream(
+      {
+        prompt: "hi",
+        model: "antigravity/gemini-4-hydrogen",
+        jsonSchema: JSON.stringify({ type: "object", properties: { result: { type: "string" } } }),
+      },
+      {
+        onDelta: (t) => deltas.push(t),
+        onComplete: (r) => {
+          done = r;
+        },
+        onError: vi.fn(),
+      },
+    );
+
+    expect(deltas.join("")).toBe('{"result":"ok"}');
+    expect(done?.text).toBe('{"result":"ok"}');
+    expect(generateStream.mock.calls[0]?.[0].outputSchema).toBeUndefined();
+  });
+
+  it("전달할 곳이 없는 옵션은 조용히 버리지 않고 400 으로 거부한다", async () => {
+    const dispatcher = new QgridDispatcherClass();
+    const generate = vi.fn(async () => providerResult());
+    const generateStream = vi.fn();
+    dispatcher.antigravityDispatcher = { generate, generateStream } as never;
+
+    const error = await dispatcher
+      .query({
+        prompt: "hi",
+        model: "antigravity/gemini-4-hydrogen",
+        reasoningSummary: "auto",
+        serviceTier: "flex",
+        imageGenerationOptions: { size: "1024x1024" },
+      })
+      .catch((e) => e);
+    expect(error).toMatchObject({ statusCode: 400 });
+    expect(String(error.message)).toContain(
+      "Antigravity route does not support option(s): reasoningSummary, serviceTier, imageGenerationOptions",
+    );
+
+    for (const extra of [{ imageGeneration: true }, { thinking: false }, { webSearch: true }]) {
+      await expect(
+        dispatcher.query({ prompt: "hi", model: "antigravity/gemini-4-hydrogen", ...extra }),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    }
+
+    const stream = await dispatcher
+      .queryStream(
+        { prompt: "hi", model: "antigravity/gemini-4-hydrogen", verbosity: "high" },
+        { onDelta: vi.fn(), onComplete: vi.fn(), onError: vi.fn() },
+      )
+      .catch((e) => e);
+    expect(stream).toMatchObject({ statusCode: 400 });
+    expect(generate).not.toHaveBeenCalled();
+    expect(generateStream).not.toHaveBeenCalled();
+  });
+
+  it("antigravity 는 anthropic 과 같이 strict 스키마를 만들지 않고 원형 구문만 검증한다", () => {
+    expect(
+      buildAndValidateStrictOutputSchema({
+        model: "antigravity/gemini-4-hydrogen",
+        jsonSchema: JSON.stringify({ type: "object", properties: {} }),
+      }),
+    ).toBeUndefined();
+    expect(() =>
+      buildAndValidateStrictOutputSchema({
+        model: "antigravity/gemini-4-hydrogen",
+        jsonSchema: "not json",
+      }),
+    ).toThrow(/valid JSON/);
   });
 });
