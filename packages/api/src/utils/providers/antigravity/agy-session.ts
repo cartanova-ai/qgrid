@@ -59,7 +59,7 @@ export class AntigravityIsolationError extends Error {
 
 /**
  * 호출자 system 앞에 항상 붙는 서문. 도구 스키마는 `finish` 만 남지만 모델이 도구 사용을 시도하지 않게
- * 명시한다(실측: 서문 없이 스키마 계약만 주면 run_command/list_dir 시도가 나왔다).
+ * 명시한다. 서문 없이 스키마 계약만 주면 모델이 run_command/list_dir 를 시도한다.
  */
 export const ANTIGRAVITY_NO_TOOLS_PREAMBLE = [
   "You are answering through the qgrid proxy on behalf of an API caller.",

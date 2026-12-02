@@ -383,7 +383,7 @@ const AgyUsageBucketRaw = z.object({
 });
 
 /**
- * `agy -p "/usage" --output-format json` 의 stdout 을 해석한다. 실측 shape:
+ * `agy -p "/usage" --output-format json` 의 stdout 을 해석한다. 출력 shape:
  * `{ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name, description,
  *   buckets: [{ id, name, window, remaining_fraction, reset_time }] }] } }, usage: {...0}, num_turns: 0 }`
  * 모델 턴을 소비하지 않는다(usage 전부 0, num_turns 0). 계정 식별 정보는 들어 있지 않다.

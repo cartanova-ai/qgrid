@@ -87,8 +87,8 @@ export type AgyLineOutcome =
 
 const NONE: AgyLineOutcome = { type: "none" };
 
-// 생성 중 quota 소진의 정확한 오류 문구는 실측하지 못했다(주간 한도가 남아 있었다). 보수적으로
-// quota/rate limit 계열 문구만 quota 로 분류하고, 나머지는 일반 provider 오류로 둔다.
+// 생성 중 quota 소진의 정확한 오류 문구는 확인되지 않았다. 보수적으로 quota/rate limit 계열 문구만
+// quota 로 분류하고, 나머지는 일반 provider 오류로 둔다.
 const QUOTA_EXHAUSTED_RE = /quota|rate[ -]?limit|resource[ _-]?exhausted|usage limit|\b429\b/i;
 
 function asObject(v: JsonValue | undefined): JsonObject | null {
