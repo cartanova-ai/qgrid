@@ -94,11 +94,11 @@ Choose by affected area:
 | Anthropic model constants/1M suffix | `packages/api/src/utils/providers/anthropic/anthropic-constants.test.ts` |
 | Anthropic quota parser | `packages/api/src/utils/providers/anthropic/anthropic-quota.test.ts` |
 | shared cost accounting | `packages/api/src/utils/providers/common/model-cost.test.ts` |
-| Antigravity CLI check, host settings gate, `/usage` parser and window buckets, child env | `packages/api/src/utils/providers/antigravity/agy-cli.test.ts` |
+| Antigravity CLI check, host settings gate, `/usage` parser and Gemini buckets, child env | `packages/api/src/utils/providers/antigravity/agy-cli.test.ts` |
 | Antigravity stream-json parsing (fixture-backed), init/permission mode, auth marker, usage mapping, tool-step detection | `packages/api/src/utils/providers/antigravity/agy-stream-adapter.test.ts` |
 | Antigravity spawn args, agent file lifecycle, init-gated stdin, timeout/abort/tool abort | `packages/api/src/utils/providers/antigravity/agy-session.test.ts` |
-| Antigravity singleton fail-closed, cold-start inactive/missing, model effort table, quota windows | `packages/api/src/utils/providers/antigravity/antigravity-dispatcher.test.ts`, `antigravity-quota.test.ts` |
-| Antigravity registration, generic token API guards, targeting, usage windows | `packages/api/src/application/qgrid/qgrid.frame.test.ts` |
+| Antigravity singleton fail-closed, cold start, model effort table, most-used quota bucket | `packages/api/src/utils/providers/antigravity/antigravity-dispatcher.test.ts`, `antigravity-quota.test.ts` |
+| Antigravity registration, generic token API guards, targeting, weekly usage row | `packages/api/src/application/qgrid/qgrid.frame.test.ts` |
 | Antigravity routing and unsupported-option rejection (400) | `packages/api/src/application/qgrid/qgrid.dispatcher.test.ts` |
 | TTFT tracker | `packages/api/src/utils/providers/common/ttft.test.ts` |
 
@@ -268,7 +268,7 @@ OpenAI `ImageGenerationError` kinds:
 
 Antigravity:
 
-`No antigravity registration` / `antigravity/local is inactive`:
+`No active antigravity/local registration`:
 
 - The fixed row is missing or inactive. Register from the dashboard or toggle it active.
 

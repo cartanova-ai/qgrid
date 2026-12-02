@@ -37,15 +37,15 @@ contract as system text, no coordinate replay) but differs in these ways. Detail
 |---|---|
 | Process lifetime | Fresh `agy --print= --input-format stream-json` process per request |
 | Registration | Exactly one row `antigravity/local`; login is the host's `agy` Keychain sign-in, no secret in qgrid |
-| Token selection | None; the single registration or a distinct error (unregistered vs inactive vs invalid: two active rows or a non-canonical name fail closed) |
+| Token selection | None; the single active registration, or one error when it is missing or inactive (two active rows or a non-canonical name fail closed with a separate invalid-registration error) |
 | Model routing | `antigravity/<base slug>`; qgrid sends base slug + `--effort` (never the `-low/-medium/-high` slug) |
-| Effort vocabulary | `low`, `medium`, `high`, `xhigh`; anything else is rejected, not dropped |
+| Effort vocabulary | Per-model table (`gemini-4-hydrogen`: `low`, `medium`, `high`, `xhigh`); anything else is rejected, not dropped |
 | Unsupported options | `verbosity`, `reasoningSummary`, `serviceTier`, image generation, `webSearch`, `thinking: false` fail with 400 |
 | System prompt | Per-request agent file in the isolated cwd's `.agents/agents/qgrid-<uuid>/agent.md` (`tools: [finish]`, `inheritCustomizations: false`, `excludeDefaultComponents: true`) |
 | Built-in tools | Not disableable; prompt is sent only after `init.permission_mode = request-review`, and any `step_type: "tool"` event aborts the request |
 | Structured output | Prompt contract only; `--json-schema` is not used (permission gate denies the result tool) |
 | Usage | `inputTokens = input_tokens + cache_read_tokens`, `cachedInputTokens = cache_read_tokens`, reasoning = `thinking_tokens`, no cache write |
-| Quota | `/usage` Gemini buckets (weekly on the tested account; a five-hour bucket is reported when a plan exposes it), most-used window gates, 60-second cache |
+| Quota | `/usage` Gemini buckets (weekly on the tested account), most-used bucket gates and is shown as the single 7d row, 60-second cache |
 | Cost source | qgrid price table (public Gemini API prices), `pricing_table` |
 | Host settings | `useG1Credits: true` or `toolPermission ≠ request-review` in `~/.gemini/antigravity-cli/settings.json` fails registration and generation closed; `permissions.allow` warns |
 | Cancellation | Abort/timeout kills the child and deletes the agent file |

@@ -58,25 +58,27 @@ The existing `(provider, name)` unique index enforces the singleton; no migratio
   while a stray active `antigravity/*` row exists, then upserts the fixed row. A second call
   reconnects the same row and clears `reauth_required`.
 - The generic token APIs enforce the same invariant: `addToken` rejects `provider = antigravity`
-  (400, points at `registerAntigravity`), and `updateToken` on the row rejects a rename and any
-  `weight`/`keepaliveEnabled` change (only `quota_threshold` is editable).
+  (400, points at `registerAntigravity`), and `updateToken` on the row rejects a rename.
 - `active`, `quota_threshold`, `reauth_required`, and `ord` keep their normal meaning. `weight`
   stays at the database default and has no routing meaning. The dashboard hides the name editor
   and weight control for this row.
 - The dispatcher fails closed on invariant violations: more than one active antigravity row, or an
   active row whose name is not `antigravity/local`, empties the registration and records
   `invalidReason`; requests fail with `antigravity registration is invalid: ...` until reconcile
-  sees a valid set again. Cold start loads active rows and, when none is valid, looks up the fixed
-  row regardless of `active` so "registered but inactive" survives a restart. With no row at all,
-  startup runs only the CLI/settings check and skips the `/usage` sign-in probe.
-- `QgridFrame.antigravityStatus()` feeds the dashboard card: row state, `invalidReason`, live CLI
-  version with `settingsWarnings`, sign-in state, and quota windows (all from 60-second caches).
-  It carries no host paths.
-- Token targeting accepts only `antigravity/local`; any other `antigravity/...` name is a 400.
-- Token subscriber: active INSERT/UPDATE replaces the registration (a non-canonical name fails
-  closed instead), inactive marks "row exists but inactive" (distinct error), DELETE clears it,
-  reconcile replaces from active rows. Antigravity rows never trigger the Anthropic keepalive
-  reschedule.
+  sees a valid set again. A missing row and an inactive row are the same state for the dispatcher:
+  requests fail with one `No active antigravity/local registration` message. Cold start loads
+  active rows; with none, startup runs only the CLI/settings check and skips the `/usage` sign-in
+  probe.
+- `QgridFrame.antigravityStatus()` feeds the dashboard card with exactly what it reads: `cli` (live
+  version with `settingsWarnings`, or the missing/outdated/unsafe-settings result), `quota` (sign-in
+  state and the most-used window), and `invalidReason`, all from 60-second caches. Row state comes
+  from the token list. It carries no host paths. `registerAntigravity()` returns `{ reconnected }`.
+- Token targeting resolves `antigravity/local` like any other token name; another `antigravity/...`
+  name has no active row and fails with `Active token not found`.
+- Token subscriber: active INSERT/UPDATE replaces the registration (`onTokenUpserted`; a
+  non-canonical name fails closed instead), an inactive UPDATE or a DELETE clears it
+  (`onTokenRemoved`), reconcile replaces from active rows. Antigravity rows never trigger the
+  Anthropic keepalive reschedule.
 - A proven sign-in failure (auth marker during the probe or a request) records
   `reauth_required = true` through the shared auth-death path; the row stays active because it is
   the provider's only token. Reconnect clears it.
@@ -93,7 +95,7 @@ Measured facts that shaped the design:
   `.agents/agents/<name>/agent.md` (changelog; re-measured on 1.5.22, 2026-12-02), so qgrid writes one
   agent per request under the isolated cwd (`/tmp/qgrid-antigravity/.agents/agents/`) and never
   touches the operator's HOME. Files are removed on every exit path; `sweepStaleAgentDirs` removes
-  `qgrid-*` leftovers older than an hour at startup.
+  `qgrid-*` leftovers older than twice the maximum request timeout (one hour) at startup.
 - `excludeDefaultComponents: true` (frontmatter, 1.2.1+) drops the CLI's default prompt sections and
   built-in tools. Measured on 1.5.22 with `Reply 2+3`: 3,676 input tokens with `tools: [finish]` alone,
   463 with `excludeDefaultComponents: true` added (418 with `tools: []`). Asked to read a file or run
@@ -127,7 +129,8 @@ Measured facts that shaped the design:
   unsafe because the gate cannot be evaluated. qgrid never edits the file.
 - The per-request agent directory is `0700` and `agent.md` is `0600` (chmod after write, so umask
   does not widen them): the file holds the caller's full system prompt.
-- cwd is the empty directory `/tmp/qgrid-antigravity`.
+- cwd is `/tmp/qgrid-antigravity`; it holds only the per-request agent files, so the server's
+  working directory is never exposed as the agy workspace.
 
 ## Spawn Args And Env
 
@@ -192,7 +195,7 @@ model attempted `run_command`/`list_dir` when only a schema contract was present
   fixture: 4381 + 16289 while `total_tokens` = 4381 + 126), so qgrid sums them into `inputTokens`,
   reports `cachedInputTokens = cache_read_tokens`, `reasoningOutputTokens = thinking_tokens`,
   `outputTokens = output_tokens` (which already includes thinking), and cache creation 0.
-- `threadCoord` is `{ workerId: tokenId, threadId: conversation_id, epoch: 0 }` for shape
+- `threadCoord` is `{ workerId: <registration id>, threadId: conversation_id, epoch: 0 }` for shape
   compatibility only; the AI SDK does not store or replay `sessionKey` for `antigravity/*`.
 
 ## Structured Output And Tools
@@ -213,21 +216,19 @@ Each condition fails with a distinct message:
 
 | Condition | Message prefix |
 | --- | --- |
-| No row / inactive dispatcher state | `No antigravity registration; register this host's agy account in the dashboard` |
-| Row exists but inactive | `antigravity/local is inactive; activate it in the dashboard` |
+| No active row (missing or inactive) | `No active antigravity/local registration; register or activate this host's agy account in the dashboard (Tokens)` |
 | `agy` missing on PATH | `agy CLI not found on PATH; install the Antigravity CLI (...)` |
 | `agy` older than 1.5.8 | `agy <v> is older than the minimum supported 1.5.8; run \`agy update\`` |
 | Host not signed in | `agy is not signed in on this host; run \`agy\` interactively to sign in, then reconnect antigravity/local` |
 | Unsupported model | `Unsupported antigravity model: ...` |
-| Unsupported effort | `effort "max" is not supported on the antigravity route (supported: low, medium, high, xhigh)` |
 | Tool attempt | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
 | Quota gate | `All antigravity tokens exceeded quota threshold: antigravity/local (threshold N%)` |
-| Wrong target name | `Invalid antigravity token name: ... (only antigravity/local exists)` |
-| Effort outside the model's table | `effort "<e>" is not supported for antigravity/<model> (supported: ...)` |
+| Wrong target name | `Active token not found: antigravity/...` |
+| Effort outside the model's table | `effort "max" is not supported for antigravity/gemini-4-hydrogen (supported: low, medium, high, xhigh)` |
 | Unsafe host settings | `~/.gemini/antigravity-cli/settings.json is unsafe for qgrid: useG1Credits is true; ...` |
 | Wrong permission mode at spawn | `agy started with permission_mode "..."; qgrid requires "request-review" (...)` |
-| Invariant violation | `antigravity registration is invalid: 2 active antigravity rows (...); fix the tokens table and reconnect` |
-| Generic add / edit | `antigravity is registered through registerAntigravity (host agy sign-in), not addToken` / `antigravity/local cannot be renamed` / `weight and keepalive do not apply to antigravity/local` |
+| Invariant violation | `antigravity registration is invalid: active antigravity rows (...) break the singleton; exactly one row named antigravity/local is allowed; fix the tokens table and reconnect` |
+| Generic add / edit | `antigravity is registered through registerAntigravity (host agy sign-in), not addToken` / `antigravity/local cannot be renamed` |
 | Stray row at registration | `remove stray active antigravity token row(s) first: ... (only antigravity/local may exist)` |
 | OpenAI-only options (both cold-only routes, 400) | `Antigravity route does not support OpenAI-only option(s): verbosity, serviceTier` |
 
@@ -239,20 +240,18 @@ sign-in error.
 ## Quota And Usage
 
 `agy -p "/usage" --output-format json` is read-only (`num_turns: 0`, zero usage). It returns
-`command.data.groups[].buckets[]` with `remaining_fraction`, `reset_time`, and `window`. The tested
-account exposed one Gemini bucket (`gemini-weekly`, `window: "weekly"`); the official plan docs
-describe five-hour plus weekly limits on some plans, so qgrid maps every bucket in the Gemini group
-(`id` prefix `gemini-` or the group named "Gemini"): the most-used window drives `utilizationPct`
-and the gate, and `windows.weekly` / `windows.fiveHour` carry the per-window breakdown. A five-hour
-bucket is recognised heuristically from `5h`/`five hour` wording in `window`/`id`/`name` (shape
-unverified; capture a fixture when such an account is available). `UsageResponse` reports `sevenDay`
-from the weekly window (`windowDurationMins = 10080`) and `fiveHour` (300) only when that bucket
-exists.
+`command.data.groups[].buckets[]` with `remaining_fraction`, `reset_time`, and `window`
+(`agy-cli.ts` parses it with a zod schema; a bucket without `remaining_fraction` is an error). The
+tested account exposed one Gemini bucket (`gemini-weekly`, `window: "weekly"`). qgrid takes every
+bucket in the Gemini group (`id` prefix `gemini-` or the group named "Gemini") without assuming
+window kinds, and the most-used one drives `utilizationPct` and the gate. `UsageResponse` reports
+that value as `sevenDay` (`windowDurationMins = 10080`); `fiveHour` is always null. The dashboard
+card shows one 7d row and no plan badge, because agy exposes no plan or tier in its official output.
 
 - Cache: 60 seconds, invalidated when a generation fails with a quota-style error.
 - `quota_threshold` gates generation when any Gemini window reaches `100 - remaining% >= threshold`.
-  Lookup failure is fail-open; a sign-in failure or CLI problem from the probe is fail-closed
-  because generation would fail anyway.
+  Lookup failure is fail-open; a sign-in failure from the probe is fail-closed because generation
+  would fail anyway. CLI problems never reach the probe: the CLI check runs first and fails closed.
 - `/credits` returned `no credits info found` on the tested account; qgrid never enables paid
   overages.
 
@@ -263,9 +262,11 @@ slugs captured in September (`gemini-3.8-flash`, `3.7-flash`, `3.6-flash`, `3.1-
 the catalog; the fixtures still carry them as historical captures. The catalog is per account and
 changes upstream without notice, so `agy models` on the serving host is the source of truth. The CLI
 requires `--effort` for a base slug and rejects `--effort` combined with a suffixed slug, so qgrid
-always sends base slug + effort. Effort vocabulary is `low | medium | high | xhigh`; other values are
-rejected, not coerced. `xhigh` is absent from the 1.2.3 `--help` text but a live `--effort xhigh`
-run succeeded. Per-model limits live in `ANTIGRAVITY_MODEL_EFFORTS`. The requested base slug is
+always sends base slug + effort. The per-model table `ANTIGRAVITY_MODEL_EFFORTS` is the only effort
+vocabulary (`gemini-4-hydrogen`: `low | medium | high | xhigh`); `resolveAntigravityEffort` uses
+`low` when effort is omitted and rejects any other value with the supported list instead of coercing
+it. `xhigh` is absent from the 1.2.3 `--help` text but a live `--effort xhigh` run succeeded. The
+model catalog reads the same table. The requested base slug is
 recorded as both requested and serving model because the CLI does not report a separate serving
 model.
 
@@ -282,8 +283,8 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
 - `--json-schema` + `result.structured_output` → prompt-delivered contract (permission gate).
 - Suffixed model slugs → base slug + `--effort`.
 - `inputTokens = input_tokens` → `input_tokens + cache_read_tokens` (exclusive categories).
-- Five-hour window → not observed on the test account; all Gemini windows are mapped and a
-  five-hour bucket is reported when present (heuristic match, shape unverified).
+- Five-hour window → not observed on the test account; the gate uses the most-used Gemini bucket
+  and the dashboard shows a single weekly row.
 - Account metadata → none available; credentials hold the discriminator only.
 
 ## Known Limits

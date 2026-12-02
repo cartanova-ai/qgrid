@@ -218,24 +218,24 @@ dashboard's "Register Antigravity" calls `QgridFrame.registerAntigravity()`:
 4. The fixed row `(antigravity, antigravity/local)` is created, or updated in place with
    `reauth_required = false` when it already exists ("reconnect"). The `(provider, name)` unique
    index makes a second row with that name impossible; the generic `addToken` rejects
-   `provider = antigravity` and `updateToken` rejects renaming the row or setting
-   `weight`/`keepaliveEnabled` on it, so the singleton holds on every write path.
+   `provider = antigravity` and `updateToken` rejects renaming the row, so the singleton holds on
+   every write path.
 
 Row semantics: `active` and `quota_threshold` behave as for other providers; `weight` has no
 routing meaning; the name is not editable. The account-identity key for this provider is
 `authSource`, which every row shares, so the singleton is also the dedup key. A proven sign-in
 failure during a probe or request records `reauth_required = true` through the shared auth-death
-path; reconnecting clears it. `QgridFrame.antigravityStatus()` exposes the row plus live
-CLI/settings/sign-in/quota state and any `invalidReason` for the dashboard card. The subscriber
-replaces the dispatcher's single registration on active INSERT/UPDATE, marks it inactive on inactive
-rows, and clears it on DELETE; more than one active row or a non-canonical active name makes the
-dispatcher fail closed until reconcile sees a valid set. On restart the dispatcher also reads the
-fixed row regardless of `active`, so an inactive registration is reported as inactive, not missing.
-Antigravity changes never reschedule the Anthropic keepalive.
+path; reconnecting clears it. `QgridFrame.antigravityStatus()` exposes live CLI/settings, sign-in,
+and quota state plus any `invalidReason` for the dashboard card; row state comes from the token
+list. The subscriber replaces the dispatcher's single registration on active INSERT/UPDATE and
+clears it on an inactive UPDATE or DELETE, so a missing and an inactive row produce the same
+`No active antigravity/local registration` error; more than one active row or a non-canonical
+active name makes the dispatcher fail closed until reconcile sees a valid set. Antigravity changes
+never reschedule the Anthropic keepalive.
 
 Quota threshold uses every Gemini bucket from `/usage` (`100 - remaining%` of the most-used
-window; weekly on the tested account, five-hour reported when a plan exposes it), cached 60 seconds.
-Lookup failure is fail-open; a sign-in or CLI failure from the probe is fail-closed. See
+bucket; weekly on the tested account), cached 60 seconds. Lookup failure is fail-open; a sign-in
+failure from the probe is fail-closed, and CLI problems are rejected earlier by the CLI check. See
 `antigravity-agy-runtime.md` for the full runtime contract.
 
 ## Token Sync And Reconcile
