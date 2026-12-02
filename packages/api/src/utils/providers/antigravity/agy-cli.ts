@@ -3,12 +3,12 @@
  *
  * 생성 세션(agy-session.ts)과 등록/quota 경로가 같은 계약을 쓴다:
  *  - 자식 환경은 PATH/HOME/TMPDIR 과 Linux Secret Service 전송 변수(DBUS_SESSION_BUS_ADDRESS,
- *    XDG_RUNTIME_DIR)만 넘긴다. HOME 은 `~/.gemini` 설정·Keychain 로그인·전역 agents 의 기준이라
- *    필수고(실측: HOME 을 바꾸면 미인증), GEMINI_API_KEY·GOOGLE_GEMINI_BASE_URL·Vertex/ADC 선택자는
- *    넘기지 않아 등록된 Keychain 계정 밖으로 요청이 새지 않는다.
+ *    XDG_RUNTIME_DIR)만 넘긴다. HOME 은 `~/.gemini` 설정과 Keychain 로그인의 기준이라 필수고(HOME 을
+ *    바꾸면 미인증), GEMINI_API_KEY·GOOGLE_GEMINI_BASE_URL·Vertex/ADC 선택자는 넘기지 않아 등록된
+ *    Keychain 계정 밖으로 요청이 새지 않는다.
  *  - HOME 을 넘기는 이상 자식은 운영자의 `~/.gemini/antigravity-cli/settings.json` 도 읽는다. 유료
  *    크레딧 폴백(useG1Credits)과 request-review 가 아닌 toolPermission 은 등록·생성 모두에서
- *    fail-closed 로 거부하고, permissions.allow 규칙은 경고로만 노출한다(사용자 결정 2026-09-08).
+ *    fail-closed 로 거부하고, permissions.allow 규칙은 경고로만 노출한다.
  *  - 미인증 상태의 `agy -p` 는 인증 URL 을 출력하고 대기한다(즉시 실패하지 않는다). 첫 출력에서
  *    "Authentication required" 를 보면 자식을 죽이고 재로그인 오류로 바꾼다.
  */

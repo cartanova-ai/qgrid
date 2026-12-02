@@ -75,8 +75,7 @@ describe("handleAgyStreamLine (stream-json 출력 어댑터)", () => {
     // tool 이 나오면 소비를 멈추므로 result 는 보고되지 않는다.
     expect(outcomes.some((o) => o.type === "result")).toBe(false);
 
-    // 같은 fixture 를 끝까지 읽으면 실제 셸 도구 시도(run_command)도 들어 있다 — `tools: []` 가
-    // 도구를 막지 못한다는 실측 증거다.
+    // 같은 fixture 를 끝까지 읽으면 실제 셸 도구 시도(run_command)도 들어 있다.
     const allTools: string[] = [];
     for (const line of fixtureLines("stream-tool-attempt.ndjson")) {
       const outcome = handleAgyStreamLine(line, () => {}, {});

@@ -102,8 +102,8 @@ describe("버전 확인", () => {
     expect(compareVersions("1.1.23", "1.1.23")).toBe(0);
     expect(compareVersions("1.0.3", "1.1.23")).toBe(-1);
     expect(compareVersions("1.2.0", "1.1.23")).toBe(1);
-    expect(isAgyVersionSupported("1.2.3")).toBe(false);
-    expect(isAgyVersionSupported("1.2.11")).toBe(true);
+    expect(isAgyVersionSupported("1.5.7")).toBe(false);
+    expect(isAgyVersionSupported("1.5.8")).toBe(true);
     expect(compareVersions("1.10.0", "1.9.9")).toBe(1);
     expect(isAgyVersionSupported("1.0.3")).toBe(false);
     expect(isAgyVersionSupported(ANTIGRAVITY_MIN_AGY_VERSION)).toBe(true);
@@ -111,8 +111,8 @@ describe("버전 확인", () => {
 
   it("checkAgyCli: ok / outdated / missing 을 구분한다", async () => {
     await expect(
-      checkAgyCli({ execFile: versionExec("1.2.11\n") as never, settingsPath: NO_SETTINGS }),
-    ).resolves.toEqual({ kind: "ok", version: "1.2.11", settingsWarnings: [] });
+      checkAgyCli({ execFile: versionExec("1.5.8\n") as never, settingsPath: NO_SETTINGS }),
+    ).resolves.toEqual({ kind: "ok", version: "1.5.8", settingsWarnings: [] });
 
     await expect(
       checkAgyCli({ execFile: versionExec("1.0.3\n") as never, settingsPath: NO_SETTINGS }),
@@ -174,10 +174,10 @@ describe("버전 확인", () => {
   });
 
   it("agyCliCheckToError 는 설치·업데이트·설정 안내가 든 구분된 오류를 만든다", () => {
-    expect(agyCliCheckToError({ kind: "ok", version: "1.1.23", settingsWarnings: [] })).toBeNull();
+    expect(agyCliCheckToError({ kind: "ok", version: "1.5.22", settingsWarnings: [] })).toBeNull();
     const unsafe = agyCliCheckToError({
       kind: "unsafe_settings",
-      version: "1.1.26",
+      version: "1.5.22",
       reasons: ["useG1Credits is true", 'toolPermission is "auto"'],
     });
     expect(unsafe?.kind).toBe("unsafe_settings");
@@ -188,7 +188,7 @@ describe("버전 확인", () => {
     expect(missing).toBeInstanceOf(AgyCliUnavailableError);
     expect(missing?.kind).toBe("missing");
     expect(missing?.message).toContain("antigravity.google/docs/cli");
-    const outdated = agyCliCheckToError({ kind: "outdated", version: "1.0.3", minVersion: "1.1.23" });
+    const outdated = agyCliCheckToError({ kind: "outdated", version: "1.0.3", minVersion: "1.5.8" });
     expect(outdated?.kind).toBe("outdated");
     expect(outdated?.message).toContain("agy update");
     expect(outdated?.message).toContain("1.0.3");

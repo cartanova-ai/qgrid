@@ -216,7 +216,7 @@ Each condition fails with a distinct message:
 | No row / inactive dispatcher state | `No antigravity registration; register this host's agy account in the dashboard` |
 | Row exists but inactive | `antigravity/local is inactive; activate it in the dashboard` |
 | `agy` missing on PATH | `agy CLI not found on PATH; install the Antigravity CLI (...)` |
-| `agy` older than 1.2.11 | `agy <v> is older than the minimum supported 1.2.11; run \`agy update\`` |
+| `agy` older than 1.5.8 | `agy <v> is older than the minimum supported 1.5.8; run \`agy update\`` |
 | Host not signed in | `agy is not signed in on this host; run \`agy\` interactively to sign in, then reconnect antigravity/local` |
 | Unsupported model | `Unsupported antigravity model: ...` |
 | Unsupported effort | `effort "max" is not supported on the antigravity route (supported: low, medium, high, xhigh)` |
@@ -296,10 +296,11 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
   is sent only under `request-review`, and any tool step aborts the request. Whether the executor
   would run a tool the model names outside its list is unmeasured.
 - Linux Secret Service transport is forwarded but not smoke-tested on a Linux host.
-- Minimum version is 1.2.11 (workspace agents in headless runs; `excludeDefaultComponents` is
-  1.2.1). Verified on 1.2.3 and 1.5.22. The default Agent Mode became Auto in 1.5.7, including `-p`
-  runs; the session `--settings` keeps `toolPermission` at `request-review`, and the init gate still
-  rejects any other permission mode.
+- Minimum version is 1.5.8 because qgrid passes the session `--settings` flag on every spawn: the
+  flag is absent from 1.2.3's `--help` and first appears in the agy changelog at 1.5.8. Workspace
+  agents in headless runs need 1.2.11 and `excludeDefaultComponents` 1.2.1. Verified on 1.5.22.
+  The default Agent Mode became Auto in 1.5.7, including `-p` runs; the session `--settings` keeps
+  `toolPermission` at `request-review`, and the init gate still rejects any other permission mode.
 - Provider policy: the Antigravity terms (as read on 2026-12-01) allow headless `agy` and calling it from
   another harness, but prohibit using the harness as a raw model proxy and pooling one entitlement
   across users. A shared qgrid deployment is such a proxy; the operator accepts that risk. See

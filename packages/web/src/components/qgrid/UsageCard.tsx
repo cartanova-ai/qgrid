@@ -313,8 +313,8 @@ function antigravityProblem(
 }
 
 /**
- * Antigravity 카드 본문. 이 provider 는 OAuth 토큰이 없어 만료/재로그인 대신 "호스트 CLI 버전 ·
- * 로그인 여부 · weekly quota" 를 보여주고, 문제가 있으면 안내와 재연결 버튼을 붙인다.
+ * Antigravity 카드 본문. 다른 provider 와 같은 quota 막대를 보여 주고, 호스트 CLI·로그인·등록에
+ * 조치가 필요할 때만 안내와 재연결 버튼을 붙인다.
  */
 function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme }) {
   const status = QgridService.useAntigravityStatus();

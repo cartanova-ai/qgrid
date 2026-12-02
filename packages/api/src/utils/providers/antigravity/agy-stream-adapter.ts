@@ -1,9 +1,9 @@
 /**
  * agy `--output-format stream-json` 출력 어댑터.
  *
- * NDJSON 이벤트(1.1.23 실측 fixture: __fixtures__/*.ndjson):
+ * NDJSON 이벤트(fixture: __fixtures__/*.ndjson):
  *  - `init`: conversation_id, init.{model, cwd, agent, tools[], permission_mode}. `init.tools` 는
- *    agent 설정과 무관한 빌드 도구 목록(항상 57개)이라 격리 신호로 쓰지 않는다.
+ *    agent 설정과 무관한 빌드 도구 목록이라 격리 신호로 쓰지 않는다.
  *  - `step_update`: step_type user_input | agent_response | tool | checkpoint. agent_response 의
  *    text_delta 가 스트리밍 델타다. `tool` 스텝은 도구 호출 시도 — qgrid 요청에서는 격리 위반이다.
  *  - `result`: status(SUCCESS 외는 실패), response(이번 턴 최종 텍스트), error, duration_seconds,

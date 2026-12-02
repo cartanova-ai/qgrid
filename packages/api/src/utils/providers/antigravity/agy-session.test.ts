@@ -201,7 +201,7 @@ describe("runAgySession", () => {
       cwd,
     });
     child.stdout.write(
-      '{"event":"init","conversation_id":"c1","init":{"model":"gemini-3.7-flash","permission_mode":"auto-approve"}}\n',
+      '{"event":"init","conversation_id":"c1","init":{"model":"gemini-4-hydrogen","permission_mode":"auto-approve"}}\n',
     );
     const error = await promise.catch((e) => e);
     expect(error).toBeInstanceOf(AntigravityPermissionModeError);
@@ -219,7 +219,7 @@ describe("runAgySession", () => {
       agentsDir,
       cwd,
     });
-    child2.stdout.write('{"event":"init","conversation_id":"c2","init":{"model":"gemini-3.7-flash"}}\n');
+    child2.stdout.write('{"event":"init","conversation_id":"c2","init":{"model":"gemini-4-hydrogen"}}\n');
     const error2 = await promise2.catch((e) => e);
     expect(error2).toBeInstanceOf(AntigravityPermissionModeError);
     expect(error2.message).toContain("permission_mode <missing>");

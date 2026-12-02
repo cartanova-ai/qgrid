@@ -108,7 +108,7 @@ function ready(): AntigravityDispatcher {
 describe("AntigravityDispatcher", () => {
   beforeEach(() => {
     runAgySessionMock.mockReset().mockResolvedValue(sessionResult());
-    checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.1.23", settingsWarnings: [] });
+    checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
     readQuotaMock.mockReset();
     invalidateQuotaMock.mockReset();
     deactivateMock.mockClear();
@@ -170,7 +170,7 @@ describe("AntigravityDispatcher", () => {
     const d = ready();
     checkAgyCliMock.mockResolvedValueOnce({
       kind: "unsafe_settings",
-      version: "1.1.26",
+      version: "1.5.22",
       reasons: ["useG1Credits is true"],
     });
     const error = await d.generate(baseReq()).catch((e) => e);
@@ -188,9 +188,9 @@ describe("AntigravityDispatcher", () => {
     expect(missing.message).toMatch(/agy CLI not found/);
 
     const d2 = ready();
-    checkAgyCliMock.mockResolvedValueOnce({ kind: "outdated", version: "1.0.3", minVersion: "1.1.23" });
+    checkAgyCliMock.mockResolvedValueOnce({ kind: "outdated", version: "1.0.3", minVersion: "1.5.8" });
     const outdated = await d2.generate(baseReq()).catch((e) => e);
-    expect(outdated.message).toMatch(/1\.0\.3 is older than the minimum supported 1\.1\.23; run `agy update`/);
+    expect(outdated.message).toMatch(/1\.0\.3 is older than the minimum supported 1\.5\.8; run `agy update`/);
     expect(runAgySessionMock).not.toHaveBeenCalled();
   });
 
@@ -383,7 +383,7 @@ describe("AntigravityDispatcher", () => {
     expect(d.status().inactiveRegistrationId).toBeNull();
     expect(checkAgyCliMock).toHaveBeenCalledTimes(1);
     expect(readQuotaMock).not.toHaveBeenCalled();
-    expect(d.status().cli).toEqual({ kind: "ok", version: "1.1.23", settingsWarnings: [] });
+    expect(d.status().cli).toEqual({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
     await expect(d.generate(baseReq())).rejects.toThrow(/No antigravity registration/);
   });
 
@@ -421,7 +421,7 @@ describe("AntigravityDispatcher", () => {
     const d = ready();
     readQuotaMock.mockResolvedValueOnce({ kind: "ok", utilizationPct: 12.5, resetsAt: "2026-09-08T08:58:43Z", cacheAgeMs: 0 });
     const status = await d.refreshStatus();
-    expect(status.cli).toEqual({ kind: "ok", version: "1.1.23", settingsWarnings: [] });
+    expect(status.cli).toEqual({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
     expect(status.quota).toMatchObject({ kind: "ok", utilizationPct: 12.5 });
     expect(status.inFlight).toBe(0);
     expect(status.invalidReason).toBeNull();

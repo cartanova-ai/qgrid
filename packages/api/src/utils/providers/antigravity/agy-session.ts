@@ -31,6 +31,7 @@ import { type AntigravityEffort } from "../common/effort";
 import { type JsonValue, type UserInput } from "../common/provider-types";
 import { createTtftTracker } from "../common/ttft";
 import {
+  AGY_AUTH_REQUIRED_MARKER,
   agyChildEnv,
   AntigravityAuthRequiredError,
   ensureAntigravityCwd,
@@ -322,7 +323,7 @@ export function runAgySession(
     child.stderr?.on("data", (d: Buffer) => {
       stderrBuf = (stderrBuf + d.toString()).slice(-STDERR_CAP);
 
-      if (stderrBuf.includes("Authentication required")) fail(new AntigravityAuthRequiredError());
+      if (stderrBuf.includes(AGY_AUTH_REQUIRED_MARKER)) fail(new AntigravityAuthRequiredError());
     });
 
     // 프롬프트는 init 이 permission_mode 를 증명한 뒤에만 보낸다. 그 전에 닫히면 close 핸들러가 실패를 보고한다.

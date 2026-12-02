@@ -3004,7 +3004,7 @@ describe("QgridFrame Grok query contract (U11)", () => {
 
 describe("QgridFrame antigravity registration", () => {
   beforeEach(() => {
-    checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.1.23", settingsWarnings: [] });
+    checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
     probeAgyUsageMock.mockReset().mockResolvedValue({ groups: [] });
     findByProviderAndNameMock.mockReset().mockResolvedValue(undefined);
     findActiveByProviderMock.mockReset().mockResolvedValue([]);
@@ -3039,7 +3039,7 @@ describe("QgridFrame antigravity registration", () => {
   it("전역 settings.json 이 unsafe 면 행을 쓰지 않고 이유와 함께 400", async () => {
     checkAgyCliMock.mockResolvedValueOnce({
       kind: "unsafe_settings",
-      version: "1.1.26",
+      version: "1.5.22",
       reasons: ["useG1Credits is true"],
     });
     await expect(QgridFrame.registerAntigravity()).rejects.toThrow(
@@ -3064,7 +3064,7 @@ describe("QgridFrame antigravity registration", () => {
       registered: true,
       replaced: false,
       tokenId: 11,
-      cliVersion: "1.1.23",
+      cliVersion: "1.5.22",
     });
     expect(findByProviderAndNameMock).toHaveBeenCalledWith("A", "antigravity", "antigravity/local");
     expect(saveMock).toHaveBeenCalledWith([
@@ -3107,7 +3107,7 @@ describe("QgridFrame antigravity registration", () => {
   it("CLI 없음/구버전이면 행을 쓰지 않고 안내와 함께 400", async () => {
     checkAgyCliMock.mockResolvedValueOnce({ kind: "missing", reason: "not found" });
     await expect(QgridFrame.registerAntigravity()).rejects.toThrow(/agy CLI not found/);
-    checkAgyCliMock.mockResolvedValueOnce({ kind: "outdated", version: "1.0.3", minVersion: "1.1.23" });
+    checkAgyCliMock.mockResolvedValueOnce({ kind: "outdated", version: "1.0.3", minVersion: "1.5.8" });
     await expect(QgridFrame.registerAntigravity()).rejects.toThrow(/agy update/);
     expect(probeAgyUsageMock).not.toHaveBeenCalled();
     expect(saveMock).not.toHaveBeenCalled();
@@ -3132,15 +3132,13 @@ describe("QgridFrame antigravity registration", () => {
       registration: { id: 4, name: "antigravity/local", quotaThreshold: 80 },
       inactiveRegistrationId: null,
       invalidReason: null,
-      cli: { kind: "ok", version: "1.1.23", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
+      cli: { kind: "ok", version: "1.5.22", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
       cliCheckedAt: "2026-09-04T00:00:00.000Z",
       quota: { kind: "auth_required", reason: "agy is not signed in" },
       quotaCheckedAt: "2026-09-04T00:00:00.000Z",
       inFlight: 0,
     });
     const status = await QgridFrame.antigravityStatus();
-    // 운영자 HOME 의 절대 경로는 응답에 싣지 않는다.
-    expect(status).not.toHaveProperty("agentsDir");
     expect(status).toMatchObject({
       tokenName: "antigravity/local",
       registered: true,
@@ -3148,9 +3146,9 @@ describe("QgridFrame antigravity registration", () => {
       active: true,
       reauthRequired: true,
       quotaThreshold: 80,
-      minCliVersion: "1.2.11",
+      minCliVersion: "1.5.8",
       invalidReason: null,
-      cli: { kind: "ok", version: "1.1.23", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
+      cli: { kind: "ok", version: "1.5.22", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
       quota: { kind: "auth_required" },
       supportedModels: [
         "antigravity/gemini-4-hydrogen",

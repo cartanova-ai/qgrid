@@ -53,7 +53,8 @@ const logger = getLogger(["qgrid", "antigravity-dispatcher"]);
 // Anthropic 경로와 같은 기본 프로세스 타임아웃. AI SDK timeoutMs 로 요청별 재정의된다.
 const DEFAULT_TIMEOUT_MS = 240_000;
 
-// `agy --version` 재확인 간격. 바이너리 교체(agy update)는 드물어 60초면 충분하다.
+// `agy --version` 과 전역 settings.json 게이트 결과의 재확인 간격. 바이너리 교체·설정 변경은 드물어
+// 60초면 충분하다.
 const CLI_CHECK_TTL_MS = 60_000;
 
 export interface AntigravityRegistration {
