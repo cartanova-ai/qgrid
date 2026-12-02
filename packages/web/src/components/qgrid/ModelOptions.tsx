@@ -4,6 +4,7 @@ const PROVIDER_LABELS = new Map([
   ["openai", "OpenAI"],
   ["anthropic", "Anthropic"],
   ["grok", "Grok"],
+  ["antigravity", "Antigravity"],
 ]);
 
 /**

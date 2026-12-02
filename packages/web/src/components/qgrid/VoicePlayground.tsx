@@ -161,7 +161,7 @@ function wordsFromCharTimes(timestamps: SpeakOutput["audioTimestamps"]): TimedWo
   let current: TimedWord | undefined;
 
   timestamps.graphChars.forEach((char, i) => {
-    const [start, end] = timestamps.graphTimes[i]!;
+    const [start, end] = timestamps.graphTimes[i];
 
     if (/\s/.test(char)) {
       current = undefined;
@@ -196,7 +196,7 @@ type TtsItem = {
 };
 
 function TtsPanel() {
-  const [model, setModel] = useState(TTS_MODELS[0]!);
+  const [model, setModel] = useState(TTS_MODELS[0]);
   const [voice, setVoice] = useState<string>(GROK_TTS_VOICES.female[0]);
   const [instructions, setInstructions] = useState("");
   const [text, setText] = useState("Hi! What did you do this weekend?");
@@ -451,7 +451,7 @@ type SttItem = {
 };
 
 function SttPanel() {
-  const [model, setModel] = useState(STT_MODELS[0]!);
+  const [model, setModel] = useState(STT_MODELS[0]);
   const [prompt, setPrompt] = useState("");
   // Each recording or upload is a numbered clip, so one clip run through several models reads as a
   // comparison in the history.
@@ -516,7 +516,7 @@ function SttPanel() {
     setAudioError(undefined);
     // Grok STT takes the recording or file as is; OpenAI realtime accepts only PCM, so only it gets
     // the decode to 24 kHz WAV (several times larger than mp3 or webm).
-    const originalType = audio.blob.type.split(";")[0]!;
+    const originalType = audio.blob.type.split(";")[0];
     let clip: { audio: string; mediaType: string };
 
     try {
@@ -714,7 +714,10 @@ function LivePanel() {
   // Off sends logger: false, so the session leaves no request log at all.
   const [logged, setLogged] = useState(true);
   const [earlier, setEarlier] = useState<LiveHistoryItem[]>([]);
-  const searchable = !delegateModel.startsWith("anthropic/");
+
+  const searchable =
+    !delegateModel.startsWith("anthropic/") && !delegateModel.startsWith("antigravity/");
+
   const [status, setStatus] = useState<"idle" | "connecting" | "live">("idle");
   const [error, setError] = useState<string>();
   const [turns, setTurns] = useState<LiveTurn[]>([]);

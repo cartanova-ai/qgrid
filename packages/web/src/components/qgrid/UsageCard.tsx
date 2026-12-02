@@ -15,6 +15,7 @@ import GaugeIcon from "~icons/lucide/gauge";
 import GripVerticalIcon from "~icons/lucide/grip-vertical";
 
 import { formatUsd } from "@/lib/cost";
+import { type AntigravityStatusResponse } from "@/services/qgrid/qgrid.types";
 import { type RequestLogListParams } from "@/services/request-log/request-log.types";
 import { QgridService, TokenService } from "@/services/services.generated";
 import { type TokenSubsetMapping } from "@/services/sonamu.generated";
@@ -26,7 +27,7 @@ import { isOAuthProvider, useOAuthLoginFlow } from "./use-oauth-login-flow";
 type Token = TokenSubsetMapping["A"];
 
 // Quota gate 가 구현된 provider 에서만 threshold 편집/표시를 연다(거짓 UI 방지).
-const QUOTA_THRESHOLD_PROVIDERS = new Set(["anthropic", "openai"]);
+const QUOTA_THRESHOLD_PROVIDERS = new Set(["anthropic", "openai", "antigravity"]);
 
 // threshold 입력(문자열) → 저장값(number|null) 검증.
 // 빈 값 또는 0 = 해제(null, 제한 없음). 1..100 정수는 그대로. 소수/음수/100 초과는 거부.
@@ -80,6 +81,13 @@ const PROVIDER_THEMES = new Map<string, ProviderTheme>(
       cost: "text-anthropic-600",
     },
     google: {
+      stripe: "bg-google-400",
+      bar: "bg-google-400",
+      badge: "bg-google-50 text-google-600",
+      cost: "text-google-600",
+    },
+    // Antigravity 는 Gemini(Google) 런타임이라 google 팔레트를 쓴다.
+    antigravity: {
       stripe: "bg-google-400",
       bar: "bg-google-400",
       badge: "bg-google-50 text-google-600",
@@ -224,6 +232,161 @@ function UsageRow({
       >
         {formatResets(resetsAt)}
       </span>
+    </div>
+  );
+}
+
+/**
+ * Antigravity 재연결. OAuth 재로그인 대신 서버 호스트의 현재 agy 로그인을 다시 확인해 같은 행을
+ * 갱신한다(reauth_required 해제). 등록 버튼(AddTokenModal)과 같은 API 다.
+ */
+function AntigravityReconnectButton({ label }: { label: string }) {
+  const queryClient = useQueryClient();
+  const mutation = QgridService.useRegisterAntigravityMutation();
+  const [error, setError] = useState<string | null>(null);
+
+  const reconnect = async () => {
+    setError(null);
+
+    try {
+      await mutation.mutateAsync();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["Token"] }),
+        queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
+      ]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <span className="inline-flex flex-col items-start gap-1 min-w-0">
+      <button
+        type="button"
+        title="서버 호스트의 현재 agy 로그인으로 다시 연결"
+        disabled={mutation.isPending}
+        onClick={() => void reconnect()}
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border border-google-300 text-google-600 hover:bg-google-50 disabled:opacity-50 transition-colors duration-150"
+      >
+        {mutation.isPending ? (
+          <>
+            <span className="size-2.5 border-2 border-google-400 border-t-transparent rounded-full animate-spin" />
+            확인 중
+          </>
+        ) : (
+          label
+        )}
+      </button>
+      {error && <span className="text-[10px] text-danger-500 break-words">{error}</span>}
+    </span>
+  );
+}
+
+// 등록 행 + 서버 호스트 CLI/로그인/quota 라이브 상태 중 조치가 필요한 것 하나를 문장으로 고른다.
+function antigravityProblem(
+  token: Token,
+  status: AntigravityStatusResponse | undefined,
+): string | null {
+  if (status?.cli && status.cli.kind === "missing") {
+    return "서버 호스트에 agy CLI 가 없습니다. Antigravity CLI 를 설치하고 로그인한 뒤 다시 연결하세요.";
+  }
+
+  if (status?.cli && status.cli.kind === "outdated") {
+    return `agy ${status.cli.version} 는 최소 ${status.cli.minVersion} 보다 오래됐습니다. 호스트에서 agy update 후 다시 연결하세요.`;
+  }
+
+  if (status?.cli && status.cli.kind === "unsafe_settings") {
+    return `서버 호스트의 ~/.gemini/antigravity-cli/settings.json 이 qgrid 계약을 깹니다: ${status.cli.reasons.join("; ")}. 고친 뒤 다시 연결하세요.`;
+  }
+
+  if (status?.invalidReason) {
+    return `Antigravity 등록이 유효하지 않아 요청이 거부되고 있습니다: ${status.invalidReason}`;
+  }
+
+  if (token.reauth_required || status?.quota?.kind === "auth_required") {
+    return "서버 호스트의 agy 로그인이 필요합니다. 호스트에서 agy 를 실행해 로그인한 뒤 다시 연결하세요.";
+  }
+
+  if (status?.quota?.kind === "cli_unavailable") return status.quota.reason;
+
+  return null;
+}
+
+/**
+ * Antigravity 카드 본문. 이 provider 는 OAuth 토큰이 없어 만료/재로그인 대신 "호스트 CLI 버전 ·
+ * 로그인 여부 · weekly quota" 를 보여주고, 문제가 있으면 안내와 재연결 버튼을 붙인다.
+ */
+function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme }) {
+  const status = QgridService.useAntigravityStatus();
+  const usage = QgridService.useUsage(token.id, { enabled: token.active });
+  const s = status.data;
+  const problem = antigravityProblem(token, s);
+
+  const cliLabel =
+    s?.cli === undefined || s.cli === null
+      ? "agy 확인 중"
+      : s.cli.kind === "missing"
+        ? "agy 없음"
+        : `agy ${s.cli.version}`;
+
+  const signedIn =
+    s?.quota?.kind === "ok"
+      ? "로그인 확인"
+      : s?.quota?.kind === "auth_required"
+        ? "로그인 필요"
+        : null;
+
+  // 차단하지 않는 전역 설정 경고(permissions.allow 등). 문제 문장과 별개로 작게 노출한다.
+  const settingsWarnings = s?.cli?.kind === "ok" ? s.cli.settingsWarnings : [];
+
+  return (
+    <div className="space-y-1.5 py-1">
+      <p className="text-[10px] text-sand-500">
+        {cliLabel}
+        {signedIn ? ` · ${signedIn}` : ""}
+        {s && s.inFlight > 0 ? ` · 실행 중 ${s.inFlight}` : ""}
+      </p>
+      {!token.active ? (
+        <p className="text-[11px] text-sand-400">Inactive — antigravity/* 요청이 거부됩니다.</p>
+      ) : usage.isLoading ? (
+        <div className="animate-pulse h-2 w-full bg-sand-200 rounded-full" />
+      ) : usage.data?.sevenDay ? (
+        <>
+          {usage.data.fiveHour && (
+            <UsageRow
+              label="5h"
+              utilization={usage.data.fiveHour.utilization}
+              resetsAt={usage.data.fiveHour.resetsAt}
+              windowDurationMins={usage.data.fiveHour.windowDurationMins}
+              theme={theme}
+              threshold={token.quota_threshold}
+            />
+          )}
+          <UsageRow
+            label="7d"
+            utilization={usage.data.sevenDay.utilization}
+            resetsAt={usage.data.sevenDay.resetsAt}
+            windowDurationMins={usage.data.sevenDay.windowDurationMins}
+            theme={theme}
+            threshold={token.quota_threshold}
+          />
+        </>
+      ) : problem === null ? (
+        <p className="text-[11px] text-sand-400">
+          {usage.data?.error ? `Quota 조회 실패: ${usage.data.error}` : "No usage data"}
+        </p>
+      ) : null}
+      {problem && (
+        <div className="space-y-1">
+          <p className="text-[11px] text-amber-600 leading-snug">{problem}</p>
+          <AntigravityReconnectButton label="다시 연결" />
+        </div>
+      )}
+      {settingsWarnings.map((warning) => (
+        <p key={warning} className="text-[10px] text-sand-500 leading-snug">
+          설정 경고: {warning}
+        </p>
+      ))}
     </div>
   );
 }
@@ -751,13 +914,21 @@ function SortableTokenCard({ token }: { token: Token }) {
             </span>
           )}
         </div>
-        <TokenUsage token={token} theme={theme} />
+        {token.provider === "antigravity" ? (
+          <AntigravityUsage token={token} theme={theme} />
+        ) : (
+          <TokenUsage token={token} theme={theme} />
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {/* 만료를 확인하는 곳이 대시보드인데 조치는 Tokens 페이지에서만 되면 동선이
-              어긋난다. 조치가 필요한 카드에서 바로 재로그인한다. */}
-          {token.reauth_required && <ReloginButton token={token} />}
+              어긋난다. 조치가 필요한 카드에서 바로 재로그인한다. Antigravity 는 OAuth 가 아니라
+              위 본문의 "다시 연결" 이 그 역할을 한다. */}
+          {token.reauth_required && token.provider !== "antigravity" && (
+            <ReloginButton token={token} />
+          )}
           <div className="flex-1" />
-          <WeightControl token={token} />
+          {/* 싱글턴 등록엔 라우팅 가중치가 뜻이 없다(DB 기본값 유지). */}
+          {token.provider !== "antigravity" && <WeightControl token={token} />}
           {token.provider !== "grok" && <ThresholdControl token={token} />}
         </div>
       </div>
@@ -765,7 +936,7 @@ function SortableTokenCard({ token }: { token: Token }) {
   );
 }
 
-const PROVIDERS = ["all", "openai", "anthropic", "grok"] as const;
+const PROVIDERS = ["all", "openai", "anthropic", "grok", "antigravity"] as const;
 
 type ProviderFilter = (typeof PROVIDERS)[number];
 
@@ -774,6 +945,7 @@ const PROVIDER_FILTER_LABELS: Record<ProviderFilter, string> = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   grok: "Grok",
+  antigravity: "Antigravity",
 };
 
 export function UsageCard() {

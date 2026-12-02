@@ -1,7 +1,10 @@
 import { Input } from "@sonamu-kit/react-components/components";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import KeyIcon from "~icons/lucide/key-round";
 import PlusIcon from "~icons/lucide/plus";
+
+import { QgridService } from "@/services/services.generated";
 
 import { DeviceCodeEntry } from "./DeviceCodeEntry";
 import { OAuthCodeEntry } from "./OAuthCodeEntry";
@@ -99,11 +102,32 @@ export function AddTokenModal() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const oauth = useOAuthLoginFlow();
+  const queryClient = useQueryClient();
+  // Antigravity 는 OAuth 가 아니다: 서버 호스트의 agy 로그인을 고정 이름(antigravity/local)으로 등록한다.
+  // 이름 입력을 쓰지 않으므로 name 비활성 조건과 무관하게 누를 수 있다.
+  const registerAntigravity = QgridService.useRegisterAntigravityMutation();
+  const [antigravityError, setAntigravityError] = useState<string | null>(null);
 
   const close = () => {
     setOpen(false);
     setName("");
+    setAntigravityError(null);
     oauth.reset();
+  };
+
+  const handleRegisterAntigravity = async () => {
+    setAntigravityError(null);
+
+    try {
+      await registerAntigravity.mutateAsync();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["Token"] }),
+        queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
+      ]);
+      close();
+    } catch (e) {
+      setAntigravityError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const submitPastedCode = async (pastedCode: string) => {
@@ -163,12 +187,43 @@ export function AddTokenModal() {
               ) : oauth.deviceFlow ? (
                 <DeviceCodeEntry flow={oauth.deviceFlow} onRestart={oauth.reset} />
               ) : (
-                <AddTokenProviderOptions
-                  disabled={!name.trim() || oauth.loadingProvider !== null}
-                  loadingProvider={oauth.loadingProvider}
-                  onStart={(provider) => void oauth.start(provider, name)}
-                  onStartGrokDevice={() => void oauth.startDevice(name, close)}
-                />
+                <div className="space-y-2">
+                  <AddTokenProviderOptions
+                    disabled={!name.trim() || oauth.loadingProvider !== null}
+                    loadingProvider={oauth.loadingProvider}
+                    onStart={(provider) => void oauth.start(provider, name)}
+                    onStartGrokDevice={() => void oauth.startDevice(name, close)}
+                  />
+
+                  <OrDivider />
+
+                  <button
+                    type="button"
+                    className="w-full py-2.5 text-sm font-medium rounded-md border border-sand-300 text-sand-700 hover:bg-sand-100 disabled:opacity-50 transition-colors duration-150 flex items-center justify-center gap-2"
+                    disabled={registerAntigravity.isPending || oauth.loadingProvider !== null}
+                    onClick={() => void handleRegisterAntigravity()}
+                  >
+                    {registerAntigravity.isPending ? (
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-3.5 h-3.5 border-2 border-sand-400 border-t-transparent rounded-full animate-spin" />
+                        Checking agy on this host...
+                      </span>
+                    ) : (
+                      <>
+                        <KeyIcon className="size-4" />
+                        Register Antigravity (this host)
+                      </>
+                    )}
+                  </button>
+                  <p className="text-[11px] text-sand-500 leading-snug">
+                    Registers the account signed in to <code className="font-mono">agy</code> on the
+                    server host as <code className="font-mono">antigravity/local</code>. The name
+                    field is not used; pressing it again reconnects the same registration.
+                  </p>
+                  {antigravityError && (
+                    <p className="text-[11px] text-danger-500 break-words">{antigravityError}</p>
+                  )}
+                </div>
               )}
             </div>
 

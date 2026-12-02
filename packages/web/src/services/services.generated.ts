@@ -25,6 +25,8 @@ import {
   AppendStepInput,
   FinishRunInput,
   TokenStats,
+  AntigravityRegisterResult,
+  AntigravityStatusResponse,
   OAuthStartResult,
   GrokDeviceCodeStart,
   GrokDevicePollResult,
@@ -1072,6 +1074,39 @@ export namespace QgridService {
     useMutation({
       mutationFn: (params: { id: number }) => QgridService.toggleToken(params.id),
     });
+
+  export async function registerAntigravity(): Promise<AntigravityRegisterResult> {
+    return fetch({
+      method: "POST",
+      url: `/api/qgrid/registerAntigravity`,
+    });
+  }
+
+  export const useRegisterAntigravityMutation = () =>
+    useMutation({
+      mutationFn: (params: void) => QgridService.registerAntigravity(),
+    });
+
+  export async function antigravityStatus(): Promise<AntigravityStatusResponse> {
+    return fetch({
+      method: "GET",
+      url: `/api/qgrid/antigravityStatus`,
+    });
+  }
+
+  export const antigravityStatusQueryOptions = () =>
+    queryOptions({
+      queryKey: ["Qgrid", "antigravityStatus"],
+      queryFn: () => antigravityStatus(),
+    });
+
+  export const useAntigravityStatus = (options?: { enabled?: boolean }) =>
+    useRefreshable(
+      useQuery({
+        ...antigravityStatusQueryOptions(),
+        ...options,
+      }),
+    );
 
   export async function oauthStart(name: string): Promise<OAuthStartResult> {
     return fetch({
