@@ -26,8 +26,11 @@ can reuse them. To measure a warm build of an existing version, run the workflow
 manually with `benchmark_image=true`; it builds and smoke-tests without replacing
 an existing published image tag.
 
-Node and Claude Code versions are pinned in the Dockerfile. The server starts
-the packaged API directly, without running either CLI's update path. It runs as
+Node, Claude Code, and Antigravity CLI (`agy`) versions are pinned in the
+Dockerfile. The server starts the packaged API directly, without running any
+CLI's update path. To bump `agy`, copy `version`, the build id from `url`, and
+`sha512` from the official manifest
+`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`. It runs as
 UID 1000 under tini. Set `QGRID_DB_HOST`, `QGRID_DB_PORT`, `QGRID_DB_USER`,
 `QGRID_DB_PASSWORD`, and `QGRID_DB_NAME` for the database. `HOST`, `PORT`, and
 `NODE_ENV` default to `0.0.0.0`, `44900`, and `production`.
@@ -36,3 +39,23 @@ Alternatively, mount a JSON object at `/run/secrets/qgrid-env`. Its values take
 precedence over environment variables. Never bake runtime secrets into an image.
 Persist `/tmp/qgrid-anthropic-config` and `/tmp/qgrid-anthropic` if Claude session
 files must survive container replacement.
+
+## Antigravity
+
+The antigravity provider runs the bundled `agy`, which keeps its Google login in
+`/home/node/.gemini` (a plain file; the container has no system keychain). Mount
+a persistent volume there, or every container replacement signs it out. A named
+volume inherits the image directory's `node` ownership; a bind mount must be
+owned by UID 1000.
+
+The login is interactive and one account per deployment. In the running
+container, run the read-only quota command; signed out, it prints a Google URL
+and waits 60 seconds for the authorization code. Open the URL, paste the code
+back, and it prints the quota once signed in. `/usage` uses no model turn.
+
+```sh
+docker exec -it <container> agy -p /usage
+```
+
+Then register (or reconnect) Antigravity on the dashboard. Until then only the
+antigravity provider is unavailable; the other providers keep working.

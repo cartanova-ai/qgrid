@@ -175,6 +175,7 @@ jobs:
         shell: bash
         run: |
           docker run --rm --entrypoint claude "$QGRID_RELEASE_IMAGE" --version
+          docker run --rm --entrypoint agy "$QGRID_RELEASE_IMAGE" --version
           docker run --rm --entrypoint node "$QGRID_RELEASE_IMAGE" --input-type=module -e '
             const { alignSpeech } = await import("./dist/utils/speech-aligner.js");
             const timing = await alignSpeech(new Uint8Array(48000), 24000, "hi");
