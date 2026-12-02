@@ -109,6 +109,7 @@ Server behavior variables:
 - PostgreSQL
 - Docker (if running PostgreSQL locally as a container)
 - [Claude Code](https://www.anthropic.com/claude-code) (for Anthropic models)
+- [Antigravity CLI](https://antigravity.google/docs/cli) `agy` 1.2.11+ signed in on the server host (optional, for `antigravity/*` Gemini models; qgrid only warns when it is missing)
 
 ## Speech aligner
 
