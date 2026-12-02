@@ -103,8 +103,11 @@ Measured facts that shaped the design:
   the tool-step abort stays as the enforcement backstop.
 - Every spawn passes `--settings '{"toolPermission":"request-review","useG1Credits":false}'`
   (session-only, never saved). `--settings '{"toolPermission":"strict"}'` was reflected in
-  `init.permission_mode`, so the flag is honored. Precedence over a host `settings.json` that sets the
-  opposite value is not measured, so the host settings gate below stays in place.
+  `init.permission_mode`, so the flag is honored. It also wins over the host file: with the host
+  `settings.json` temporarily set to `toolPermission: "strict"`, a run with the session settings
+  reported `request-review` (1.5.22, 2026-12-02). `useG1Credits` takes the same merge path but could
+  not be observed on an account without credits, so the host settings gate below stays as a second
+  line of defense.
 - `inheritCustomizations: false` removes the operator's skills, rules, plugins, subagents, and MCP
   servers (the global `~/.gemini/GEMINI.md` rule stopped being injected). It does not cover
   `hooks.json`; operator hooks still load.

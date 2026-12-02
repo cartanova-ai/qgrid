@@ -99,7 +99,9 @@ export function antigravityAgentsDir(cwd: string = ANTIGRAVITY_CWD): string {
 
 /**
  * 매 spawn 에 `--settings` 로 주는 세션 한정 설정(저장되지 않는다). 운영자 전역 settings.json 과 무관하게
- * 도구 자동 승인과 유료 크레딧 폴백을 끈다. 전역 파일 게이트(agy-cli)는 우선순위 미실측이라 그대로 둔다.
+ * 도구 자동 승인과 유료 크레딧 폴백을 끈다. 1.5.22 실측: 전역 파일이 toolPermission=strict 여도 세션
+ * 설정의 request-review 가 이겼다. useG1Credits 는 크레딧 없는 계정이라 관찰하지 못해 전역 파일 게이트
+ * (agy-cli)를 이중 안전장치로 남긴다.
  */
 export const ANTIGRAVITY_SESSION_SETTINGS = {
   toolPermission: "request-review",
