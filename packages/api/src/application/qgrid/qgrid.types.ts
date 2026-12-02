@@ -60,6 +60,11 @@ export const QGRID_MODEL_GROUPS: { label: string; models: string[] }[] = [
     // ai-sdk QgridGrokModel 의 구독 카탈로그 id(grok-4.7 이 기본). Grok 4.6/4.7 은 Build 모델로 라우팅된다.
     models: ["grok/grok-4.7", "grok/grok-4.7-build-fast", "grok/grok-4.6", "grok/grok-4.5"],
   },
+  {
+    label: "Antigravity",
+    // 서버 호스트 `agy` CLI 가 서빙하는 Gemini base slug(effort 는 --effort 로 따로 준다).
+    models: ["antigravity/gemini-4-hydrogen"],
+  },
 ];
 
 export const QGRID_MODELS = QGRID_MODEL_GROUPS.flatMap((group) => group.models);
@@ -1036,10 +1041,93 @@ export const HealthResponse = z.object({
     openai: ProviderStartupState,
     anthropic: ProviderStartupState,
     grok: ProviderStartupState.optional(),
+    antigravity: ProviderStartupState.optional(),
   }),
 });
 
 export type HealthResponse = z.infer<typeof HealthResponse>;
+
+// ─── Antigravity ───
+//
+// 등록 행 하나(`antigravity/local`)와 서버 호스트 `agy` CLI 의 라이브 상태를 대시보드 카드 하나에
+// 담기 위한 응답. secret 도 호스트 경로도 없다 — CLI 존재/버전/전역 settings 게이트, 로그인 여부
+// (/usage 프로브 결과), quota 창별 사용률만.
+
+export const AntigravityCliStatus = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("ok"), version: z.string(), settingsWarnings: z.array(z.string()) }),
+  z.object({ kind: z.literal("missing"), reason: z.string() }),
+  z.object({ kind: z.literal("outdated"), version: z.string(), minVersion: z.string() }),
+  // 전역 settings.json 이 qgrid 격리·비용 계약을 깬다(useG1Credits / toolPermission). 등록·생성 거부.
+  z.object({
+    kind: z.literal("unsafe_settings"),
+    version: z.string(),
+    reasons: z.array(z.string()),
+  }),
+]);
+
+export type AntigravityCliStatus = z.infer<typeof AntigravityCliStatus>;
+
+export const AntigravityQuotaWindow = z.object({
+  id: z.string(),
+  utilizationPct: z.number(),
+  resetsAt: z.string().nullable(),
+});
+
+export type AntigravityQuotaWindow = z.infer<typeof AntigravityQuotaWindow>;
+
+export const AntigravityQuotaStatus = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("ok"),
+    // 가장 소진된 창의 사용률(게이트 기준). 창별 내역은 windows.
+    utilizationPct: z.number(),
+    resetsAt: z.string().nullable(),
+    cacheAgeMs: z.number(),
+    windows: z.object({
+      weekly: AntigravityQuotaWindow.nullable(),
+      fiveHour: AntigravityQuotaWindow.nullable(),
+    }),
+  }),
+  z.object({ kind: z.literal("lookup_failed"), reason: z.string() }),
+  z.object({ kind: z.literal("auth_required"), reason: z.string() }),
+  z.object({
+    kind: z.literal("cli_unavailable"),
+    cli: z.enum(["missing", "outdated", "unsafe_settings"]),
+    reason: z.string(),
+  }),
+]);
+
+export type AntigravityQuotaStatus = z.infer<typeof AntigravityQuotaStatus>;
+
+export const AntigravityStatusResponse = z.object({
+  tokenName: z.string(),
+  registered: z.boolean(),
+  tokenId: z.number().nullable(),
+  active: z.boolean(),
+  reauthRequired: z.boolean(),
+  quotaThreshold: z.number().nullable(),
+  dispatcher: ProviderStartupState,
+  minCliVersion: z.string(),
+  cli: AntigravityCliStatus.nullable(),
+  cliCheckedAt: z.string().nullable(),
+  quota: AntigravityQuotaStatus.nullable(),
+  quotaCheckedAt: z.string().nullable(),
+  inFlight: z.number(),
+  // 싱글턴 불변식 위반(active 행 둘 이상 / 고정 이름 아님). null 이 아니면 요청이 거부되고 있다.
+  invalidReason: z.string().nullable(),
+  supportedModels: z.array(z.string()),
+});
+
+export type AntigravityStatusResponse = z.infer<typeof AntigravityStatusResponse>;
+
+export const AntigravityRegisterResult = z.object({
+  registered: z.boolean(),
+  // true 면 기존 행을 재연결(갱신)한 것이다. 두 번째 등록은 새 로그인이 아니라 같은 행의 재연결이다.
+  replaced: z.boolean(),
+  tokenId: z.number(),
+  cliVersion: z.string(),
+});
+
+export type AntigravityRegisterResult = z.infer<typeof AntigravityRegisterResult>;
 
 // ─── Model catalog (GET /api/qgrid/models) ───
 

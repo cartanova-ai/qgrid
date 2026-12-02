@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SD } from "../../i18n/sd.generated";
 import { handleServerError } from "../../server-error-handler";
+import { AntigravityAuthRequiredError } from "../../utils/providers/antigravity/agy-cli";
 import { mapRequestBodyTooLarge, QgridFrame } from "./qgrid.frame";
 import { QgridDispatcher, QgridDispatcherClass } from "./qgrid.dispatcher";
 import {
@@ -60,6 +61,12 @@ const {
   completeGrokOAuthMock,
   startGrokDeviceCodeMock,
   pollGrokDeviceCodeMock,
+  findByProviderAndNameMock,
+  findActiveByProviderMock,
+  checkAgyCliMock,
+  probeAgyUsageMock,
+  readAntigravityQuotaMock,
+  antigravityRefreshStatusMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어: 같은 fork 에서 앞선 파일이 request-log/token/
   // run-lifecycle 실모듈을 캐시해 두면 아래 vi.mock 들이 조용히 무시된다(실 DB 호출로
@@ -89,8 +96,25 @@ const {
     completeGrokOAuthMock: vi.fn(),
     startGrokDeviceCodeMock: vi.fn(),
     pollGrokDeviceCodeMock: vi.fn(),
+    findByProviderAndNameMock: vi.fn(),
+    findActiveByProviderMock: vi.fn(),
+    checkAgyCliMock: vi.fn(),
+    probeAgyUsageMock: vi.fn(),
+    readAntigravityQuotaMock: vi.fn(),
+    antigravityRefreshStatusMock: vi.fn(),
   };
 });
+
+vi.mock("../../utils/providers/antigravity/agy-cli", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../utils/providers/antigravity/agy-cli")>()),
+  checkAgyCli: checkAgyCliMock,
+  probeAgyUsage: probeAgyUsageMock,
+}));
+
+vi.mock("../../utils/providers/antigravity/antigravity-quota", () => ({
+  readAntigravityQuota: readAntigravityQuotaMock,
+  invalidateAntigravityQuota: vi.fn(),
+}));
 
 // OAuth pending state lives in the cache; a Map stub supports the round trip.
 vi.mock("sonamu/cache", () => {
@@ -138,6 +162,8 @@ vi.mock("../token/token.model", () => ({
     findOne: findOneMock,
     findMany: findManyMock,
     findActiveByProviderAndName: findActiveByProviderAndNameMock,
+    findActiveByProvider: findActiveByProviderMock,
+    findByProviderAndName: findByProviderAndNameMock,
     toggleActive: toggleActiveMock,
     save: saveMock,
     updateFields: updateFieldsMock,
@@ -163,6 +189,9 @@ vi.mock("./qgrid.dispatcher", async (importOriginal) => {
         getRateLimitsByTokenId: getRateLimitsByTokenIdMock,
       },
       grokDispatcher: null,
+      antigravityDispatcher: {
+        refreshStatus: antigravityRefreshStatusMock,
+      },
       startupState: { openai: "starting", anthropic: "starting" },
       tokens: new Map(),
       subscriber: null,
@@ -2970,5 +2999,281 @@ describe("QgridFrame Grok query contract (U11)", () => {
     expect(followUp).toMatchObject({ finishReason: "stop", text: "Sunny" });
     const followReq = grok.generate.mock.calls[1]![0];
     expect(JSON.stringify(followReq.coldInput)).toContain("sunny, 21C");
+  });
+});
+
+describe("QgridFrame antigravity registration", () => {
+  beforeEach(() => {
+    checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.1.23", settingsWarnings: [] });
+    probeAgyUsageMock.mockReset().mockResolvedValue({ groups: [] });
+    findByProviderAndNameMock.mockReset().mockResolvedValue(undefined);
+    findActiveByProviderMock.mockReset().mockResolvedValue([]);
+    findOneMock.mockReset();
+    updateFieldsMock.mockReset().mockResolvedValue(1);
+    saveMock.mockReset().mockResolvedValue([11]);
+  });
+
+  it("addToken 은 antigravity 를 받지 않는다(전용 등록 경로만)", async () => {
+    await expect(
+      QgridFrame.addToken("antigravity", { authSource: "system-keychain" }, "antigravity/other"),
+    ).rejects.toThrow(/registered through registerAntigravity/);
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("updateToken 은 antigravity/local 의 이름 변경과 weight/keepalive 를 거부하고 quota_threshold 만 허용한다", async () => {
+    findOneMock.mockResolvedValue({ ...tokenEntry, id: 4, provider: "antigravity", name: "antigravity/local" });
+    await expect(QgridFrame.updateToken(4, "antigravity/renamed")).rejects.toThrow(
+      "antigravity/local cannot be renamed",
+    );
+    await expect(QgridFrame.updateToken(4, undefined, undefined, 50)).rejects.toThrow(
+      /weight and keepalive do not apply/,
+    );
+    await expect(QgridFrame.updateToken(4, undefined, undefined, undefined, true)).rejects.toThrow(
+      /weight and keepalive do not apply/,
+    );
+    expect(updateFieldsMock).not.toHaveBeenCalled();
+    await expect(QgridFrame.updateToken(4, "antigravity/local", 70)).resolves.toEqual({ updated: true });
+    expect(updateFieldsMock).toHaveBeenCalledWith(4, { name: "antigravity/local", quota_threshold: 70 });
+  });
+
+  it("전역 settings.json 이 unsafe 면 행을 쓰지 않고 이유와 함께 400", async () => {
+    checkAgyCliMock.mockResolvedValueOnce({
+      kind: "unsafe_settings",
+      version: "1.1.26",
+      reasons: ["useG1Credits is true"],
+    });
+    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(
+      /settings\.json is unsafe for qgrid: useG1Credits is true/,
+    );
+    expect(probeAgyUsageMock).not.toHaveBeenCalled();
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("고정 이름이 아닌 active antigravity 행이 있으면 등록으로 덮지 않고 400", async () => {
+    findActiveByProviderMock.mockResolvedValueOnce([
+      { ...tokenEntry, id: 9, provider: "antigravity", name: "antigravity/other" },
+    ]);
+    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(
+      "remove stray active antigravity token row(s) first: antigravity/other (only antigravity/local may exist)",
+    );
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("첫 등록은 고정 이름 행을 secret 없이 만든다", async () => {
+    await expect(QgridFrame.registerAntigravity()).resolves.toEqual({
+      registered: true,
+      replaced: false,
+      tokenId: 11,
+      cliVersion: "1.1.23",
+    });
+    expect(findByProviderAndNameMock).toHaveBeenCalledWith("A", "antigravity", "antigravity/local");
+    expect(saveMock).toHaveBeenCalledWith([
+      {
+        provider: "antigravity",
+        credentials: { authSource: "system-keychain" },
+        name: "antigravity/local",
+      },
+    ]);
+  });
+
+  it("인증 만료로 비활성화된 행은 재연결 때 다시 활성화한다", async () => {
+    findByProviderAndNameMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      id: 4,
+      provider: "antigravity",
+      active: false,
+      reauth_required: true,
+    });
+    await QgridFrame.registerAntigravity();
+    expect(saveMock).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 4, reauth_required: false, active: true }),
+    ]);
+  });
+
+  it("두 번째 등록은 같은 행의 재연결이며 reauth_required 를 해제한다", async () => {
+    findByProviderAndNameMock.mockResolvedValueOnce({ ...tokenEntry, id: 4, provider: "antigravity" });
+    await expect(QgridFrame.registerAntigravity()).resolves.toMatchObject({ replaced: true, tokenId: 4 });
+    expect(saveMock).toHaveBeenCalledWith([
+      {
+        id: 4,
+        provider: "antigravity",
+        credentials: { authSource: "system-keychain" },
+        name: "antigravity/local",
+        reauth_required: false,
+      },
+    ]);
+  });
+
+  it("CLI 없음/구버전이면 행을 쓰지 않고 안내와 함께 400", async () => {
+    checkAgyCliMock.mockResolvedValueOnce({ kind: "missing", reason: "not found" });
+    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(/agy CLI not found/);
+    checkAgyCliMock.mockResolvedValueOnce({ kind: "outdated", version: "1.0.3", minVersion: "1.1.23" });
+    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(/agy update/);
+    expect(probeAgyUsageMock).not.toHaveBeenCalled();
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("호스트가 미로그인이면 재로그인 안내와 함께 400", async () => {
+    probeAgyUsageMock.mockRejectedValueOnce(new AntigravityAuthRequiredError());
+    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(/not signed in on this host/);
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("antigravityStatus 는 행·dispatcher 라이브 상태·지원 모델을 합친다", async () => {
+    findByProviderAndNameMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      id: 4,
+      provider: "antigravity",
+      active: true,
+      reauth_required: true,
+      quota_threshold: 80,
+    });
+    antigravityRefreshStatusMock.mockResolvedValueOnce({
+      registration: { id: 4, name: "antigravity/local", quotaThreshold: 80 },
+      inactiveRegistrationId: null,
+      invalidReason: null,
+      cli: { kind: "ok", version: "1.1.23", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
+      cliCheckedAt: "2026-09-04T00:00:00.000Z",
+      quota: { kind: "auth_required", reason: "agy is not signed in" },
+      quotaCheckedAt: "2026-09-04T00:00:00.000Z",
+      inFlight: 0,
+    });
+    const status = await QgridFrame.antigravityStatus();
+    // 운영자 HOME 의 절대 경로는 응답에 싣지 않는다.
+    expect(status).not.toHaveProperty("agentsDir");
+    expect(status).toMatchObject({
+      tokenName: "antigravity/local",
+      registered: true,
+      tokenId: 4,
+      active: true,
+      reauthRequired: true,
+      quotaThreshold: 80,
+      minCliVersion: "1.2.11",
+      invalidReason: null,
+      cli: { kind: "ok", version: "1.1.23", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
+      quota: { kind: "auth_required" },
+      supportedModels: [
+        "antigravity/gemini-4-hydrogen",
+      ],
+    });
+  });
+});
+
+describe("QgridFrame antigravity token targeting", () => {
+  beforeEach(() => {
+    findActiveByProviderAndNameMock.mockReset();
+    dispatcherQueryMock.mockReset().mockResolvedValue({
+      text: "ok",
+      content: [{ type: "text", text: "ok" }],
+      finishReason: "stop",
+      usage: {
+        input_tokens: 1,
+        output_tokens: 1,
+        reasoning_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+      },
+      durationMs: 1,
+      ttftMs: 0,
+      costUsd: 0,
+      costSource: "pricing_table",
+    });
+  });
+
+  it("antigravity/local 은 strict 지정으로 해석된다", async () => {
+    findActiveByProviderAndNameMock.mockResolvedValueOnce({ id: 5 });
+    await QgridFrame.query({
+      prompt: "hi",
+      model: "antigravity/gemini-4-hydrogen",
+      tokenName: "antigravity/local",
+      logger: false,
+    });
+    expect(findActiveByProviderAndNameMock).toHaveBeenCalledWith("A", "antigravity", "antigravity/local");
+    expect(dispatcherQueryMock).toHaveBeenCalledWith(
+      expect.objectContaining({ preferredTokenId: 5, requirePreferredToken: true }),
+      expect.anything(),
+    );
+  });
+
+  it("다른 antigravity 이름은 조용히 무시하지 않고 거부한다", async () => {
+    await expect(
+      QgridFrame.query({
+        prompt: "hi",
+        model: "antigravity/gemini-4-hydrogen",
+        tokenName: "antigravity/other",
+        logger: false,
+      }),
+    ).rejects.toThrow(/only antigravity\/local exists/);
+    expect(findActiveByProviderAndNameMock).not.toHaveBeenCalled();
+    expect(dispatcherQueryMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("QgridFrame.usage for antigravity", () => {
+  beforeEach(() => {
+    findManyMock.mockReset();
+    readAntigravityQuotaMock.mockReset();
+  });
+
+  const antigravityEntry = {
+    ...tokenEntry,
+    id: 4,
+    provider: "antigravity",
+    name: "antigravity/local",
+    credentials: { authSource: "system-keychain" },
+  };
+
+  it("weekly 창만 있으면 sevenDay 로 싣고 5h 창은 null", async () => {
+    findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
+    readAntigravityQuotaMock.mockResolvedValueOnce({
+      kind: "ok",
+      utilizationPct: 3,
+      resetsAt: "2026-09-11T02:40:06Z",
+      cacheAgeMs: 0,
+      windows: {
+        weekly: { id: "gemini-weekly", utilizationPct: 3, resetsAt: "2026-09-11T02:40:06Z" },
+        fiveHour: null,
+      },
+    });
+    await expect(QgridFrame.usage(4)).resolves.toEqual({
+      provider: "antigravity",
+      fiveHour: null,
+      sevenDay: { utilization: 3, resetsAt: "2026-09-11T02:40:06Z", windowDurationMins: 10_080 },
+      keepaliveApplicable: false,
+    });
+  });
+
+  it("5h 창이 보이면 fiveHour 로 싣고 weekly 는 창별 값으로 싣는다", async () => {
+    findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
+    readAntigravityQuotaMock.mockResolvedValueOnce({
+      kind: "ok",
+      utilizationPct: 60,
+      resetsAt: "2026-09-04T12:00:00Z",
+      cacheAgeMs: 0,
+      windows: {
+        weekly: { id: "gemini-weekly", utilizationPct: 25, resetsAt: "2026-09-11T02:40:06Z" },
+        fiveHour: { id: "gemini-5h", utilizationPct: 60, resetsAt: "2026-09-04T12:00:00Z" },
+      },
+    });
+    await expect(QgridFrame.usage(4)).resolves.toEqual({
+      provider: "antigravity",
+      fiveHour: { utilization: 60, resetsAt: "2026-09-04T12:00:00Z", windowDurationMins: 300 },
+      sevenDay: { utilization: 25, resetsAt: "2026-09-11T02:40:06Z", windowDurationMins: 10_080 },
+      keepaliveApplicable: false,
+    });
+  });
+
+  it("inactive 면 조회 없이 빈 창, 조회 실패는 사유를 error 로 돌려준다", async () => {
+    findManyMock.mockResolvedValueOnce({ rows: [{ ...antigravityEntry, active: false }] });
+    await expect(QgridFrame.usage(4)).resolves.toEqual({
+      provider: "antigravity",
+      fiveHour: null,
+      sevenDay: null,
+    });
+    expect(readAntigravityQuotaMock).not.toHaveBeenCalled();
+
+    findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
+    readAntigravityQuotaMock.mockResolvedValueOnce({ kind: "auth_required", reason: "agy is not signed in" });
+    await expect(QgridFrame.usage(4)).resolves.toEqual({ error: "agy is not signed in" });
   });
 });

@@ -32,6 +32,7 @@ import {
 import { loadSettings, setSettingChangeHandler } from "./application/setting/setting.store";
 import { handleServerError } from "./server-error-handler";
 import { AnthropicDispatcher } from "./utils/providers/anthropic/anthropic-dispatcher";
+import { AntigravityDispatcher } from "./utils/providers/antigravity/antigravity-dispatcher";
 import { GrokDispatcher, GrokRefreshCoordinator } from "./utils/providers/grok";
 import { GrokMediaClient } from "./utils/providers/grok/grok-media-client";
 import { GrokVoiceClient } from "./utils/providers/grok/grok-voice-client";
@@ -249,6 +250,16 @@ export default defineConfig({
           log.warn(`grok dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
         }
 
+        try {
+          const antigravityDispatcher = new AntigravityDispatcher();
+          await antigravityDispatcher.start();
+          QgridDispatcher.antigravityDispatcher = antigravityDispatcher;
+          QgridDispatcher.startupState.antigravity = "ready";
+        } catch (e) {
+          QgridDispatcher.startupState.antigravity = "failed";
+          log.warn(`antigravity dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+
         subscriber.tokenChangeHandler = () => {
           void rescheduleTokenWindowKeepalive();
         };
@@ -262,6 +273,9 @@ export default defineConfig({
         log.info(`listening on http://${host}:${port}`);
         log.info(`anthropic: ${anthropicCount} tokens ready`);
         log.info(`openai: ${openaiCount} tokens ready`);
+        log.info(
+          `antigravity: ${QgridDispatcher.antigravityDispatcher?.tokenCount ? "registered" : "not registered"}`,
+        );
         log.info(
           `subscriber: ${started ? "LISTEN active" : "degraded"}${triggerReady ? "" : ", trigger failed"}`,
         );
@@ -287,6 +301,10 @@ export default defineConfig({
 
         if (grokDispatcher instanceof GrokDispatcher) {
           await grokDispatcher.stop();
+        }
+
+        if (QgridDispatcher.antigravityDispatcher) {
+          await QgridDispatcher.antigravityDispatcher.stop();
         }
 
         if (QgridDispatcher.subscriber) {
