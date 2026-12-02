@@ -18,6 +18,7 @@ import { deactivateAuthDeadToken } from "../../../application/qgrid/token-death"
 import { TokenModel } from "../../../application/token/token.model";
 import { AntigravityCredentials } from "../../../application/token/token.types";
 import {
+  DEFAULT_CLI_SPAWN_TIMEOUT_MS,
   type GenerateRequest,
   type GenerateResult,
   type GenerateStreamCallbacks,
@@ -43,9 +44,6 @@ import {
 } from "./antigravity-quota";
 
 const logger = getLogger(["qgrid", "antigravity-dispatcher"]);
-
-// Anthropic 경로와 같은 기본 프로세스 타임아웃. AI SDK timeoutMs 로 요청별 재정의된다.
-const DEFAULT_TIMEOUT_MS = 240_000;
 
 // `agy --version` 과 전역 settings.json 게이트 결과의 재확인 간격. 바이너리 교체·설정 변경은 드물어
 // 60초면 충분하다.
@@ -221,7 +219,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
           model,
           effort,
           system: req.systemPrompt,
-          timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          timeoutMs: req.timeoutMs ?? DEFAULT_CLI_SPAWN_TIMEOUT_MS,
           coldHistory: req.coldHistory,
           input: req.coldInput,
           abortSignal: req.abortSignal,

@@ -26,6 +26,12 @@ import {
 import { type JsonValue, type TokenUsageBreakdown, type UserInput } from "./provider-types";
 
 // qgrid provider 내부 표준 usage. provider 전용 cache write 세부 필드는 여기서 확장해 보존한다.
+/**
+ * CLI 를 spawn 하는 provider(Anthropic, Antigravity)의 기본 프로세스 타임아웃. AI SDK timeoutMs 로
+ * 요청별 재정의된다. 1M context 생성은 100초 이상 걸릴 수 있다.
+ */
+export const DEFAULT_CLI_SPAWN_TIMEOUT_MS = 240_000;
+
 export type ProviderTokenUsageBreakdown = TokenUsageBreakdown & {
   cacheCreationInputTokens?: number;
   cacheCreationInputTokens5m?: number;

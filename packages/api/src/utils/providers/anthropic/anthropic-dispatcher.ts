@@ -10,6 +10,7 @@ import { TokenModel } from "../../../application/token/token.model";
 import { AnthropicCredentials } from "../../../application/token/token.types";
 import { getExpiresAt, getRefreshToken } from "../common/credentials";
 import {
+  DEFAULT_CLI_SPAWN_TIMEOUT_MS,
   type GenerateRequest,
   type GenerateResult,
   type GenerateStreamCallbacks,
@@ -24,8 +25,6 @@ import { makeAnthropicWorkerId, runClaudeSession } from "./claude-session";
 
 const logger = getLogger(["qgrid", "anthropic-dispatcher"]);
 
-// 1M context 생성은 100초 이상 걸릴 수 있다.
-const DEFAULT_TIMEOUT_MS = 240_000;
 const REFRESH_SAFETY_MS = 60_000;
 
 interface PooledToken {
@@ -314,7 +313,7 @@ export class AnthropicDispatcher implements ProviderDispatcher {
           jsonSchema,
           effort: req.effort,
           thinking: req.thinking,
-          timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          timeoutMs: req.timeoutMs ?? DEFAULT_CLI_SPAWN_TIMEOUT_MS,
           coldHistory: req.coldHistory,
           input: req.coldInput,
           abortSignal: req.abortSignal,

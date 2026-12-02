@@ -21,6 +21,7 @@ import { mapXaiProviderOptions, type QgridGrokEffort } from "./grok-options";
 import {
   closeQgridRequestTransport,
   createQgridRequestTransport,
+  isCliSpawnModel,
   qgridFetch,
   type QgridRequestInit,
 } from "./http-transport";
@@ -405,11 +406,7 @@ async function deriveCacheAffinityKey(
   modelId: QgridSupportedModel,
   sessionKey?: string,
 ): Promise<string | undefined> {
-  // Anthropic(Claude Code)과 Antigravity(agy)는 매 요청 새 프로세스에 전체 history 를 재생하는
-  // cold-only 경로라 affinity 키가 뜻이 없다.
-  if (!sessionKey || modelId.startsWith("anthropic/") || modelId.startsWith("antigravity/")) {
-    return undefined;
-  }
+  if (!sessionKey || isCliSpawnModel(modelId)) return undefined;
 
   const bytes = new TextEncoder().encode(`${CACHE_AFFINITY_NAMESPACE}\0${modelId}\0${sessionKey}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);

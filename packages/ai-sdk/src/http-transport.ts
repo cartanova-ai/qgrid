@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { type QgridSupportedModel } from "./index.types";
 
-const DEFAULT_ANTHROPIC_TIMEOUT_MS = 240_000;
+const DEFAULT_CLI_SPAWN_TIMEOUT_MS = 240_000;
 const TRANSPORT_RESPONSE_GRACE_MS = 60_000;
 
 type TransportOperation = "query";
@@ -48,16 +48,24 @@ export type QgridTransportErrorContext = {
   transportTimeoutMs?: number;
 };
 
-export interface AnthropicTransportOptions {
+/**
+ * 서버가 요청마다 CLI 프로세스를 새로 띄우는 모델(Anthropic Claude Code, Antigravity agy). 매 요청 전체
+ * history 를 재생하는 cold-only 경로라 cache affinity 키가 뜻이 없고, 서버 제한보다 긴 전송 예산이 필요하다.
+ */
+export function isCliSpawnModel(modelId: QgridSupportedModel): boolean {
+  return modelId.startsWith("anthropic/") || modelId.startsWith("antigravity/");
+}
+
+export interface CliSpawnTransportOptions {
   headersTimeout: number;
   bodyTimeout: number;
 }
 
-export function anthropicTransportOptions(timeoutMs?: number): AnthropicTransportOptions {
+export function cliSpawnTransportOptions(timeoutMs?: number): CliSpawnTransportOptions {
   const providerTimeoutMs =
     Number.isFinite(timeoutMs) && timeoutMs !== undefined && timeoutMs > 0
       ? timeoutMs
-      : DEFAULT_ANTHROPIC_TIMEOUT_MS;
+      : DEFAULT_CLI_SPAWN_TIMEOUT_MS;
 
   const transportTimeoutMs = providerTimeoutMs + TRANSPORT_RESPONSE_GRACE_MS;
 
@@ -71,11 +79,10 @@ export function createQgridRequestTransport(
   modelId: QgridSupportedModel,
   timeoutMs?: number,
 ): QgridRequestTransport | undefined {
-  // 서버가 CLI 프로세스를 돌리는 경로(Anthropic Claude Code, Antigravity agy)만 서버 제한보다 긴
-  // 전송 예산이 필요하다. 나머지 직접 전송 경로는 Undici 기본값을 쓴다.
-  if (!modelId.startsWith("anthropic/") && !modelId.startsWith("antigravity/")) return undefined;
+  // 직접 전송 경로는 Undici 기본값을 쓴다.
+  if (!isCliSpawnModel(modelId)) return undefined;
 
-  const options = anthropicTransportOptions(timeoutMs);
+  const options = cliSpawnTransportOptions(timeoutMs);
 
   return {
     dispatcher: new Agent(options),

@@ -4,7 +4,7 @@ import { Agent } from "undici";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  anthropicTransportOptions,
+  cliSpawnTransportOptions,
   closeQgridRequestTransport,
   createQgridRequestTransport,
   qgridFetch,
@@ -57,7 +57,7 @@ describe("qgrid HTTP transport", () => {
       res.end(JSON.stringify({ method: req.method }));
     });
 
-    const response = await qgridFetch(serverUrl, post(agent(anthropicTransportOptions())), {
+    const response = await qgridFetch(serverUrl, post(agent(cliSpawnTransportOptions())), {
       operation: "query",
       serverUrl,
     });
@@ -90,7 +90,7 @@ describe("qgrid HTTP transport", () => {
     setTimeout(() => controller.abort(), 50);
 
     await expect(
-      qgridFetch(serverUrl, post(agent(anthropicTransportOptions()), controller.signal), {
+      qgridFetch(serverUrl, post(agent(cliSpawnTransportOptions()), controller.signal), {
         operation: "query",
         serverUrl,
       }),
@@ -99,7 +99,7 @@ describe("qgrid HTTP transport", () => {
 
   it("refuses a qgrid server URL that is not http or https", async () => {
     await expect(
-      qgridFetch("file:///etc/passwd", post(agent(anthropicTransportOptions())), {
+      qgridFetch("file:///etc/passwd", post(agent(cliSpawnTransportOptions())), {
         operation: "query",
         serverUrl: "file:///etc/passwd",
       }),
@@ -107,14 +107,14 @@ describe("qgrid HTTP transport", () => {
   });
 
   it("keeps the default Anthropic transport budget above the server timeout", () => {
-    expect(anthropicTransportOptions()).toEqual({
+    expect(cliSpawnTransportOptions()).toEqual({
       headersTimeout: 300_000,
       bodyTimeout: 300_000,
     });
   });
 
   it("derives both Undici timeouts from timeoutMs with response grace", () => {
-    expect(anthropicTransportOptions(600_000)).toEqual({
+    expect(cliSpawnTransportOptions(600_000)).toEqual({
       headersTimeout: 660_000,
       bodyTimeout: 660_000,
     });

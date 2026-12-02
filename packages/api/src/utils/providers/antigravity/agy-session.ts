@@ -27,6 +27,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { MAX_QUERY_TIMEOUT_MS } from "../../../application/qgrid/qgrid.types";
 import { type JsonValue, type UserInput } from "../common/provider-types";
 import { createTtftTracker } from "../common/ttft";
 import {
@@ -173,11 +174,11 @@ export function removeAgentDir(agentsDir: string, agentName: string): void {
 
 /**
  * 비정상 종료(서버 crash 등)로 남은 `qgrid-*` agent 디렉토리를 지운다. 같은 호스트의 다른 qgrid
- * 인스턴스가 지금 쓰고 있을 수 있어 나이 기준(기본 1시간 = 요청 최대 30분의 2배)으로만 지운다.
+ * 인스턴스가 지금 쓰고 있을 수 있어 요청 최대 시간의 2배보다 오래된 것만 지운다.
  */
 export function sweepStaleAgentDirs(
   agentsDir: string = antigravityAgentsDir(),
-  maxAgeMs = 60 * 60_000,
+  maxAgeMs = 2 * MAX_QUERY_TIMEOUT_MS,
   now: number = Date.now(),
 ): Array<string> {
   let entries: Array<string>;
