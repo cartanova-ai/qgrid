@@ -1,15 +1,9 @@
 import {
   type AnthropicCredentials,
-  type AntigravityCredentials,
   type OAuthTokenCredentials,
   type OpenAICredentials,
   type TokenCredentials,
 } from "../../../application/token/token.types";
-
-// Antigravity 행은 OAuth secret 을 갖지 않는다(서버 호스트 Keychain 참조 전용).
-export function isAntigravityCredentials(creds: TokenCredentials): creds is AntigravityCredentials {
-  return "authSource" in creds;
-}
 
 export function isOAuthTokenCredentials(creds: TokenCredentials): creds is OAuthTokenCredentials {
   return "accessToken" in creds;

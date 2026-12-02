@@ -52,32 +52,33 @@ export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";
  */
 export const ANTIGRAVITY_REQUIRED_PERMISSION_MODE = "request-review";
 
-/** 테스트 계정의 `/usage` 는 weekly 버킷만 줬다. Gemini 그룹의 weekly 버킷 id. */
-export const ANTIGRAVITY_GEMINI_WEEKLY_BUCKET_ID = "gemini-weekly";
 export const ANTIGRAVITY_WEEKLY_WINDOW_MINS = 7 * 24 * 60;
-
-/** 일부 플랜의 5시간 창(공식 플랜 문서). shape 미실측 — 버킷 판별은 agy-cli 의 휴리스틱. */
-export const ANTIGRAVITY_FIVE_HOUR_WINDOW_MINS = 5 * 60;
 
 /**
  * 모델별로 CLI 가 받는 `--effort` 값(`agy models` 의 변형 목록). 모델마다 다를 수 있어 spawn 전에
  * 이 표로 거부해 CLI 오류 대신 지원 목록을 담은 문구를 낸다.
  */
-export const ANTIGRAVITY_MODEL_EFFORTS: Record<AntigravityModel, readonly string[]> = {
+export const ANTIGRAVITY_MODEL_EFFORTS = {
   "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
-};
+} as const satisfies Record<AntigravityModel, readonly string[]>;
 
-export function assertSupportedAntigravityEffortForModel(
+export type AntigravityEffort = (typeof ANTIGRAVITY_MODEL_EFFORTS)[AntigravityModel][number];
+
+/** 미지정이면 기본 effort 를 쓴다. 표에 없는 값은 다른 effort 로 대체하지 않고 거부한다. */
+export function resolveAntigravityEffort(
   model: AntigravityModel,
-  effort: string,
-): void {
-  const supported = ANTIGRAVITY_MODEL_EFFORTS[model];
+  effort: string = ANTIGRAVITY_DEFAULT_EFFORT,
+): AntigravityEffort {
+  const supported: readonly AntigravityEffort[] = ANTIGRAVITY_MODEL_EFFORTS[model];
+  const match = supported.find((level) => level === effort);
 
-  if (!supported.includes(effort)) {
+  if (match === undefined) {
     throw new Error(
       `effort "${effort}" is not supported for ${ANTIGRAVITY_PROVIDER}/${model} (supported: ${supported.join(", ")})`,
     );
   }
+
+  return match;
 }
 
 /**

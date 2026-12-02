@@ -16,10 +16,7 @@ import {
   checkAgySettings,
   compareVersions,
   geminiQuotaBuckets,
-  geminiWeeklyBucket,
   isAgyVersionSupported,
-  isFiveHourBucket,
-  isWeeklyBucket,
   parseAgyUsageOutput,
   parseAgyVersion,
   probeAgyUsage,
@@ -199,7 +196,8 @@ describe("parseAgyUsageOutput (/usage JSON, fixture 기반)", () => {
   it("weekly 버킷 그룹을 해석하고 Gemini 버킷을 고른다", () => {
     const snapshot = parseAgyUsageOutput(fixture("usage.json"));
     expect(snapshot.groups.map((g) => g.name)).toEqual(["Gemini Models", "Claude and GPT models"]);
-    const bucket = geminiWeeklyBucket(snapshot);
+    const [bucket, ...rest] = geminiQuotaBuckets(snapshot);
+    expect(rest).toEqual([]);
     expect(bucket).toEqual({
       id: "gemini-weekly",
       name: "Weekly Limit Remaining",
@@ -231,20 +229,7 @@ describe("parseAgyUsageOutput (/usage JSON, fixture 기반)", () => {
     ).toBe(87.7);
   });
 
-  it("geminiQuotaBuckets 는 Gemini 그룹의 모든 창을 돌려주고 창 종류를 판별한다", () => {
-    const snapshot = parseAgyUsageOutput(fixture("usage.json"));
-    const buckets = geminiQuotaBuckets(snapshot);
-    expect(buckets.map((b) => b.id)).toEqual(["gemini-weekly"]);
-    expect(isWeeklyBucket(buckets[0]!)).toBe(true);
-    expect(isFiveHourBucket(buckets[0]!)).toBe(false);
-    const fiveHour = { id: "gemini-5h", name: "5 Hour Limit Remaining", window: "5h", remainingFraction: 0.4, resetTime: null };
-    expect(isFiveHourBucket(fiveHour)).toBe(true);
-    expect(isWeeklyBucket(fiveHour)).toBe(false);
-    expect(isFiveHourBucket({ ...fiveHour, id: "x", name: "", window: "five_hour" })).toBe(true);
-    expect(isFiveHourBucket({ ...fiveHour, id: "gemini-15h", name: "", window: "" })).toBe(false);
-  });
-
-  it("gemini-weekly id 가 없으면 Gemini 그룹의 weekly 버킷으로 폴백한다", () => {
+  it("gemini- id 버킷이 없으면 Gemini 그룹의 버킷으로 폴백한다", () => {
     const snapshot = {
       groups: [
         {
@@ -256,8 +241,8 @@ describe("parseAgyUsageOutput (/usage JSON, fixture 기반)", () => {
         },
       ],
     };
-    expect(geminiWeeklyBucket(snapshot)?.remainingFraction).toBe(0.5);
-    expect(geminiWeeklyBucket({ groups: [] })).toBeNull();
+    expect(geminiQuotaBuckets(snapshot).map((b) => b.remainingFraction)).toEqual([0.5]);
+    expect(geminiQuotaBuckets({ groups: [] })).toEqual([]);
   });
 
   it("ERROR status / 비 JSON / 인증 요구 출력은 각각 구분된 오류다", () => {
@@ -270,6 +255,29 @@ describe("parseAgyUsageOutput (/usage JSON, fixture 기반)", () => {
     ).toThrow(AntigravityAuthRequiredError);
     expect(() => parseAgyUsageOutput('{"status":"SUCCESS","command":{"name":"help"}}')).toThrow(
       /no usage groups/,
+    );
+  });
+
+  it("이름 없는 그룹·객체가 아닌 버킷은 건너뛰고, remaining_fraction 이 없는 버킷은 거부한다", () => {
+    const payload = (buckets: unknown[]) =>
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: { groups: [{ description: "no name", buckets: [] }, { name: "Gemini Models", buckets }] },
+        },
+      });
+    expect(parseAgyUsageOutput(payload(["x", { id: "gemini-weekly", remaining_fraction: 0.5 }]))).toEqual({
+      groups: [
+        {
+          name: "Gemini Models",
+          description: null,
+          buckets: [{ id: "gemini-weekly", name: "", window: "", remainingFraction: 0.5, resetTime: null }],
+        },
+      ],
+    });
+    expect(() => parseAgyUsageOutput(payload([{ id: "gemini-weekly" }]))).toThrow(
+      "agy /usage bucket gemini-weekly has no remaining_fraction",
     );
   });
 });
@@ -294,7 +302,7 @@ describe("probeAgyUsage (읽기 전용 프로브)", () => {
     child.stdout.write(fixture("usage.json"));
     child.emit("close", 0);
     const snapshot = await promise;
-    expect(geminiWeeklyBucket(snapshot)?.id).toBe("gemini-weekly");
+    expect(geminiQuotaBuckets(snapshot).map((b) => b.id)).toEqual(["gemini-weekly"]);
   });
 
   it("인증 요구 안내가 보이면 자식을 죽이고 재로그인 오류로 실패한다(대기하지 않음)", async () => {

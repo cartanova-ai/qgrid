@@ -307,8 +307,6 @@ function antigravityProblem(
     return "서버 호스트의 agy 로그인이 필요합니다. 호스트에서 agy 를 실행해 로그인한 뒤 다시 연결하세요.";
   }
 
-  if (status?.quota?.kind === "cli_unavailable") return status.quota.reason;
-
   return null;
 }
 
@@ -334,26 +332,14 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
       ) : usage.isLoading ? (
         <div className="animate-pulse h-2 w-full bg-sand-200 rounded-full" />
       ) : usage.data?.sevenDay ? (
-        <>
-          {usage.data.fiveHour && (
-            <UsageRow
-              label="5h"
-              utilization={usage.data.fiveHour.utilization}
-              resetsAt={usage.data.fiveHour.resetsAt}
-              windowDurationMins={usage.data.fiveHour.windowDurationMins}
-              theme={theme}
-              threshold={token.quota_threshold}
-            />
-          )}
-          <UsageRow
-            label="7d"
-            utilization={usage.data.sevenDay.utilization}
-            resetsAt={usage.data.sevenDay.resetsAt}
-            windowDurationMins={usage.data.sevenDay.windowDurationMins}
-            theme={theme}
-            threshold={token.quota_threshold}
-          />
-        </>
+        <UsageRow
+          label="7d"
+          utilization={usage.data.sevenDay.utilization}
+          resetsAt={usage.data.sevenDay.resetsAt}
+          windowDurationMins={usage.data.sevenDay.windowDurationMins}
+          theme={theme}
+          threshold={token.quota_threshold}
+        />
       ) : problem === null ? (
         <p className="text-[11px] text-sand-400">
           {usage.data?.error ? `Quota 조회 실패: ${usage.data.error}` : "No usage data"}

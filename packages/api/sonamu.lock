@@ -9,11 +9,11 @@
   },
   {
     "path": "api/src/application/qgrid/qgrid.frame.ts",
-    "checksum": "8b9e1d5dec782de2ebe38aa7ca4a61e4e6b3b6cc"
+    "checksum": "2050e86e428605595ecf4c0832633662efe8413e"
   },
   {
     "path": "api/src/application/qgrid/qgrid.types.ts",
-    "checksum": "764af17b41d5dd39d1f4a091f266b58c1208846b"
+    "checksum": "87176373b35bf55e0250a21632b1e77b6ba323fa"
   },
   {
     "path": "api/src/application/queries.generated.ts",
@@ -113,7 +113,7 @@
   },
   {
     "path": "web/src/services/qgrid/qgrid.types.ts",
-    "checksum": "2b94395b488e1f9e7cef002c802d0e8913e579c4"
+    "checksum": "ed212fa82b357aeb827e806316d7d8a5b1956045"
   },
   {
     "path": "web/src/services/request-log-step/request-log-step.types.ts",

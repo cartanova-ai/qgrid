@@ -33,8 +33,7 @@ describe("handleAgyStreamLine (stream-json 출력 어댑터)", () => {
   it("텍스트 fixture: agent_response 델타 → onDelta, result → 텍스트·usage·duration", () => {
     const { deltas, state, outcomes } = consume(fixtureLines("stream-text.ndjson"));
     expect(deltas.join("")).toBe("pong\n");
-    expect(state.agent).toBe("qgrid-q9");
-    expect(state.initModel).toBe("gemini-3.7-flash");
+    expect(state.conversationId).toMatch(/^[0-9a-f-]{36}$/);
     const last = outcomes.at(-1);
     expect(last?.type).toBe("result");
     if (last?.type !== "result") throw new Error("unreachable");
@@ -43,7 +42,6 @@ describe("handleAgyStreamLine (stream-json 출력 어댑터)", () => {
     expect(last.result.status).toBe("SUCCESS");
     expect(last.result.isError).toBe(false);
     expect(last.result.quotaExhausted).toBe(false);
-    expect(last.result.numTurns).toBe(1);
     expect(last.result.durationMs).toBeGreaterThan(0);
     expect(last.result.conversationId).toMatch(/^[0-9a-f-]{36}$/);
     expect(last.result.usage).toEqual({
@@ -70,7 +68,6 @@ describe("handleAgyStreamLine (stream-json 출력 어댑터)", () => {
     expect(outcomes.find((o) => o.type === "tool")).toEqual({
       type: "tool",
       toolName: "finish",
-      stepIndex: 2,
     });
     // tool 이 나오면 소비를 멈추므로 result 는 보고되지 않는다.
     expect(outcomes.some((o) => o.type === "result")).toBe(false);
@@ -89,19 +86,16 @@ describe("handleAgyStreamLine (stream-json 출력 어댑터)", () => {
     expect(outcomes.find((o) => o.type === "tool")).toEqual({
       type: "tool",
       toolName: "send_message",
-      stepIndex: 6,
     });
   });
 
   it("init 은 permission_mode 를 실은 init outcome 이고 `init.tools` 는 검사 대상이 아니다", () => {
     const init = fixtureLines("stream-text.ndjson")[0]!;
     expect(JSON.parse(init).init.tools.length).toBeGreaterThan(50);
-    const state: AgyStreamState = {};
-    expect(handleAgyStreamLine(init, () => {}, state)).toEqual({
+    expect(handleAgyStreamLine(init, () => {}, {})).toEqual({
       type: "init",
       permissionMode: "request-review",
     });
-    expect(state.permissionMode).toBe("request-review");
     expect(
       handleAgyStreamLine('{"event":"init","conversation_id":"c","init":{"model":"m"}}', () => {}, {}),
     ).toEqual({ type: "init", permissionMode: null });

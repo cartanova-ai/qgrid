@@ -4,9 +4,7 @@ import {
   ANTHROPIC_EFFORTS,
   OPENAI_EFFORTS,
   resolveAnthropicEffort,
-  resolveAntigravityEffort,
   resolveOpenAIEffort,
-  UnsupportedAntigravityEffortError,
 } from "./effort";
 
 describe("resolveOpenAIEffort", () => {
@@ -66,22 +64,5 @@ describe("resolveAnthropicEffort", () => {
     expect(resolveAnthropicEffort("none")).toBeUndefined();
     expect(resolveAnthropicEffort("minimal")).toBeUndefined();
     expect(resolveAnthropicEffort(undefined)).toBeUndefined();
-  });
-});
-
-describe("resolveAntigravityEffort (agy --effort 어휘)", () => {
-  it("low/medium/high/xhigh 만 통과시키고 미지정은 기본 low", () => {
-    expect(resolveAntigravityEffort("low")).toBe("low");
-    expect(resolveAntigravityEffort("medium")).toBe("medium");
-    expect(resolveAntigravityEffort("high")).toBe("high");
-    expect(resolveAntigravityEffort("xhigh")).toBe("xhigh");
-    expect(resolveAntigravityEffort(undefined)).toBe("low");
-    expect(resolveAntigravityEffort(undefined, "medium")).toBe("medium");
-  });
-
-  it("어휘 밖의 값은 다른 effort 로 뭉개지 않고 거부한다", () => {
-    for (const effort of ["minimal", "max", "ultra", "none", ""]) {
-      expect(() => resolveAntigravityEffort(effort)).toThrow(UnsupportedAntigravityEffortError);
-    }
   });
 });

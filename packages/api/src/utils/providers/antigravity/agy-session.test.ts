@@ -57,7 +57,6 @@ afterEach(() => {
 });
 
 const baseReq = {
-  tokenId: 7,
   model: "gemini-4-hydrogen" as const,
   effort: "low" as const,
   system: "You are a haiku bot.",
@@ -168,7 +167,6 @@ describe("runAgySession", () => {
     expect(stdin.message.content.endsWith("hi")).toBe(true);
     expect(deltas.join("")).toBe("pong\n");
     expect(result.text).toBe("pong");
-    expect(result.workerId).toBe(7);
     expect(result.agentName).toBe(agentName);
     expect(result.ttftMs).not.toBeNull();
     expect(result.usage.inputTokens).toBe(2454);

@@ -338,23 +338,18 @@ export class TokenSubscriber {
           );
       }
     } else if (row.provider === "antigravity") {
-      // 싱글턴 등록(가중 선택 없음). active 면 등록 갱신, inactive 면 "행은 있으나 비활성" 으로 남겨
-      // dispatcher 가 등록 없음과 다른 오류 문구를 내게 한다.
       const antigravityDispatcher = this.dispatcher.antigravityDispatcher;
       const credentials = antigravityCredentialsOf(row);
 
       if (!credentials || !row.active) {
-        antigravityDispatcher?.onTokenDeactivated(payload.id);
+        antigravityDispatcher?.onTokenRemoved(payload.id);
       } else {
-        const registration = {
+        antigravityDispatcher?.onTokenUpserted({
           id: row.id,
           name: row.name,
           credentials,
           quotaThreshold: row.quota_threshold,
-        };
-
-        if (payload.op === "INSERT") antigravityDispatcher?.onTokenAdded(registration);
-        else antigravityDispatcher?.onTokenUpdated(registration);
+        });
       }
     }
 

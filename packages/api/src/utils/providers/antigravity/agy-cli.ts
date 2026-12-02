@@ -23,17 +23,10 @@ import path from "node:path";
 
 import { z } from "zod";
 
-import {
-  isJsonObject,
-  type JsonObject,
-  type JsonValue,
-  jsonNumber,
-  jsonString,
-} from "../common/provider-types";
+import { isJsonObject, type JsonObject, type JsonValue } from "../common/provider-types";
 import {
   ANTIGRAVITY_AGY_COMMAND,
   ANTIGRAVITY_CWD,
-  ANTIGRAVITY_GEMINI_WEEKLY_BUCKET_ID,
   ANTIGRAVITY_MIN_AGY_VERSION,
   ANTIGRAVITY_REQUIRED_PERMISSION_MODE,
   ANTIGRAVITY_TOKEN_NAME,
@@ -188,6 +181,10 @@ export function agyCliCheckToError(check: AgyCliCheck): AgyCliUnavailableError |
 }
 
 // ── 호스트 settings.json 게이트 ──────────────────────────────────────
+
+function asRecord(value: JsonValue | undefined): JsonObject | null {
+  return isJsonObject(value) ? value : null;
+}
 
 export function agySettingsPath(home: string = homedir()): string {
   return path.join(home, ".gemini", "antigravity-cli", "settings.json");
@@ -362,12 +359,31 @@ export interface AgyUsageSnapshot {
   groups: AgyUsageGroup[];
 }
 
-function asRecord(value: JsonValue | undefined): JsonObject | null {
-  return isJsonObject(value) ? value : null;
-}
+const AgyUsageRoot = z.object({
+  status: z.string().catch(""),
+  error: z.string().catch(""),
+  command: z
+    .object({ name: z.literal("usage"), data: z.object({ groups: z.array(z.unknown()) }) })
+    .nullable()
+    .catch(null),
+});
+
+const AgyUsageGroupRaw = z.object({
+  name: z.string(),
+  description: z.string().nullable().catch(null),
+  buckets: z.array(z.unknown()).catch([]),
+});
+
+const AgyUsageBucketRaw = z.object({
+  id: z.string().catch(""),
+  name: z.string().catch(""),
+  window: z.string().catch(""),
+  remaining_fraction: z.number().nullable().catch(null),
+  reset_time: z.string().nullable().catch(null),
+});
 
 /**
- * `agy -p "/usage" --output-format json` 의 stdout 을 해석한다. 실측 shape(1.1.23):
+ * `agy -p "/usage" --output-format json` 의 stdout 을 해석한다. 실측 shape:
  * `{ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name, description,
  *   buckets: [{ id, name, window, remaining_fraction, reset_time }] }] } }, usage: {...0}, num_turns: 0 }`
  * 모델 턴을 소비하지 않는다(usage 전부 0, num_turns 0). 계정 식별 정보는 들어 있지 않다.
@@ -385,100 +401,55 @@ export function parseAgyUsageOutput(stdout: string): AgyUsageSnapshot {
     throw new Error("agy /usage returned non-JSON output");
   }
 
-  const root = asRecord(parsed);
+  const root = AgyUsageRoot.safeParse(parsed);
 
-  if (!root) throw new Error("agy /usage returned a non-object payload");
+  if (!root.success) throw new Error("agy /usage returned a non-object payload");
 
-  if (root.status !== "SUCCESS") {
-    const error = jsonString(root.error) || String(root.status);
-    throw new Error(`agy /usage failed: ${error}`);
+  if (root.data.status !== "SUCCESS") {
+    throw new Error(`agy /usage failed: ${root.data.error || root.data.status || "no status"}`);
   }
 
-  const command = asRecord(root.command);
-  const data = asRecord(command?.data);
-
-  if (command?.name !== "usage" || !Array.isArray(data?.groups)) {
-    throw new Error("agy /usage payload has no usage groups");
-  }
+  if (!root.data.command) throw new Error("agy /usage payload has no usage groups");
 
   const groups: AgyUsageGroup[] = [];
 
-  for (const rawGroup of data.groups) {
-    const group = asRecord(rawGroup);
+  for (const rawGroup of root.data.command.data.groups) {
+    const group = AgyUsageGroupRaw.safeParse(rawGroup);
 
-    const groupName = jsonString(group?.name);
-
-    if (!group || groupName === undefined) continue;
+    if (!group.success) continue;
     const buckets: AgyUsageBucket[] = [];
 
-    for (const rawBucket of Array.isArray(group.buckets) ? group.buckets : []) {
-      const bucket = asRecord(rawBucket);
+    for (const rawBucket of group.data.buckets) {
+      const bucket = AgyUsageBucketRaw.safeParse(rawBucket);
 
-      if (!bucket) continue;
-      const remaining = jsonNumber(bucket.remaining_fraction);
+      if (!bucket.success) continue;
 
-      if (remaining === undefined || !Number.isFinite(remaining)) {
-        throw new Error(`agy /usage bucket ${String(bucket.id)} has no remaining_fraction`);
+      if (bucket.data.remaining_fraction === null) {
+        throw new Error(`agy /usage bucket ${bucket.data.id} has no remaining_fraction`);
       }
 
       buckets.push({
-        id: jsonString(bucket.id) ?? "",
-        name: jsonString(bucket.name) ?? "",
-        window: jsonString(bucket.window) ?? "",
-        remainingFraction: remaining,
-        resetTime: jsonString(bucket.reset_time) ?? null,
+        id: bucket.data.id,
+        name: bucket.data.name,
+        window: bucket.data.window,
+        remainingFraction: bucket.data.remaining_fraction,
+        resetTime: bucket.data.reset_time,
       });
     }
 
-    groups.push({
-      name: groupName,
-      description: jsonString(group.description) ?? null,
-      buckets,
-    });
+    groups.push({ name: group.data.name, description: group.data.description, buckets });
   }
 
   return { groups };
 }
 
-/** Gemini 그룹의 weekly 버킷. id 가 바뀌어도 "Gemini" 그룹의 weekly 버킷으로 폴백한다. */
-export function geminiWeeklyBucket(snapshot: AgyUsageSnapshot): AgyUsageBucket | null {
-  for (const group of snapshot.groups) {
-    const byId = group.buckets.find((b) => b.id === ANTIGRAVITY_GEMINI_WEEKLY_BUCKET_ID);
-
-    if (byId) return byId;
-  }
-
-  for (const group of snapshot.groups) {
-    if (!/gemini/i.test(group.name)) continue;
-    const weekly = group.buckets.find((b) => b.window === "weekly");
-
-    if (weekly) return weekly;
-  }
-
-  return null;
-}
-
-/**
- * Gemini 그룹의 모든 quota 버킷. 테스트 계정은 weekly 하나만 줬지만 공식 플랜 문서는 일부 플랜에 5시간 창을
- * 함께 둔다. 창 종류를 가정하지 않고 전부 돌려주어 게이트가 가장 소진된 창을 보게 한다.
- */
+/** Gemini 그룹의 모든 quota 버킷. 창 종류를 가정하지 않고 전부 돌려주어 게이트가 가장 소진된 창을 보게 한다. */
 export function geminiQuotaBuckets(snapshot: AgyUsageSnapshot): AgyUsageBucket[] {
   const byId = snapshot.groups.flatMap((g) => g.buckets).filter((b) => b.id.startsWith("gemini-"));
 
   if (byId.length > 0) return byId;
 
   return snapshot.groups.find((g) => /gemini/i.test(g.name))?.buckets ?? [];
-}
-
-export function isWeeklyBucket(bucket: AgyUsageBucket): boolean {
-  return bucket.window === "weekly" || /weekly/i.test(bucket.id);
-}
-
-/** 5시간 창 판별. 실측 shape 가 없어 window/id/name 의 "5h"/"five hour" 표기를 휴리스틱으로 본다. */
-export function isFiveHourBucket(bucket: AgyUsageBucket): boolean {
-  return /(^|[^0-9])5[ _-]?h(our)?s?\b|five[ _-]?hour/i.test(
-    `${bucket.window} ${bucket.id} ${bucket.name}`,
-  );
 }
 
 /** remaining_fraction(0..1) → 사용률 %(0..100, 소수 첫째 자리). */

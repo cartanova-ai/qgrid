@@ -7,7 +7,7 @@
  *  - `step_update`: step_type user_input | agent_response | tool | checkpoint. agent_response 의
  *    text_delta 가 스트리밍 델타다. `tool` 스텝은 도구 호출 시도 — qgrid 요청에서는 격리 위반이다.
  *  - `result`: status(SUCCESS 외는 실패), response(이번 턴 최종 텍스트), error, duration_seconds,
- *    num_turns, usage{input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens}.
+ *    usage{input_tokens, output_tokens, thinking_tokens, cache_read_tokens, total_tokens}.
  */
 import { z } from "zod";
 
@@ -65,7 +65,6 @@ export interface AgyStreamResult {
   text: string;
   usage: ProviderTokenUsageBreakdown;
   durationMs: number;
-  numTurns: number;
   /** result.status 원문. SUCCESS 외(ERROR/CANCELED/INTERRUPTED/INVALID/WAITING/RUNNING)는 isError. */
   status: string;
   errorMessage?: string;
@@ -77,16 +76,13 @@ export interface AgyStreamResult {
 
 export interface AgyStreamState {
   conversationId?: string;
-  initModel?: string;
-  agent?: string;
-  permissionMode?: string | null;
 }
 
 export type AgyLineOutcome =
   | { type: "none" }
   /** init 이벤트. 세션 러너는 permission_mode 를 검증한 뒤에야 프롬프트를 stdin 에 쓴다. */
   | { type: "init"; permissionMode: string | null }
-  | { type: "tool"; toolName: string; stepIndex: number | null }
+  | { type: "tool"; toolName: string }
   | { type: "auth_required" }
   | { type: "result"; result: AgyStreamResult };
 
@@ -134,13 +130,12 @@ export function handleAgyStreamLine(
   const j = asObject(parsed) ?? {};
 
   if (j.event === "init") {
-    const init = asObject(j.init);
     state.conversationId = optionalString(j.conversation_id) ?? state.conversationId;
-    state.initModel = optionalString(init?.model);
-    state.agent = optionalString(init?.agent);
-    state.permissionMode = optionalString(init?.permission_mode) ?? null;
 
-    return { type: "init", permissionMode: state.permissionMode };
+    return {
+      type: "init",
+      permissionMode: optionalString(asObject(j.init)?.permission_mode) ?? null,
+    };
   }
 
   if (j.event === "step_update") {
@@ -155,7 +150,6 @@ export function handleAgyStreamLine(
       return {
         type: "tool",
         toolName: optionalString(step.tool_name) ?? optionalString(toolInfo?.name) ?? "unknown",
-        stepIndex: jsonNumber(step.step_index) ?? null,
       };
     }
 
@@ -183,7 +177,6 @@ export function handleAgyStreamLine(
         text: stripFences(optionalString(result.response) ?? ""),
         usage: toAgyUsageBreakdown(rawUsage),
         durationMs: Math.round((jsonNumber(result.duration_seconds) ?? 0) * 1000),
-        numTurns: jsonNumber(result.num_turns) ?? 0,
         status,
         errorMessage,
         isError,

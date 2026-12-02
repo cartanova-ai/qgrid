@@ -27,10 +27,7 @@ import {
   probeAgyUsage,
 } from "../../utils/providers/antigravity/agy-cli";
 import {
-  ANTIGRAVITY_FIVE_HOUR_WINDOW_MINS,
-  ANTIGRAVITY_MIN_AGY_VERSION,
   ANTIGRAVITY_PROVIDER,
-  ANTIGRAVITY_SUPPORTED_MODELS,
   ANTIGRAVITY_TOKEN_NAME,
   ANTIGRAVITY_WEEKLY_WINDOW_MINS,
 } from "../../utils/providers/antigravity/antigravity-constants";
@@ -508,15 +505,6 @@ async function resolveTokenName(args: QueryInput): Promise<InternalQueryInput> {
   if (modelProvider !== tokenProvider) {
     throw new BadRequestException(
       SD("error.detail")("Token provider does not match model provider"),
-    );
-  }
-
-  // antigravity 는 등록이 하나뿐이라 고정 이름만 주소가 된다. 다른 이름은 조용히 무시하지 않고 거부한다.
-  if (tokenProvider === ANTIGRAVITY_PROVIDER && args.tokenName !== ANTIGRAVITY_TOKEN_NAME) {
-    throw new BadRequestException(
-      SD("error.detail")(
-        `Invalid antigravity token name: ${args.tokenName} (only ${ANTIGRAVITY_TOKEN_NAME} exists)`,
-      ),
     );
   }
 
@@ -2144,21 +2132,17 @@ class QgridFrameClass extends BaseFrameClass {
 
     if (Object.keys(patch).length === 0) return { updated: false };
 
-    // antigravity/local 은 이름이 주소이고 풀이 없어 weight/keepalive 가 뜻이 없다. quota_threshold 만 바꿀 수 있다.
+    // antigravity/local 은 이름이 싱글턴 키라 바꿀 수 없다.
     const existing = await TokenModel.findOne("A", { id });
 
-    if (existing?.provider === ANTIGRAVITY_PROVIDER) {
-      if (name !== undefined && name !== ANTIGRAVITY_TOKEN_NAME) {
-        throw new BadRequestException(
-          SD("error.detail")(`${ANTIGRAVITY_TOKEN_NAME} cannot be renamed`),
-        );
-      }
-
-      if (weight !== undefined || keepaliveEnabled !== undefined) {
-        throw new BadRequestException(
-          SD("error.detail")(`weight and keepalive do not apply to ${ANTIGRAVITY_TOKEN_NAME}`),
-        );
-      }
+    if (
+      existing?.provider === ANTIGRAVITY_PROVIDER &&
+      name !== undefined &&
+      name !== ANTIGRAVITY_TOKEN_NAME
+    ) {
+      throw new BadRequestException(
+        SD("error.detail")(`${ANTIGRAVITY_TOKEN_NAME} cannot be renamed`),
+      );
     }
 
     const updated = await TokenModel.updateFields(id, patch);
@@ -2195,8 +2179,7 @@ class QgridFrameClass extends BaseFrameClass {
   /**
    * 서버 호스트의 현재 `agy` 로그인을 qgrid 등록 행으로 저장한다. addToken 을 쓰지 않는 전용 경로:
    * CLI 존재/버전 → 읽기 전용 `/usage` 로 로그인 확인 → 고정 행 `antigravity/local` upsert.
-   * 두 번째 호출은 재연결(같은 행 갱신, reauth_required 해제)이며 새 로그인이 아니다. OAuth secret 은
-   * 저장하지 않는다 — `/usage` 는 계정 식별자도 주지 않아 credentials 는 출처 판별자만 갖는다.
+   * 두 번째 호출은 재연결(같은 행 갱신, reauth_required 해제)이며 새 로그인이 아니다.
    */
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async registerAntigravity(): Promise<AntigravityRegisterResult> {
@@ -2259,7 +2242,7 @@ class QgridFrameClass extends BaseFrameClass {
       logger.info(`antigravity registration reconnected (id=${existing.id}, agy ${cli.version})`);
       notifyTokenAdded(ANTIGRAVITY_TOKEN_NAME, ANTIGRAVITY_PROVIDER);
 
-      return { registered: true, replaced: true, tokenId: existing.id, cliVersion: cli.version };
+      return { reconnected: true };
     }
 
     const [tokenId] = await TokenModel.save([
@@ -2269,36 +2252,18 @@ class QgridFrameClass extends BaseFrameClass {
     logger.info(`antigravity registration created (id=${tokenId}, agy ${cli.version})`);
     notifyTokenAdded(ANTIGRAVITY_TOKEN_NAME, ANTIGRAVITY_PROVIDER);
 
-    return { registered: true, replaced: false, tokenId: tokenId ?? 0, cliVersion: cli.version };
+    return { reconnected: false };
   }
 
-  /** 대시보드 Antigravity 카드용 — 등록 행 + 서버 호스트 CLI/로그인/quota 라이브 상태(60초 캐시). */
+  /** 대시보드 Antigravity 카드용 — 서버 호스트 CLI/로그인/quota 라이브 상태(60초 캐시). */
   @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"] })
   async antigravityStatus(): Promise<AntigravityStatusResponse> {
-    const row = await TokenModel.findByProviderAndName(
-      "A",
-      ANTIGRAVITY_PROVIDER,
-      ANTIGRAVITY_TOKEN_NAME,
-    );
-
-    const live = (await QgridDispatcher.antigravityDispatcher?.refreshStatus()) ?? null;
+    const live = await QgridDispatcher.antigravityDispatcher?.refreshStatus();
 
     return {
-      tokenName: ANTIGRAVITY_TOKEN_NAME,
-      registered: row !== undefined,
-      tokenId: row?.id ?? null,
-      active: row?.active ?? false,
-      reauthRequired: row?.reauth_required ?? false,
-      quotaThreshold: row?.quota_threshold ?? null,
-      dispatcher: QgridDispatcher.startupState.antigravity ?? "starting",
-      minCliVersion: ANTIGRAVITY_MIN_AGY_VERSION,
       cli: live?.cli ?? null,
-      cliCheckedAt: live?.cliCheckedAt ?? null,
       quota: live?.quota ?? null,
-      quotaCheckedAt: live?.quotaCheckedAt ?? null,
-      inFlight: live?.inFlight ?? 0,
       invalidReason: live?.invalidReason ?? null,
-      supportedModels: ANTIGRAVITY_SUPPORTED_MODELS.map((m) => `${ANTIGRAVITY_PROVIDER}/${m}`),
     };
   }
 
@@ -3390,22 +3355,13 @@ class QgridFrameClass extends BaseFrameClass {
       const quota = await readAntigravityQuota();
 
       if (quota.kind !== "ok") return { error: quota.reason };
-      // 테스트 계정의 `/usage` 는 weekly 버킷만 줬다. 5시간 창은 플랜에 따라 있을 수 있어 버킷이 보이면
-      // 싣고, 없으면 null 로 둔다. weekly 가 없고 다른 창만 있으면 그 최악 창을 sevenDay 자리에 싣는다.
-      const weekly = quota.windows.weekly;
 
       return {
         provider: ANTIGRAVITY_PROVIDER,
-        fiveHour: quota.windows.fiveHour
-          ? {
-              utilization: quota.windows.fiveHour.utilizationPct,
-              resetsAt: quota.windows.fiveHour.resetsAt,
-              windowDurationMins: ANTIGRAVITY_FIVE_HOUR_WINDOW_MINS,
-            }
-          : null,
+        fiveHour: null,
         sevenDay: {
-          utilization: weekly?.utilizationPct ?? quota.utilizationPct,
-          resetsAt: weekly?.resetsAt ?? quota.resetsAt,
+          utilization: quota.utilizationPct,
+          resetsAt: quota.resetsAt,
           windowDurationMins: ANTIGRAVITY_WEEKLY_WINDOW_MINS,
         },
         keepaliveApplicable: false,

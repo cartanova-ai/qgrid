@@ -3020,16 +3020,10 @@ describe("QgridFrame antigravity registration", () => {
     expect(saveMock).not.toHaveBeenCalled();
   });
 
-  it("updateToken 은 antigravity/local 의 이름 변경과 weight/keepalive 를 거부하고 quota_threshold 만 허용한다", async () => {
+  it("updateToken 은 antigravity/local 의 이름 변경을 거부하고 quota_threshold 는 허용한다", async () => {
     findOneMock.mockResolvedValue({ ...tokenEntry, id: 4, provider: "antigravity", name: "antigravity/local" });
     await expect(QgridFrame.updateToken(4, "antigravity/renamed")).rejects.toThrow(
       "antigravity/local cannot be renamed",
-    );
-    await expect(QgridFrame.updateToken(4, undefined, undefined, 50)).rejects.toThrow(
-      /weight and keepalive do not apply/,
-    );
-    await expect(QgridFrame.updateToken(4, undefined, undefined, undefined, true)).rejects.toThrow(
-      /weight and keepalive do not apply/,
     );
     expect(updateFieldsMock).not.toHaveBeenCalled();
     await expect(QgridFrame.updateToken(4, "antigravity/local", 70)).resolves.toEqual({ updated: true });
@@ -3060,12 +3054,7 @@ describe("QgridFrame antigravity registration", () => {
   });
 
   it("첫 등록은 고정 이름 행을 secret 없이 만든다", async () => {
-    await expect(QgridFrame.registerAntigravity()).resolves.toEqual({
-      registered: true,
-      replaced: false,
-      tokenId: 11,
-      cliVersion: "1.5.22",
-    });
+    await expect(QgridFrame.registerAntigravity()).resolves.toEqual({ reconnected: false });
     expect(findByProviderAndNameMock).toHaveBeenCalledWith("A", "antigravity", "antigravity/local");
     expect(saveMock).toHaveBeenCalledWith([
       {
@@ -3092,7 +3081,7 @@ describe("QgridFrame antigravity registration", () => {
 
   it("두 번째 등록은 같은 행의 재연결이며 reauth_required 를 해제한다", async () => {
     findByProviderAndNameMock.mockResolvedValueOnce({ ...tokenEntry, id: 4, provider: "antigravity" });
-    await expect(QgridFrame.registerAntigravity()).resolves.toMatchObject({ replaced: true, tokenId: 4 });
+    await expect(QgridFrame.registerAntigravity()).resolves.toEqual({ reconnected: true });
     expect(saveMock).toHaveBeenCalledWith([
       {
         id: 4,
@@ -3119,41 +3108,18 @@ describe("QgridFrame antigravity registration", () => {
     expect(saveMock).not.toHaveBeenCalled();
   });
 
-  it("antigravityStatus 는 행·dispatcher 라이브 상태·지원 모델을 합친다", async () => {
-    findByProviderAndNameMock.mockResolvedValueOnce({
-      ...tokenEntry,
-      id: 4,
-      provider: "antigravity",
-      active: true,
-      reauth_required: true,
-      quota_threshold: 80,
-    });
+  it("antigravityStatus 는 dispatcher 라이브 상태(CLI·quota·불변식)만 싣는다", async () => {
     antigravityRefreshStatusMock.mockResolvedValueOnce({
-      registration: { id: 4, name: "antigravity/local", quotaThreshold: 80 },
-      inactiveRegistrationId: null,
       invalidReason: null,
       cli: { kind: "ok", version: "1.5.22", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
-      cliCheckedAt: "2026-09-04T00:00:00.000Z",
       quota: { kind: "auth_required", reason: "agy is not signed in" },
-      quotaCheckedAt: "2026-09-04T00:00:00.000Z",
-      inFlight: 0,
     });
-    const status = await QgridFrame.antigravityStatus();
-    expect(status).toMatchObject({
-      tokenName: "antigravity/local",
-      registered: true,
-      tokenId: 4,
-      active: true,
-      reauthRequired: true,
-      quotaThreshold: 80,
-      minCliVersion: "1.5.8",
+    await expect(QgridFrame.antigravityStatus()).resolves.toEqual({
       invalidReason: null,
       cli: { kind: "ok", version: "1.5.22", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
-      quota: { kind: "auth_required" },
-      supportedModels: [
-        "antigravity/gemini-4-hydrogen",
-      ],
+      quota: { kind: "auth_required", reason: "agy is not signed in" },
     });
+    expect(findByProviderAndNameMock).not.toHaveBeenCalled();
   });
 });
 
@@ -3192,19 +3158,6 @@ describe("QgridFrame antigravity token targeting", () => {
       expect.anything(),
     );
   });
-
-  it("다른 antigravity 이름은 조용히 무시하지 않고 거부한다", async () => {
-    await expect(
-      QgridFrame.query({
-        prompt: "hi",
-        model: "antigravity/gemini-4-hydrogen",
-        tokenName: "antigravity/other",
-        logger: false,
-      }),
-    ).rejects.toThrow(/only antigravity\/local exists/);
-    expect(findActiveByProviderAndNameMock).not.toHaveBeenCalled();
-    expect(dispatcherQueryMock).not.toHaveBeenCalled();
-  });
 });
 
 describe("QgridFrame.usage for antigravity", () => {
@@ -3221,42 +3174,18 @@ describe("QgridFrame.usage for antigravity", () => {
     credentials: { authSource: "system-keychain" },
   };
 
-  it("weekly 창만 있으면 sevenDay 로 싣고 5h 창은 null", async () => {
+  it("가장 소진된 Gemini 창을 sevenDay 로 싣고 fiveHour 는 null", async () => {
     findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
     readAntigravityQuotaMock.mockResolvedValueOnce({
       kind: "ok",
       utilizationPct: 3,
       resetsAt: "2026-09-11T02:40:06Z",
       cacheAgeMs: 0,
-      windows: {
-        weekly: { id: "gemini-weekly", utilizationPct: 3, resetsAt: "2026-09-11T02:40:06Z" },
-        fiveHour: null,
-      },
     });
     await expect(QgridFrame.usage(4)).resolves.toEqual({
       provider: "antigravity",
       fiveHour: null,
       sevenDay: { utilization: 3, resetsAt: "2026-09-11T02:40:06Z", windowDurationMins: 10_080 },
-      keepaliveApplicable: false,
-    });
-  });
-
-  it("5h 창이 보이면 fiveHour 로 싣고 weekly 는 창별 값으로 싣는다", async () => {
-    findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
-    readAntigravityQuotaMock.mockResolvedValueOnce({
-      kind: "ok",
-      utilizationPct: 60,
-      resetsAt: "2026-09-04T12:00:00Z",
-      cacheAgeMs: 0,
-      windows: {
-        weekly: { id: "gemini-weekly", utilizationPct: 25, resetsAt: "2026-09-11T02:40:06Z" },
-        fiveHour: { id: "gemini-5h", utilizationPct: 60, resetsAt: "2026-09-04T12:00:00Z" },
-      },
-    });
-    await expect(QgridFrame.usage(4)).resolves.toEqual({
-      provider: "antigravity",
-      fiveHour: { utilization: 60, resetsAt: "2026-09-04T12:00:00Z", windowDurationMins: 300 },
-      sevenDay: { utilization: 25, resetsAt: "2026-09-11T02:40:06Z", windowDurationMins: 10_080 },
       keepaliveApplicable: false,
     });
   });

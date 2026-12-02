@@ -72,7 +72,7 @@ function humanizeError(
   const missing = tokens !== undefined && providerTokenMissing(tokens, provider);
 
   // Antigravity 는 토큰 추가가 아니라 서버 호스트 agy 계정 등록이다. 안내 문구를 따로 둔다.
-  if (/No antigravity registration|antigravity\/local is inactive/i.test(message)) {
+  if (/No active antigravity\/local registration/i.test(message)) {
     return "Antigravity 등록이 없거나 비활성 상태입니다. Tokens 페이지에서 Register Antigravity 를 눌러 서버 호스트의 agy 계정을 등록·활성화해주세요.";
   }
 

@@ -25,25 +25,6 @@ export const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as co
 
 export type AnthropicEffort = (typeof ANTHROPIC_EFFORTS)[number];
 
-// Antigravity CLI `--effort` 허용값. 1.1.23 은 xhigh 를 거부했고, 1.2.3 은 gemini-4-hydrogen 에 xhigh 를
-// 받는다(2026-12-01 실호출). base slug 는 effort 가 필수라 미지정이면 qgrid 기본(low)을 쓴다. 다른
-// provider 와 달리 어휘 밖의 값(minimal/max/ultra)은 조용히 버리지 않고 거부한다 — 다른 effort 로
-// 뭉개지 않는다. 모델별 차이는 ANTIGRAVITY_MODEL_EFFORTS 가 spawn 전에 거부한다.
-export const ANTIGRAVITY_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-
-export type AntigravityEffort = (typeof ANTIGRAVITY_EFFORTS)[number];
-
-export class UnsupportedAntigravityEffortError extends Error {
-  readonly code = "ANTIGRAVITY_UNSUPPORTED_EFFORT" as const;
-
-  constructor(effort: string) {
-    super(
-      `effort "${effort}" is not supported on the antigravity route (supported: ${ANTIGRAVITY_EFFORTS.join(", ")})`,
-    );
-    this.name = "UnsupportedAntigravityEffortError";
-  }
-}
-
 // 어휘 안에 있고 상한(있다면) 이하인 값만 통과시킨다. 나머지는 debug 로그 후 미지정.
 function resolveWithin<T extends string>(
   levels: readonly T[],
@@ -76,16 +57,4 @@ export function resolveOpenAIEffort(model: string, effort?: string): OpenAIEffor
 
 export function resolveAnthropicEffort(effort?: string): AnthropicEffort | undefined {
   return resolveWithin(ANTHROPIC_EFFORTS, effort, undefined, "anthropic");
-}
-
-export function resolveAntigravityEffort(
-  effort?: string,
-  fallback: AntigravityEffort = "low",
-): AntigravityEffort {
-  if (effort === undefined) return fallback;
-  const supported = ANTIGRAVITY_EFFORTS.find((level) => level === effort);
-
-  if (supported === undefined) throw new UnsupportedAntigravityEffortError(effort);
-
-  return supported;
 }

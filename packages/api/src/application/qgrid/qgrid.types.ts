@@ -1049,9 +1049,8 @@ export type HealthResponse = z.infer<typeof HealthResponse>;
 
 // ─── Antigravity ───
 //
-// 등록 행 하나(`antigravity/local`)와 서버 호스트 `agy` CLI 의 라이브 상태를 대시보드 카드 하나에
-// 담기 위한 응답. secret 도 호스트 경로도 없다 — CLI 존재/버전/전역 settings 게이트, 로그인 여부
-// (/usage 프로브 결과), quota 창별 사용률만.
+// 대시보드 Antigravity 카드가 읽는 서버 호스트 `agy` CLI 의 라이브 상태. secret 도 호스트 경로도 없다 —
+// CLI 존재/버전/전역 settings 게이트, 로그인 여부(/usage 프로브 결과), 싱글턴 불변식 위반만.
 
 export const AntigravityCliStatus = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ok"), version: z.string(), settingsWarnings: z.array(z.string()) }),
@@ -1067,64 +1066,32 @@ export const AntigravityCliStatus = z.discriminatedUnion("kind", [
 
 export type AntigravityCliStatus = z.infer<typeof AntigravityCliStatus>;
 
-export const AntigravityQuotaWindow = z.object({
-  id: z.string(),
-  utilizationPct: z.number(),
-  resetsAt: z.string().nullable(),
-});
-
-export type AntigravityQuotaWindow = z.infer<typeof AntigravityQuotaWindow>;
-
 export const AntigravityQuotaStatus = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("ok"),
-    // 가장 소진된 창의 사용률(게이트 기준). 창별 내역은 windows.
+    // 가장 소진된 Gemini 창의 사용률(게이트 기준).
     utilizationPct: z.number(),
     resetsAt: z.string().nullable(),
     cacheAgeMs: z.number(),
-    windows: z.object({
-      weekly: AntigravityQuotaWindow.nullable(),
-      fiveHour: AntigravityQuotaWindow.nullable(),
-    }),
   }),
   z.object({ kind: z.literal("lookup_failed"), reason: z.string() }),
   z.object({ kind: z.literal("auth_required"), reason: z.string() }),
-  z.object({
-    kind: z.literal("cli_unavailable"),
-    cli: z.enum(["missing", "outdated", "unsafe_settings"]),
-    reason: z.string(),
-  }),
 ]);
 
 export type AntigravityQuotaStatus = z.infer<typeof AntigravityQuotaStatus>;
 
 export const AntigravityStatusResponse = z.object({
-  tokenName: z.string(),
-  registered: z.boolean(),
-  tokenId: z.number().nullable(),
-  active: z.boolean(),
-  reauthRequired: z.boolean(),
-  quotaThreshold: z.number().nullable(),
-  dispatcher: ProviderStartupState,
-  minCliVersion: z.string(),
   cli: AntigravityCliStatus.nullable(),
-  cliCheckedAt: z.string().nullable(),
   quota: AntigravityQuotaStatus.nullable(),
-  quotaCheckedAt: z.string().nullable(),
-  inFlight: z.number(),
   // 싱글턴 불변식 위반(active 행 둘 이상 / 고정 이름 아님). null 이 아니면 요청이 거부되고 있다.
   invalidReason: z.string().nullable(),
-  supportedModels: z.array(z.string()),
 });
 
 export type AntigravityStatusResponse = z.infer<typeof AntigravityStatusResponse>;
 
 export const AntigravityRegisterResult = z.object({
-  registered: z.boolean(),
   // true 면 기존 행을 재연결(갱신)한 것이다. 두 번째 등록은 새 로그인이 아니라 같은 행의 재연결이다.
-  replaced: z.boolean(),
-  tokenId: z.number(),
-  cliVersion: z.string(),
+  reconnected: z.boolean(),
 });
 
 export type AntigravityRegisterResult = z.infer<typeof AntigravityRegisterResult>;

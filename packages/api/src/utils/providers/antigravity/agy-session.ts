@@ -27,7 +27,6 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { type AntigravityEffort } from "../common/effort";
 import { type JsonValue, type UserInput } from "../common/provider-types";
 import { createTtftTracker } from "../common/ttft";
 import {
@@ -51,6 +50,7 @@ import {
   ANTIGRAVITY_REQUIRED_PERMISSION_MODE,
   ANTIGRAVITY_SESSION_SETTINGS,
   antigravityAgentsDir,
+  type AntigravityEffort,
   type AntigravityModel,
 } from "./antigravity-constants";
 
@@ -207,7 +207,6 @@ export function sweepStaleAgentDirs(
 }
 
 export interface AgySessionRequest {
-  tokenId: number;
   model: AntigravityModel;
   effort: AntigravityEffort;
   system?: string;
@@ -219,7 +218,6 @@ export interface AgySessionRequest {
 
 export interface AgySessionResult extends AgyStreamResult {
   agentName: string;
-  workerId: number;
   ttftMs: number | null;
 }
 
@@ -246,7 +244,6 @@ export function runAgySession(
   const command = deps.command ?? ANTIGRAVITY_AGY_COMMAND;
   const agentsDir = deps.agentsDir ?? antigravityAgentsDir(deps.cwd);
   const agentName = makeAgentName();
-  const workerId = req.tokenId;
 
   const args = buildAgyArgs({
     agentName,
@@ -376,7 +373,6 @@ export function runAgySession(
           resolve({
             ...outcome.result,
             agentName,
-            workerId,
             ttftMs: ttftTracker.value(),
           }),
         );
