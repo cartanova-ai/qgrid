@@ -130,7 +130,7 @@ function isColdSpawnProvider(provider?: string): provider is "anthropic" | "anti
 }
 
 // Antigravity(agy -p) 경로가 전달할 곳이 없는 옵션. 조용히 버리면 호출자는 적용된 줄 알고 성공을
-// 받으므로 400 으로 거부한다(사용자 결정 2026-09-08). thinking:false 는 agy 에 끄는 수단이 없다.
+// 받으므로 400 으로 거부한다. thinking:false 는 agy 에 끄는 수단이 없다.
 function rejectUnsupportedAntigravityOptions(input: InternalQueryInput): void {
   const present: string[] = (["verbosity", "reasoningSummary", "serviceTier"] as const).filter(
     (key) => input[key] !== undefined,
@@ -250,7 +250,6 @@ export class QgridDispatcherClass {
 
   getStats(): TokenStats[] {
     return [...this.tokens.values()].map((r) => ({
-      // Antigravity 행은 secret 이 없다(호스트 Keychain 참조). 마스킹할 토큰 대신 출처를 표시한다.
       token: isOAuthTokenCredentials(r.credentials)
         ? maskToken(getAccessToken(r.credentials))
         : "keychain",

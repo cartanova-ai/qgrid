@@ -323,8 +323,6 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
   // 차단하지 않는 전역 설정 경고(permissions.allow 등). 문제 문장과 별개로 작게 노출한다.
   const settingsWarnings = s?.cli?.kind === "ok" ? s.cli.settingsWarnings : [];
 
-  // 다른 provider 카드와 같은 모양을 유지한다. agy 버전·로그인 상태는 조치가 필요할 때만 problem 으로
-  // 보여 준다. 요금제는 agy 가 공식 출력으로 내려 주지 않아 배지를 두지 않는다(2026-12-02 확인).
   return (
     <div className="space-y-1.5 py-1">
       {!token.active ? (

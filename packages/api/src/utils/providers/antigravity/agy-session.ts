@@ -1,26 +1,7 @@
 /**
- * agy-session — 요청별 fresh `agy` spawn + 요청별 agent 정의 + NDJSON 소비.
- *
- * 핵심 계약(agy 1.1.23 실측, 1.5.22 재확인):
- *  - 시스템 프롬프트 채널은 agent 본문이다. `--agent` 는 경로를 받지 않고 이름만 받는다. 1.2.11 부터
- *    headless 도 워크스페이스 `.agents/agents/` 를 찾으므로 격리 cwd 아래에 쓴다(운영자 HOME 미접촉).
- *    요청마다 고유 이름(`qgrid-<uuid>`)으로 쓰고 모든 종료 경로에서 지운다. 남은 파일은 기동 시
- *    sweepStaleAgentDirs 가 정리한다.
- *  - `excludeDefaultComponents: true` 로 기본 프롬프트 섹션과 내장 도구를 뺀다(1.2.1+).
- *  - `--settings` 로 세션 한정 toolPermission=request-review, useG1Credits=false 를 강제한다.
- *  - 프론트매터: `hidden: true`(대화형 /agents 피커 최소 노출), `mainAgent: true`, `subagent: false`,
- *    `inheritCustomizations: false`(사용자 skills/rules/plugins/subagents/MCP 차단 — 전역 GEMINI.md
- *    규칙 주입이 사라지는 것을 실측), `tools: [finish]`(도구 스키마 축소). hooks.json 은 이 스위치가
- *    덮지 않아 운영자 전역 훅은 여전히 로드된다(문서화된 잔여 위험).
- *  - `init.tools` 는 빌드 도구 목록이라 검사하지 않는다. 대신 `step_type: "tool"` 이벤트가 하나라도
- *    나오면 자식을 죽이고 격리 위반으로 실패시킨다.
- *  - 입력은 `--input-format stream-json` 으로 stdin 에 user 메시지 한 줄을 쓰고 닫는다(argv 한계 회피,
- *    630KB 실측 통과). 출력은 stream-json 이벤트를 줄 단위로 파싱한다.
- *  - `init` 이벤트는 stdin 을 읽기 전에 나온다(실측 1.1.26: 메시지 없이 stdin 을 열어 둬도 init 출력, 닫으면
- *    exit 0). 프롬프트는 `init.permission_mode` 가 request-review 임을 확인한 뒤에만 쓴다 — 운영자 전역
- *    설정이 도구를 자동 승인하는 모드면 모델이 무엇을 받기 전에 끊는다.
- *  - agent 파일은 호출자 system 프롬프트 전문을 담으므로 0700 디렉토리 / 0600 파일로 쓴다.
- *  - `--json-schema` 는 쓰지 않는다(권한 게이트가 `finish` 를 거부해 structured_output 이 null).
+ * agy-session — 요청마다 fresh `agy` spawn 과 요청별 agent 파일(시스템 프롬프트)로 한 턴을 실행한다.
+ * 운영자 전역 hooks.json 은 agent 프론트매터로 막을 수 없어 여전히 로드된다(잔여 위험).
+ * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
  */
 import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -100,8 +81,7 @@ export function buildAgentDefinition(agentName: string, system?: string): string
     "mainAgent: true",
     "subagent: false",
     "inheritCustomizations: false",
-    // 기본 프롬프트 섹션과 내장 도구를 뺀다(agy 1.2.1+). 1.5.22 실측: 입력 3,676 → 463 토큰,
-    // 파일 읽기 요청에도 도구 단계 없이 "도구가 없다" 고 답했다. finish 는 턴 종료에 필요하다.
+    // 기본 프롬프트 섹션과 내장 도구를 뺀다.
     "excludeDefaultComponents: true",
     "tools:",
     ...ANTIGRAVITY_AGENT_TOOLS.map((tool) => `  - ${tool}`),
@@ -139,7 +119,6 @@ export function buildAgyArgs(opts: {
     `${Math.max(1, Math.ceil(opts.timeoutMs / 1000))}s`,
     // 프롬프트 안의 `/skill ...` 이 슬래시 명령·스킬로 확장되지 않게 한다.
     "--disable-slash-commands",
-    // 세션 한정 설정: 운영자 전역 설정과 무관하게 도구 자동 승인·유료 크레딧 폴백을 끈다.
     "--settings",
     JSON.stringify(ANTIGRAVITY_SESSION_SETTINGS),
   ];
@@ -324,7 +303,8 @@ export function runAgySession(
       if (stderrBuf.includes(AGY_AUTH_REQUIRED_MARKER)) fail(new AntigravityAuthRequiredError());
     });
 
-    // 프롬프트는 init 이 permission_mode 를 증명한 뒤에만 보낸다. 그 전에 닫히면 close 핸들러가 실패를 보고한다.
+    // init 은 stdin 을 읽기 전에 나온다. 프롬프트는 init 이 permission_mode 를 증명한 뒤에만 보내, 운영자
+    // 설정이 도구를 자동 승인하는 모드면 모델이 무엇을 받기 전에 끊는다. 그 전에 닫히면 close 핸들러가 실패를 보고한다.
     let stdinSent = false;
 
     const sendPrompt = () => {

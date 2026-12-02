@@ -2076,7 +2076,6 @@ class QgridFrameClass extends BaseFrameClass {
     credentials: TokenCredentials,
     name: string,
   ): Promise<{ added: boolean }> {
-    // antigravity 는 secret 이 없는 고정 행 하나뿐이다. 이름·credentials 를 임의로 받는 이 경로로는 만들 수 없다.
     if (provider === ANTIGRAVITY_PROVIDER) {
       throw new BadRequestException(
         SD("error.detail")(

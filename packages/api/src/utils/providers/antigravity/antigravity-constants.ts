@@ -46,10 +46,6 @@ export const ANTIGRAVITY_CWD = "/tmp/qgrid-antigravity";
 export const ANTIGRAVITY_AGENT_TOOLS = ["finish"] as const;
 export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";
 
-/**
- * headless 권한 모드. `init.permission_mode` 가 이 값이 아니면 세션 러너가 프롬프트를 보내지 않고,
- * 전역 settings.json 의 `toolPermission` 이 이 값이 아니면 등록·생성이 거부된다.
- */
 export const ANTIGRAVITY_REQUIRED_PERMISSION_MODE = "request-review";
 
 export const ANTIGRAVITY_WEEKLY_WINDOW_MINS = 7 * 24 * 60;

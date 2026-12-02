@@ -418,7 +418,7 @@ export function grokReportedCost(reportedTicks: number | undefined): GrokMediaCo
 //
 // 구독 경로라 실제 청구액은 아니지만, 다른 provider 와 같은 축에서 비교하기 위해 Gemini API 공개
 // Standard 단가를 적용한다. 출처: https://ai.google.dev/gemini-api/docs/pricing (2026-12-01 확인)
-//  - Gemini 4 Hydrogen: $1.50/$7.50(thinking 포함), cache read $0.075, 1M 컨텍스트 단일 단가.
+// output 단가는 thinking 토큰을 포함하고, 컨텍스트 길이와 무관한 단일 단가다.
 // cache write(storage 과금)는 agy usage 가 보고하지 않으므로 단가를 두지 않는다.
 const ANTIGRAVITY_COSTS = new Map<string, ModelCosts>(
   Object.entries({

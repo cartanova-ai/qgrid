@@ -103,8 +103,7 @@ export function AddTokenModal() {
   const [name, setName] = useState("");
   const oauth = useOAuthLoginFlow();
   const queryClient = useQueryClient();
-  // Antigravity 는 OAuth 가 아니다: 서버 호스트의 agy 로그인을 고정 이름(antigravity/local)으로 등록한다.
-  // 이름 입력을 쓰지 않으므로 name 비활성 조건과 무관하게 누를 수 있다.
+  // Antigravity 등록은 이름 입력을 쓰지 않아(고정 이름 antigravity/local) name 비활성 조건과 무관하게 누를 수 있다.
   const registerAntigravity = QgridService.useRegisterAntigravityMutation();
   const [antigravityError, setAntigravityError] = useState<string | null>(null);
 

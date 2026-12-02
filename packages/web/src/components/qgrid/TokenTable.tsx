@@ -23,7 +23,6 @@ function getExpiresAt(token: Token): number | null {
     return Number.isNaN(ms) ? null : ms;
   }
 
-  // Antigravity 는 secret·만료를 저장하지 않는다(서버 호스트 agy Keychain 로그인 참조).
   if ("authSource" in c) return null;
 
   return c.expiresAt;

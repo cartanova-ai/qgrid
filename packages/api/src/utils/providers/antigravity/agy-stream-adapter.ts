@@ -40,10 +40,9 @@ type AgyUsage = z.infer<typeof AgyUsage>;
 /**
  * agy usage → qgrid 표준 usage.
  *
- * 실측(멀티턴 fixture 2턴째: input 4381, cache_read 16289, total 4507 = input + output)에서
- * `input_tokens` 와 `cache_read_tokens` 는 서로 배타적인 카테고리다(Anthropic 과 같은 의미).
- * qgrid 표준 inputTokens 는 "전체 입력(cache read 포함)" 이라 둘을 합친다. cache write 는 CLI 가
- * 보고하지 않으므로 0. `output_tokens` 는 thinking 을 포함한다(실측: output 120 / thinking 117).
+ * `input_tokens` 와 `cache_read_tokens` 는 서로 배타적인 카테고리다(Anthropic 과 같은 의미, agy 의
+ * total_tokens 는 input + output). qgrid 표준 inputTokens 는 "전체 입력(cache read 포함)" 이라 둘을
+ * 합친다. cache write 는 CLI 가 보고하지 않으므로 0. `output_tokens` 는 thinking 을 포함한다.
  */
 export function toAgyUsageBreakdown(u: AgyUsage): ProviderTokenUsageBreakdown {
   const input = u.input_tokens ?? 0;
