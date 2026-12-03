@@ -9,7 +9,7 @@
   },
   {
     "path": "api/src/application/qgrid/qgrid.frame.ts",
-    "checksum": "adf7a3a0356953f1989d1f6c052764b3c97667ba"
+    "checksum": "d70562472256e21960dbe1064e50964aeb78bdc5"
   },
   {
     "path": "api/src/application/qgrid/qgrid.types.ts",
