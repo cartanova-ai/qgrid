@@ -1,7 +1,5 @@
 /**
- * agy agent 파일과 턴 계약. 상주 `agy acp` 프로세스는 기본 도구를 뺀 base agent(agent.md)로 뜨고,
- * 요청별 system prompt 는 ACP 세션 `_meta` 로 덧붙인다(agy-acp.ts).
- * 운영자 전역 hooks.json 은 agent 프론트매터로 막을 수 없어 여전히 로드된다(잔여 위험).
+ * 운영자 전역 hooks.json 은 agent 프론트매터로 막을 수 없어 그대로 로드된다(잔여 위험).
  * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
  */
 import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -83,7 +81,7 @@ export function writeAgentFile(agentsDir: string, agentName: string, content: st
 }
 
 /**
- * 이전 버전(요청별 agent 파일)이나 비정상 종료로 남은 `qgrid-*` agent 디렉토리를 지운다. 같은 호스트의 다른 qgrid
+ * 요청별 agent 파일을 쓰던 qgrid 나 비정상 종료가 남긴 `qgrid-*` agent 디렉토리를 지운다. 같은 호스트의 다른 qgrid
  * 인스턴스가 지금 쓰고 있을 수 있어 요청 최대 시간의 2배보다 오래된 것만 지운다.
  */
 export function sweepStaleAgentDirs(

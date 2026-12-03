@@ -1,16 +1,12 @@
 /**
  * AntigravityDispatcher
  *
- * 계정 풀을 가진 fresh-spawn dispatcher. 계정마다 `agy` 로그인 HOME 이 따로 있고(antigravity-home.ts),
- * 다른 provider 처럼 quota 임계치를 통과한 계정 중에서 smooth weighted round-robin 으로 고른다.
- * 계정마다 상주하는 `agy acp` 프로세스에 새 세션을 열어 전체 history 를 재생한다(agy-acp.ts). 호출자가 회송한
- * 좌표의 세션이 그 계정에 남아 있으면 weighted 선택을 건너뛰고 그 계정으로 보내 세션을 이어 쓰게 한다.
- * 프로세스는 계정이 풀에 들어올 때(부팅·추가·재연결) 미리 띄운다.
+ * 계정마다 `agy` 로그인 HOME 이 따로 있고(antigravity-home.ts), quota 임계치를 통과한 계정 중에서
+ * smooth weighted round-robin 으로 고른다. 호출자가 회송한 좌표의 세션이 그 계정에 남아 있으면 weighted
+ * 선택을 건너뛰고 그 계정으로 보내 세션을 이어 쓰게 한다.
  *
- * - 생성 전 게이트: 모델/effort(모델별 표) → 계정 선택(계정 HOME 기준 CLI 존재·버전·settings.json,
- *   임계치가 있으면 quota) → 생성. 게이트는 프로세스를 띄우지 않고 마지막 확인 결과만 읽는다.
- * - CLI 확인과 `/usage` 프로브는 계정이 풀에 들어올 때와 60초 갱신 루프에서 돈다. `/usage` 가 인증
- *   확인을 겸해 미인증 계정은 행에 reauth_required 를 기록하고, 행이 꺼지면 풀에서 빠진다.
+ * - `/usage` 프로브가 인증 확인을 겸해 미인증 계정은 행에 reauth_required 를 기록하고, 행이 꺼지면 풀에서
+ *   빠진다.
  * - CLI 가 계정 식별자를 노출하지 않아 계정 HOME 에 실제로 어느 계정이 로그인했는지는 검증할 수 없다.
  */
 import { getLogger } from "@logtape/logtape";
@@ -85,7 +81,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     if (swept.length > 0) logger.info(`removed ${swept.length} stale qgrid agent definition(s)`);
 
     // 서버 재시작 시 NOTIFY 가 오지 않으므로 DB 에서 self-bootstrap 한다(다른 dispatcher 와 동일).
-    // 적재된 계정마다 onTokenUpserted 가 상주 프로세스를 미리 띄우고 CLI·quota 를 백그라운드로 확인한다.
     const rows = await TokenModel.findActiveByProvider("A", ANTIGRAVITY_PROVIDER);
     this.replaceTokens(
       rows.flatMap((row) => {
@@ -144,7 +139,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     return { cli: this.cliChecks.get(processHome())?.result ?? null };
   }
 
-  /** 서버 프로세스 HOME 기준 CLI 상태를 (캐시 범위에서) 다시 확인한다. 대시보드 카드가 호출한다. */
   async refreshStatus(): Promise<AntigravityDispatcherStatus> {
     await this.cliCheck(processHome(), REFRESH_INTERVAL_MS);
 
@@ -165,9 +159,8 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   }
 
   /**
-   * active 행의 INSERT/UPDATE. HOME 을 풀 수 없는 행(슬롯 기준 디렉토리 미설정)은 풀에 넣지 않는다.
-   * 풀에 넣은 계정은 상주 프로세스를 미리 띄우고(이미 떠 있으면 빈 세션 하나를 열었다 닫는 비용뿐이다)
-   * 첫 요청이 기다리지 않도록 CLI·quota 를 바로 확인한다.
+   * 첫 요청이 기다리지 않도록 상주 프로세스를 미리 띄우고 CLI·quota 를 바로 확인한다. 이미 떠 있는 HOME 이면
+   * 빈 세션 하나를 열었다 닫는 비용뿐이다.
    */
   onTokenUpserted(row: AntigravityRegistration): void {
     let home: string;
@@ -188,7 +181,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     void this.refreshAccount(account);
   }
 
-  /** 행 삭제·비활성화. 그 HOME 을 쓰는 다른 계정이 없으면 상주 프로세스도 내린다. */
   onTokenRemoved(id: number): void {
     const account = this.pool.get(id);
     this.pool.delete(id);
@@ -200,8 +192,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   }
 
   /**
-   * 로그인 상태가 바뀐 HOME(재연결, 슬롯 삭제 직전)의 상주 프로세스를 내린다. 다음 요청이 새 로그인으로
-   * 다시 띄운다. 슬롯 삭제 전에 부르지 않으면 살아 있는 agy 가 행 없는 디렉토리에 로그인 파일을 다시 쓸 수 있다.
+   * 슬롯 삭제 전에 부르지 않으면 살아 있는 agy 가 행 없는 디렉토리에 로그인 파일을 다시 쓸 수 있다.
    */
   releaseHome(home: string): void {
     agyAcpPool.release(home);
@@ -351,7 +342,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
         );
       }
 
-      // 단일 후보면 그 원인(CLI·인증 오류)을 그대로 돌려준다.
       const blocked = verdicts.find((v) => v.kind === "blocked");
 
       if (candidates.length === 1 && blocked?.kind === "blocked") throw blocked.error;
@@ -372,9 +362,8 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   }
 
   /**
-   * 계정 하나의 게이트. 갱신 루프가 남긴 결과만 읽고 프로세스를 띄우지 않는다. 단, 그 HOME 의 CLI
-   * 확인이 아직 한 번도 없으면 settings.json 정책을 지키기 위해 기다린다. CLI/settings 실패는 그 계정을
-   * 막고, quota 스냅샷이 없거나 조회에 실패했으면 기존 규칙대로 fail-open 이다.
+   * 갱신 루프가 남긴 결과만 읽고 프로세스를 띄우지 않는다. 단, 그 HOME 의 CLI 확인이 아직 한 번도 없으면
+   * settings.json 정책을 지키기 위해 기다린다. quota 스냅샷이 없거나 조회에 실패했으면 fail-open 이다.
    */
   private async admit(account: PooledAccount): Promise<AdmissionVerdict> {
     const cliError = agyCliCheckToError(await this.cliCheck(account.home, Infinity));
@@ -418,7 +407,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     return { kind: "eligible" };
   }
 
-  /** `maxAgeMs` 보다 오래된 결과만 다시 확인한다. 같은 HOME 의 확인이 진행 중이면 그 결과를 기다린다. */
   private cliCheck(home: string, maxAgeMs: number): Promise<AgyCliCheck> {
     const cached = this.cliChecks.get(home);
 
@@ -441,7 +429,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     return checking;
   }
 
-  /** 계정의 CLI 확인과 quota 스냅샷을 새로 받는다. 실패는 기록만 한다. */
   private async refreshAccount(account: PooledAccount): Promise<void> {
     try {
       await Promise.all([this.cliCheck(account.home, 0), this.refreshQuota(account)]);
@@ -452,7 +439,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     }
   }
 
-  /** 임계치가 있는 계정만 `/usage` 를 프로브한다. 미인증이면 행에 reauth_required 를 남긴다. */
   private async refreshQuota(account: PooledAccount): Promise<void> {
     if (account.quotaThreshold === null) return;
 
@@ -461,7 +447,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     if (quota.kind === "auth_required") await this.markAuthRequired(account);
   }
 
-  /** HOME 별로 동시에 하나만 돈다. 실패는 기록만 하고, 미인증이면 행에 reauth_required 를 남긴다. */
   private warmAccount(account: PooledAccount): void {
     if (this.warming.has(account.home)) return;
 

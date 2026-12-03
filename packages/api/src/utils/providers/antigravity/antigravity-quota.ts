@@ -40,10 +40,7 @@ const QUOTA_CACHE_TTL_MS = 60_000;
 const caches = new Map<string, { snapshot: AgyUsageSnapshot; cachedAt: number }>();
 const inflight = new Map<string, Promise<AntigravityQuotaResult>>();
 
-/**
- * `home` 은 계정 HOME. 호스트 로그인은 서버 프로세스 HOME 을 키로 쓴다. 진행 중인 프로브는 버리지
- * 않는다. quota 소진이 몰려 무효화가 연달아 와도 프로브가 하나로 모인다.
- */
+/** 진행 중인 프로브는 버리지 않는다. quota 소진이 몰려 무효화가 연달아 와도 프로브가 하나로 모인다. */
 export function invalidateAntigravityQuota(home: string): void {
   caches.delete(home);
 }
@@ -77,7 +74,6 @@ export function peekAntigravityQuota(
   return cache ? fromSnapshot(cache.snapshot, Math.max(now() - cache.cachedAt, 0)) : null;
 }
 
-/** 스냅샷이 60초 안이면 그것을, 아니면 프로브해서 돌려준다(대시보드). */
 export async function readAntigravityQuota(
   home: string,
   opts: AntigravityQuotaProbeOptions = {},
@@ -92,7 +88,6 @@ export async function readAntigravityQuota(
   return refreshAntigravityQuota(home, opts);
 }
 
-/** 나이와 상관없이 프로브한다. 같은 HOME 의 프로브가 진행 중이면 그 결과를 같이 기다린다. */
 export function refreshAntigravityQuota(
   home: string,
   opts: AntigravityQuotaProbeOptions = {},

@@ -71,7 +71,6 @@ function humanizeError(
 ): string {
   const missing = tokens !== undefined && providerTokenMissing(tokens, provider);
 
-  // Antigravity 는 OAuth 토큰이 아니라 서버의 agy 로그인이다. 안내 문구를 따로 둔다.
   if (/No active antigravity account/i.test(message)) {
     return "활성 Antigravity 계정이 없습니다. Tokens 페이지에서 Antigravity 계정을 추가하거나, 로그인한 뒤 연결해주세요.";
   }

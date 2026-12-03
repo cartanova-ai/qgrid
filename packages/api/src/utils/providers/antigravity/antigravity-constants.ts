@@ -1,8 +1,7 @@
 /**
  * Antigravity(`agy` CLI) provider 상수.
  *
- *  - 계정 HOME 마다 상주하는 `agy acp` 가 격리 cwd 의 `.agents/agents/` 에 있는 base agent 로 뜨고,
- *    요청별 시스템 프롬프트는 ACP 세션 `_meta` 로 덧붙인다. `--agent` 는 경로가 아니라 이름만 받는다.
+ *  - `--agent` 는 경로가 아니라 이름만 받아, base agent 를 격리 cwd 의 `.agents/agents/` 에 둔다.
  *  - 구조화 출력은 `--json-schema` 대신 프롬프트 계약으로 전달한다. 권한 게이트가 결과 전달 도구
  *    `finish` 를 거부해 `structured_output` 이 null 로 남기 때문이다(2026-09 `-p` 실측).
  */
@@ -50,7 +49,6 @@ export const ANTIGRAVITY_CWD = "/tmp/qgrid-antigravity";
 export const ANTIGRAVITY_AGENT_TOOLS = ["finish"] as const;
 export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";
 
-/** 상주 `agy acp` 프로세스가 쓰는 base agent. 요청별 system prompt 는 세션 `_meta` 로 덧붙인다. */
 export const ANTIGRAVITY_ACP_AGENT_NAME = "qgrid-acp";
 
 export const ANTIGRAVITY_REQUIRED_PERMISSION_MODE = "request-review";

@@ -354,7 +354,6 @@ describe("runAgyAcpTurn", () => {
   });
 });
 
-/** 세션마다 새 id(sess-1, sess-2, ...)를 주는 서버. */
 function pinServer(onPrompt: Handler = replyText("pong")): Handler {
   let created = 0;
 

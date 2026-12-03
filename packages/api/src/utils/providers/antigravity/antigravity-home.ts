@@ -42,7 +42,6 @@ function slotHome(base: string, slot: string): string {
   return path.join(base, slot);
 }
 
-/** 행의 `agy` HOME. 호스트 로그인 행은 서버 프로세스 HOME 을 쓴다. */
 export function resolveAntigravityHome(
   credentials: AntigravityCredentials,
   env: NodeJS.ProcessEnv = process.env,
@@ -61,7 +60,6 @@ export interface AntigravitySlot {
   home: string;
 }
 
-/** 새 슬롯 디렉토리를 0700 으로 만든다. */
 export function createAntigravitySlot(env: NodeJS.ProcessEnv = process.env): AntigravitySlot {
   const base = antigravityHomeBase(env);
 
@@ -76,7 +74,7 @@ export function createAntigravitySlot(env: NodeJS.ProcessEnv = process.env): Ant
   return { slot, home };
 }
 
-/** 행 삭제 시 슬롯의 로그인까지 지운다. 호스트 로그인 행은 운영자 HOME 이라 건드리지 않는다. */
+/** 호스트 로그인 행은 운영자 HOME 이라 건드리지 않는다. */
 export function removeAntigravitySlot(
   credentials: AntigravityCredentials,
   env: NodeJS.ProcessEnv = process.env,

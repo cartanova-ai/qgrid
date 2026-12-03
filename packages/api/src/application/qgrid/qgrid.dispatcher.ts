@@ -123,8 +123,7 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
 /**
  * Anthropic(Claude Code)과 Antigravity(agy)는 같은 cold-only CLI 계약이다: 요청마다 전체 history 를 넘기고,
  * 스키마/envelope 계약은 CLI 의 `--json-schema` 대신 system 텍스트로 전달한다(Claude Code 는 불필요한 내부
- * 재시도를, agy 는 headless 권한 게이트의 결과 도구 거부를 일으킨다). Antigravity 는 같은 대화를 이어 가는
- * 세션이 남아 있으면 그 세션에 새 입력만 보낸다(sessionPin).
+ * 재시도를, agy 는 headless 권한 게이트의 결과 도구 거부를 일으킨다).
  */
 function isColdSpawnProvider(provider?: string): provider is "anthropic" | "antigravity" {
   return provider === "anthropic" || provider === "antigravity";

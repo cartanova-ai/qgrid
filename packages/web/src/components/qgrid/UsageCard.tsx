@@ -282,7 +282,6 @@ function AntigravityReconnectButton({ token, label }: { token: Token; label: str
   );
 }
 
-// 서버 CLI 상태와 행 상태 중 조치가 필요한 것 하나를 문장으로 고른다.
 function antigravityProblem(
   token: Token,
   status: AntigravityStatusResponse | undefined,
@@ -312,10 +311,6 @@ function loginCommandOf(token: Token, status: AntigravityStatusResponse | undefi
   return status?.loginCommands.find((entry) => entry.tokenId === token.id)?.command ?? null;
 }
 
-/**
- * Antigravity 카드 본문. 다른 provider 와 같은 quota 막대를 보여 주고, CLI·로그인에 조치가 필요할 때만
- * 안내와 연결 버튼을 붙인다.
- */
 function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme }) {
   const status = QgridService.useAntigravityStatus();
   const usage = QgridService.useUsage(token.id, { enabled: token.active });

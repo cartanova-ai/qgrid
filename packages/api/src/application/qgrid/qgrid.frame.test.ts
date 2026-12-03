@@ -3244,7 +3244,6 @@ describe("QgridFrame antigravity accounts", () => {
     });
     findOneMock.mockResolvedValueOnce(row);
     await expect(QgridFrame.removeToken(12)).resolves.toEqual({ removed: true });
-    // 슬롯을 지우기 전에 계정을 풀에서 빼고 상주 프로세스부터 내린다.
     expect(antigravityTokenRemovedMock).toHaveBeenCalledWith(12);
     expect(antigravityReleaseHomeMock).toHaveBeenCalledWith(home);
     expect(existsSync(home)).toBe(false);
@@ -3317,7 +3316,7 @@ describe("QgridFrame.usage for antigravity", () => {
       sevenDay: { utilization: 3, resetsAt: "2026-09-11T02:40:06Z", windowDurationMins: 10_080 },
       keepaliveApplicable: false,
     });
-    // 계정 HOME 별 quota 를 읽는다. 호스트 로그인 행은 서버 HOME.
+    // 호스트 로그인 행은 서버 HOME 의 quota 를 읽는다.
     expect(readAntigravityQuotaMock).toHaveBeenCalledWith("/home/qgrid");
     vi.unstubAllEnvs();
   });

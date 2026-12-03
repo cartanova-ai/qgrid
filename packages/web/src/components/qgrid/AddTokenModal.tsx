@@ -98,7 +98,6 @@ export function AddTokenProviderOptions({
   );
 }
 
-/** 계정 슬롯 로그인 안내. `agy` 는 인증 코드를 TTY 로만 받으므로 서버(컨테이너) 터미널에서 실행한다. */
 export function AntigravityLoginInstructions({ command }: { command: string }) {
   return (
     <div className="space-y-1.5">

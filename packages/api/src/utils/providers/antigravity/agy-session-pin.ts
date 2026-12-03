@@ -95,7 +95,7 @@ export class PinnedSessions {
     }
   }
 
-  /** TTL 이 지난 세션을 닫는다. 삽입 순서가 쉬기 시작한 순서라 처음 만난 살아 있는 세션에서 멈춘다. */
+  /** 삽입 순서가 쉬기 시작한 순서라 처음 만난 살아 있는 세션에서 멈춘다. */
   sweep(): void {
     const now = Date.now();
 

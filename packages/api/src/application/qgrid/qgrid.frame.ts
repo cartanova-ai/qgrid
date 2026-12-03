@@ -2164,7 +2164,6 @@ class QgridFrameClass extends BaseFrameClass {
     if (!entry) return { removed: false };
     await TokenModel.del([entry.id]);
 
-    // 계정 슬롯의 agy 로그인도 함께 지운다. 남겨 두면 행 없이 로그인 파일만 남는다.
     if (entry.provider === ANTIGRAVITY_PROVIDER) {
       const credentials = AntigravityCredentials.safeParse(entry.credentials);
 
@@ -2205,8 +2204,7 @@ class QgridFrameClass extends BaseFrameClass {
   }
 
   /**
-   * `agy` 로그인을 확인해 행을 켠다. addToken 을 쓰지 않는 전용 경로: CLI 존재/버전 → 읽기 전용
-   * `/usage` 로 로그인 확인 → 행 갱신.
+   * `agy` 로그인을 확인해 행을 켠다.
    *  - tokenId 가 있으면 그 행(계정 슬롯 또는 호스트 로그인)을 재연결한다.
    *  - 없으면 서버 프로세스 HOME 의 로그인을 고정 행 `antigravity/local` 로 등록·재연결한다.
    */
@@ -3632,7 +3630,6 @@ function convertAnthropicUsage(raw: AnthropicUsageRaw): UsageResponse {
   };
 }
 
-/** `agy` 존재·버전·settings.json 을 확인하고 읽기 전용 `/usage` 로 그 HOME 의 로그인을 확인한다. */
 async function verifyAntigravityLogin(home: string): Promise<void> {
   const cli = await checkAgyCli({ home });
 

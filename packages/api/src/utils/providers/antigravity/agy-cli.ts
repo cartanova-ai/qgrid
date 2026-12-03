@@ -77,7 +77,6 @@ const CHILD_ENV_KEYS = [
   "XDG_RUNTIME_DIR",
 ] as const;
 
-/** `home` 을 주면 그 계정 슬롯의 로그인·settings.json 을 쓰도록 HOME 을 바꾼다. */
 export function agyChildEnv(
   base: NodeJS.ProcessEnv = process.env,
   home?: string,

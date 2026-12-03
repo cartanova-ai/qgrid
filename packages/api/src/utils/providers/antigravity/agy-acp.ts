@@ -8,9 +8,6 @@
  *    `session/new` 의 `_meta.antigravity.systemPrompt.append` 로, 모델·effort·mode 는
  *    `session/set_config_option` 으로 세션마다 정한다.
  *  - 도구 호출(`tool_call`)이나 권한 요청이 오면 격리 위반으로 그 턴을 끊는다. 권한 요청은 항상 거절한다.
- *  - 없는 `--agent` 이름은 오류 없이 기본 agent 로 대체되고 ACP 는 어떤 agent 인지 알려 주지 않는다. 그래서
- *    spawn 직전에 base agent 파일을 다시 쓴다.
- *  - 계정이 풀에 들어오면 dispatcher 가 `warmAgyAcp` 로 프로세스와 첫 세션 비용을 미리 치른다.
  *  - `agy acp` 에는 `--settings` 가 없다. 유료 크레딧 폴백·도구 자동 승인 차단은 HOME 별 settings.json
  *    게이트(agy-cli)가 맡는다.
  * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
@@ -77,7 +74,6 @@ export class AgyAcpProtocolError extends Error {
   }
 }
 
-/** JSON-RPC 오류 응답. */
 export class AgyAcpRpcError extends Error {
   constructor(
     readonly rpcCode: number,
@@ -134,7 +130,8 @@ export class AgyAcpConnection {
   ) {
     const cwd = ensureAntigravityCwd(deps.cwd);
     const agentsDir = deps.agentsDir ?? antigravityAgentsDir(deps.cwd);
-    // 없는 agent 이름은 기본 agent(도구 활성)로 조용히 대체되므로 spawn 직전에 항상 다시 쓴다.
+    // 없는 agent 이름은 오류 없이 기본 agent(도구 활성)로 대체되고 ACP 로는 어떤 agent 인지 알 수 없어,
+    // spawn 직전에 항상 다시 쓴다.
     writeAgentFile(
       agentsDir,
       ANTIGRAVITY_ACP_AGENT_NAME,
@@ -340,7 +337,7 @@ export class AgyAcpConnection {
   }
 }
 
-/** HOME 별 상주 연결. 죽은 연결은 다음 요청에서 새로 띄운다(자동 재시도는 하지 않는다). */
+/** 죽은 연결은 다음 요청에서 새로 띄운다(자동 재시도는 하지 않는다). */
 export class AgyAcpPool {
   private readonly connections = new Map<string, AgyAcpConnection>();
 
@@ -375,7 +372,6 @@ export class AgyAcpPool {
     return connection !== undefined && !connection.closed && connection.pins.has(sessionId);
   }
 
-  /** 계정 제거·재연결·로그인 변경 시 그 HOME 의 프로세스를 내린다. */
   release(home: string): void {
     this.connections.get(home)?.close();
     this.connections.delete(home);
@@ -394,7 +390,6 @@ export class AgyAcpPool {
 export const agyAcpPool = new AgyAcpPool();
 
 /**
- * ACP 세션으로 한 턴을 실행한다. 반환 형태는 기존 세션 러너와 같다.
  * @param onDelta agent_message_chunk 텍스트(스트리밍 델타). 비스트림 호출은 no-op 을 넘긴다.
  */
 export async function runAgyAcpTurn(
@@ -665,7 +660,6 @@ export async function warmAgyAcp(home: string, pool: AgyAcpPool = agyAcpPool): P
   closeSession(connection, sessionId);
 }
 
-/** `session/new` 로 세션을 연다. 미인증(-32000)은 그 HOME 의 연결을 내리고 재인증 오류로 바꾼다. */
 async function openSession(
   connection: AgyAcpConnection,
   pool: AgyAcpPool,
@@ -701,7 +695,6 @@ function closeSession(connection: AgyAcpConnection, sessionId: string): void {
   });
 }
 
-/** 모델·effort·mode 를 정하고, 돌려받은 configOptions 로 실제 적용 값을 확인한다. */
 async function configureSession(
   connection: AgyAcpConnection,
   sessionId: string,

@@ -143,7 +143,7 @@ export interface GenerateRequest {
 export interface SessionPinHint {
   // 클라이언트가 회송한 직전 턴 좌표. provider 가 가진 세션 기록을 찾는 키일 뿐 검증은 provider 가 한다.
   coord?: ReuseThreadCoord;
-  // 호출자가 다음 턴으로 돌아올 수 있다(좌표·cacheAffinityKey·tools 중 하나가 있다).
+  // 호출자가 다음 턴으로 돌아올 수 있다.
   keep: boolean;
   // 이번 입력은 tool 결과이며 클라이언트가 history 에도 function_call_output 으로 붙였다.
   inputInHistory: boolean;
