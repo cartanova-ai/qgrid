@@ -566,6 +566,32 @@ describe("runAgyAcpTurn 세션 고정", () => {
     expect(pool.isPinned(req.home, "sess-3")).toBe(false);
   });
 
+  it("계속 이어 써도 연 지 45분이 지난 세션은 대화 기록 정리 전에 닫고 새 세션으로 간다", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const pool = poolWith(pinServer());
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+    let history: Message[] = [user("U1"), assistant("pong")];
+
+    // 9분 간격으로 이어 쓰면 쉬는 시간 TTL 에는 걸리지 않는다.
+    for (const [i, input] of ["U2", "U3", "U4", "U5"].entries()) {
+      vi.setSystemTime(Date.now() + 9 * 60_000);
+      await expect(runAgyAcpTurn(turn(history, input, "sess-1"), noop, pool)).resolves.toMatchObject({
+        conversationId: "sess-1",
+        sessionTurns: i + 2,
+      });
+      history = [...history, user(input), assistant("pong")];
+    }
+
+    // 연 지 45분째 요청은 이어 쓰지 않는다. 세션을 닫고 새 세션에서 history 를 재생한다.
+    vi.setSystemTime(Date.now() + 9 * 60_000);
+    await expect(runAgyAcpTurn(turn(history, "U6", "sess-1"), noop, pool)).resolves.toMatchObject({
+      conversationId: "sess-2",
+      sessionTurns: 1,
+    });
+    await vi.waitFor(() => expect(closed(servers[0]!)).toEqual(["sess-1"]));
+    expect(prompts(servers[0]!).at(-1)?.[1]).toContain(AGY_HISTORY_HEADER);
+  });
+
   it("돌아올 수단이 없는 요청(keep 없음)은 세션을 남기지 않는다", async () => {
     const pool = poolWith(pinServer());
     await runAgyAcpTurn({ ...turn([], "U1"), pin: { keep: false, inputInHistory: false } }, noop, pool);

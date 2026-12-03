@@ -23,6 +23,10 @@ import {
 export const PINNED_IDLE_TTL_MS = 10 * 60_000;
 export const MAX_PINNED_PER_CONNECTION = 64;
 
+// 측정(agy 1.5.22): 대화 `.db` 의 mtime 은 첫 턴 뒤로 바뀌지 않고 `agy conversations list` 는 열린 세션도 idle 로
+// 본다. 1시간 기준 정리(agy-housekeeping.ts)가 쓰는 중인 세션을 지우지 않도록 수명을 그보다 짧게 끊는다.
+export const PINNED_MAX_AGE_MS = 45 * 60_000;
+
 /** 깨끗한 턴 뒤 남겨 둔 세션. 프로세스가 죽으면 세션과 함께 사라진다. */
 export interface PinnedSession {
   readonly sessionId: string;
@@ -39,6 +43,8 @@ export interface PinnedSession {
   readonly lastReply: string;
   /** 이 세션이 실행한 턴 수. 발급 좌표의 epoch 가 된다. */
   readonly turns: number;
+  /** 세션을 연 시각(ms). */
+  readonly createdAt: number;
 }
 
 export interface PinnedTurn {
@@ -87,6 +93,13 @@ export class PinnedSessions {
 
   put(session: PinnedSession): void {
     this.idle.delete(session.sessionId);
+
+    if (Date.now() - session.createdAt >= PINNED_MAX_AGE_MS) {
+      this.closeSession(session.sessionId);
+
+      return;
+    }
+
     this.idle.set(session.sessionId, { session, idleSince: Date.now() });
 
     for (const sessionId of this.idle.keys()) {
@@ -102,6 +115,10 @@ export class PinnedSessions {
     for (const [sessionId, entry] of this.idle) {
       if (now - entry.idleSince < PINNED_IDLE_TTL_MS) break;
       this.evict(sessionId);
+    }
+
+    for (const [sessionId, entry] of this.idle) {
+      if (now - entry.session.createdAt >= PINNED_MAX_AGE_MS) this.evict(sessionId);
     }
   }
 

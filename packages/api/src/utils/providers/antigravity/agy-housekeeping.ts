@@ -22,9 +22,9 @@ import { resolveAntigravityHome } from "./antigravity-home";
 const logger = getLogger(["qgrid", "antigravity-housekeeping"]);
 
 /**
- * 고정 세션은 10분 쉬면 닫히고(agy-session-pin.ts) 한 턴은 길어야 30분이다. 쓰는 중인 대화는 턴마다 `.db` 가
- * 수정된다고 보고(추정, 측정은 나이가 `.db` mtime 을 따른다는 것까지) 1시간으로 둔다. 어긋나 지워져도 이어 쓰던
- * 턴은 출력 전 RPC 오류로 끝나 새 세션 재생으로 돌아간다(agy-acp.ts).
+ * 나이는 `.db` mtime 이고, 측정상 첫 턴 뒤로는 바뀌지 않으며 열린 세션도 idle 로 잡힌다. 그래서 고정 세션은
+ * 연 지 45분이면 닫는다(agy-session-pin.ts PINNED_MAX_AGE_MS). 한 턴은 길어야 30분이라 1시간이면 쓰는 중인
+ * 대화에 닿지 않는다.
  */
 export const AGY_CONVERSATION_MAX_AGE = "1h";
 export const AGY_LOG_MAX_AGE_MS = 24 * 60 * 60_000;

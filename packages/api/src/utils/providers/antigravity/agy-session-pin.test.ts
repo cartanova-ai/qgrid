@@ -28,6 +28,7 @@ function pinned(history: JsonValue[], overrides: Partial<PinnedSession> = {}): P
     lastUserText: "U2",
     lastReply: "A2",
     turns: 2,
+    createdAt: 0,
     ...overrides,
   };
 }

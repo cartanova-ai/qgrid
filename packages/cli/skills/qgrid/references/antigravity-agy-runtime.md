@@ -264,8 +264,10 @@ Flow:
   error, other stop reason) closes the session.
 - A resumed turn that fails with a JSON-RPC error before any delta (not a quota error) is retried
   once on a fresh session with full replay, within the same timeout and abort signal.
-- Eviction: 10-minute idle TTL (checked on access and every 60 s) and at most 64 idle sessions per
-  connection (least recently used first) are closed; process exit or `release(home)` drops all.
+- Eviction: 10-minute idle TTL (checked on access and every 60 s), a 45-minute maximum age from
+  session creation (so the 1-hour conversation cleanup never reaches a live session), and at most 64
+  idle sessions per connection (least recently used first) are closed; process exit or
+  `release(home)` drops all.
 
 ## Spawn And Env
 
@@ -300,10 +302,10 @@ unref'd and cleared by `stop()`. Each pass runs `housekeepAgyAccount` once per d
 
 - `agy conversations clean --older-than 1h --yes` with `agyChildEnv(process.env, home)`. This is
   the official cleaner. Age is the `.db` last-modified time (measured on 1.5.22 with copied
-  conversations). A pinned session closes after 10 minutes idle and a turn lasts at most 30 minutes;
-  that a conversation in use is modified every turn, and so is never an hour old, is inferred, not
-  measured. If a live pinned conversation were deleted anyway, its next turn should fail before any
-  delta and replay on a fresh session (Session Pinning).
+  conversations). Measured on 1.5.22: the `.db` mtime does not change after the first turn, and
+  `agy conversations list` shows an open session as `idle`, so the cleaner does not protect live
+  sessions. Pinned sessions are therefore closed 45 minutes after creation, and a turn lasts at most
+  30 minutes, so nothing in use is ever an hour old.
 - `cli-*.log` and `acp-*.log` regular files in `log/` whose mtime is more than 24 hours old are
   deleted, except the `cli.log` link target. Contents are never read.
 - Failures are logged and never thrown.

@@ -424,6 +424,7 @@ export async function runAgyAcpTurn(
       return await promptSession(connection, pool, req, onDelta, {
         sessionId: pinned.sessionId,
         previousTurns: pinned.turns,
+        createdAt: pinned.createdAt,
         resumed: true,
         turn,
         startedAt,
@@ -441,6 +442,7 @@ export async function runAgyAcpTurn(
   return promptSession(connection, pool, req, onDelta, {
     sessionId,
     previousTurns: 0,
+    createdAt: Date.now(),
     resumed: false,
     turn,
     startedAt,
@@ -489,6 +491,8 @@ function takeResumable(
 interface SessionTurn {
   sessionId: string;
   previousTurns: number;
+  /** 세션을 연 시각. 고정 세션 최대 수명(PINNED_MAX_AGE_MS)의 기준이다. */
+  createdAt: number;
   /** 이어 쓰는 세션이면 설정을 건너뛰고 새 입력만 보낸다. */
   resumed: boolean;
   turn: PinnedTurn;
@@ -505,7 +509,7 @@ async function promptSession(
   pool: AgyAcpPool,
   req: AgyTurnRequest,
   onDelta: (text: string) => void,
-  { sessionId, previousTurns, resumed, turn, startedAt }: SessionTurn,
+  { sessionId, previousTurns, createdAt, resumed, turn, startedAt }: SessionTurn,
 ): Promise<AgyTurnResult> {
   const ttftTracker = createTtftTracker();
   const onTrackedDelta = ttftTracker.wrapDelta(onDelta);
@@ -622,6 +626,7 @@ async function promptSession(
         lastUserText: req.pin.inputInHistory ? null : userInputToText(req.input),
         lastReply: text,
         turns: previousTurns + 1,
+        createdAt,
       };
     }
 
