@@ -15,6 +15,7 @@ const {
   findActiveByProviderMock,
   acpReleaseMock,
   acpReleaseAllMock,
+  warmMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어(qgrid.frame.test.ts 와 동일): 같은 fork 에서 앞선 파일이
   // agy-cli/agy-acp/quota 실모듈을 캐시해 두면 아래 vi.mock 이 조용히 무시돼 실제 `agy --version`
@@ -30,6 +31,7 @@ const {
     findActiveByProviderMock: vi.fn(),
     acpReleaseMock: vi.fn(),
     acpReleaseAllMock: vi.fn(),
+    warmMock: vi.fn(),
   };
 });
 
@@ -42,6 +44,7 @@ vi.mock("./agy-agent", async (importActual) => {
 });
 vi.mock("./agy-acp", () => ({
   runAgyAcpTurn: runAgySessionMock,
+  warmAgyAcp: warmMock,
   agyAcpPool: { release: acpReleaseMock, releaseAll: acpReleaseAllMock },
 }));
 vi.mock("./agy-cli", async (importActual) => {
@@ -132,6 +135,7 @@ describe("AntigravityDispatcher", () => {
     deactivateMock.mockClear();
     findActiveByProviderMock.mockReset().mockResolvedValue([]);
     sweepMock.mockClear();
+    warmMock.mockReset().mockResolvedValue(undefined);
     vi.stubEnv("HOME", "/home/qgrid");
     vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", HOME_BASE);
   });
@@ -374,6 +378,46 @@ describe("AntigravityDispatcher", () => {
     // 부팅 시에는 서버 HOME 기준 CLI 만 백그라운드로 확인한다.
     await flush();
     expect(checkAgyCliMock).toHaveBeenCalledWith({ home: "/home/qgrid" });
+  });
+
+  it("start()·계정 추가는 HOME 마다 상주 프로세스를 한 번씩 미리 띄운다(진행 중이면 다시 띄우지 않는다)", async () => {
+    findActiveByProviderMock.mockResolvedValueOnce([
+      { id: 4, name: "antigravity/acc4", credentials: { authSource: "agy-home", slot: SLOT_A }, quota_threshold: null, weight: 1 },
+    ]);
+    let finishWarm = () => {};
+    warmMock.mockImplementationOnce(() => new Promise<void>((resolve) => (finishWarm = resolve)));
+    const d = new AntigravityDispatcher();
+    await d.start();
+    expect(warmMock).toHaveBeenCalledWith(`${HOME_BASE}/${SLOT_A}`);
+
+    // 같은 HOME 이 아직 데워지는 중이면 재upsert 는 아무것도 하지 않는다.
+    d.onTokenUpserted(slotAccount(4, SLOT_A, { weight: 2 }));
+    d.onTokenUpserted(slotAccount(5, SLOT_B));
+    expect(warmMock.mock.calls.map((call) => call[0])).toEqual([
+      `${HOME_BASE}/${SLOT_A}`,
+      `${HOME_BASE}/${SLOT_B}`,
+    ]);
+
+    finishWarm();
+    await flush();
+    d.onTokenUpserted(slotAccount(4, SLOT_A));
+    expect(warmMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("미리 띄우다 미인증이면 reauth_required 를 기록하고, 다른 실패는 삼킨다", async () => {
+    warmMock.mockRejectedValueOnce(new AntigravityAuthRequiredError());
+    const d = new AntigravityDispatcher();
+    d.onTokenUpserted(slotAccount(4, SLOT_A));
+    await flush();
+    expect(deactivateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 4, name: "antigravity/acc4" }),
+      "antigravity:auth_required",
+    );
+
+    warmMock.mockRejectedValueOnce(new Error("agy acp exited (code 1)"));
+    d.onTokenUpserted(slotAccount(5, SLOT_B));
+    await flush();
+    expect(deactivateMock).toHaveBeenCalledTimes(1);
   });
 
   it("replaceTokens: 목록에 없는 계정은 빼고 나머지는 갱신한다", () => {

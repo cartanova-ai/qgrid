@@ -4,6 +4,7 @@
  * 계정 풀을 가진 fresh-spawn dispatcher. 계정마다 `agy` 로그인 HOME 이 따로 있고(antigravity-home.ts),
  * 다른 provider 처럼 quota 임계치를 통과한 계정 중에서 smooth weighted round-robin 으로 고른다.
  * 계정마다 상주하는 `agy acp` 프로세스에 요청마다 새 세션을 열어 전체 history 를 재생한다(agy-acp.ts).
+ * 프로세스는 계정이 풀에 들어올 때(부팅·추가·재연결) 미리 띄운다.
  *
  * - 생성 전 게이트: 모델/effort(모델별 표) → 계정 선택(계정 HOME 기준 CLI 존재·버전·settings.json,
  *   임계치가 있으면 quota) → 생성. `/usage` 프로브가 인증 확인을 겸해 미인증 계정은 행에
@@ -24,7 +25,7 @@ import {
   type ProviderDispatcher,
 } from "../common/provider-dispatcher";
 import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin";
-import { agyAcpPool, runAgyAcpTurn } from "./agy-acp";
+import { agyAcpPool, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { sweepStaleAgentDirs } from "./agy-agent";
 import {
   type AgyCliCheck,
@@ -71,9 +72,15 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   private readonly pool = new Map<number, PooledAccount>();
   private readonly weightedSelector = new SmoothWeightedRoundRobin();
   private readonly cliChecks = new Map<string, { result: AgyCliCheck; checkedAt: number }>();
+  private readonly warming = new Set<string>();
 
   async start(): Promise<void> {
+    const swept = sweepStaleAgentDirs();
+
+    if (swept.length > 0) logger.info(`removed ${swept.length} stale qgrid agent definition(s)`);
+
     // 서버 재시작 시 NOTIFY 가 오지 않으므로 DB 에서 self-bootstrap 한다(다른 dispatcher 와 동일).
+    // 적재된 계정마다 onTokenUpserted 가 상주 프로세스를 백그라운드로 미리 띄운다.
     const rows = await TokenModel.findActiveByProvider("A", ANTIGRAVITY_PROVIDER);
     this.replaceTokens(
       rows.flatMap((row) => {
@@ -96,10 +103,6 @@ export class AntigravityDispatcher implements ProviderDispatcher {
         ];
       }),
     );
-
-    const swept = sweepStaleAgentDirs();
-
-    if (swept.length > 0) logger.info(`removed ${swept.length} stale qgrid agent definition(s)`);
 
     // 부팅을 막지 않도록 CLI 확인은 백그라운드로 돌리고 결과만 status 에 남긴다.
     void this.refreshStatus().then((status) => {
@@ -147,7 +150,10 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     for (const row of rows) this.onTokenUpserted(row);
   }
 
-  /** active 행의 INSERT/UPDATE. HOME 을 풀 수 없는 행(슬롯 기준 디렉토리 미설정)은 풀에 넣지 않는다. */
+  /**
+   * active 행의 INSERT/UPDATE. HOME 을 풀 수 없는 행(슬롯 기준 디렉토리 미설정)은 풀에 넣지 않는다.
+   * 풀에 넣은 계정은 상주 프로세스를 미리 띄운다. 이미 떠 있으면 빈 세션 하나를 열었다 닫는 비용뿐이다.
+   */
   onTokenUpserted(row: AntigravityRegistration): void {
     let home: string;
 
@@ -160,8 +166,10 @@ export class AntigravityDispatcher implements ProviderDispatcher {
       return;
     }
 
-    this.pool.set(row.id, { ...row, home });
+    const account = { ...row, home };
+    this.pool.set(row.id, account);
     this.weightedSelector.setToken(row.id, row.weight);
+    this.warmAccount(account);
   }
 
   /** 행 삭제·비활성화. 그 HOME 을 쓰는 다른 계정이 없으면 상주 프로세스도 내린다. */
@@ -377,6 +385,30 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     this.cliChecks.set(home, { result, checkedAt: Date.now() });
 
     return result;
+  }
+
+  /** HOME 별로 동시에 하나만 돈다. 실패는 기록만 하고, 미인증이면 행에 reauth_required 를 남긴다. */
+  private warmAccount(account: PooledAccount): void {
+    if (this.warming.has(account.home)) return;
+
+    this.warming.add(account.home);
+    void (async () => {
+      try {
+        await warmAgyAcp(account.home);
+      } catch (cause: unknown) {
+        if (cause instanceof AntigravityAuthRequiredError) {
+          await this.markAuthRequired(account);
+
+          return;
+        }
+
+        logger.warn(
+          `failed to prewarm agy acp for ${account.name}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      } finally {
+        this.warming.delete(account.home);
+      }
+    })();
   }
 
   private async markAuthRequired(account: PooledAccount): Promise<void> {

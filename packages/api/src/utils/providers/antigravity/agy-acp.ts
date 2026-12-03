@@ -7,6 +7,7 @@
  *  - 도구 호출(`tool_call`)이나 권한 요청이 오면 격리 위반으로 그 턴을 끊는다. 권한 요청은 항상 거절한다.
  *  - 없는 `--agent` 이름은 오류 없이 기본 agent 로 대체되고 ACP 는 어떤 agent 인지 알려 주지 않는다. 그래서
  *    spawn 직전에 base agent 파일을 다시 쓴다.
+ *  - 계정이 풀에 들어오면 dispatcher 가 `warmAgyAcp` 로 프로세스와 첫 세션 비용을 미리 치른다.
  *  - `agy acp` 에는 `--settings` 가 없다. 유료 크레딧 폴백·도구 자동 승인 차단은 HOME 별 settings.json
  *    게이트(agy-cli)가 맡는다.
  * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
@@ -378,30 +379,7 @@ export async function runAgyAcpTurn(
 
   const startedAt = Date.now();
   const connection = await pool.acquire(req.home);
-
-  let sessionId: string;
-
-  try {
-    const created = await connection.request("session/new", {
-      cwd: ANTIGRAVITY_CWD,
-      mcpServers: [],
-      _meta: { antigravity: { systemPrompt: { append: req.system ?? "" } } },
-    });
-
-    const id = jsonString(created.sessionId);
-
-    if (!id) throw new AgyAcpProtocolError("agy acp session/new returned no sessionId");
-    sessionId = id;
-  } catch (e) {
-    if (isAuthRequired(e)) {
-      // 로그인 상태가 바뀌어도 같은 프로세스가 반영하는지 확인되지 않아 연결을 내린다.
-      pool.release(req.home);
-      throw new AntigravityAuthRequiredError();
-    }
-
-    throw e;
-  }
-
+  const sessionId = await openSession(connection, pool, req.system ?? "");
   const ttftTracker = createTtftTracker();
   const onTrackedDelta = ttftTracker.wrapDelta(onDelta);
   let text = "";
@@ -519,10 +497,55 @@ export async function runAgyAcpTurn(
     clearTimeout(timer);
     cleanupAbort?.();
     connection.detachSession(sessionId);
-    connection.request("session/close", { sessionId }).catch((cause: unknown) => {
-      logger.debug(`session/close failed: ${asError(cause).message}`);
-    });
+    closeSession(connection, sessionId);
   }
+}
+
+/**
+ * 그 HOME 의 상주 프로세스를 띄우고 빈 세션 하나를 열었다 닫는다. 새 프로세스의 첫 `session/new` 가
+ * 유독 느려서(측정 약 1.7초, 이후 약 0.01초) 첫 요청 대신 여기서 치른다. 모델은 호출하지 않는다.
+ */
+export async function warmAgyAcp(home: string, pool: AgyAcpPool = agyAcpPool): Promise<void> {
+  const connection = await pool.acquire(home);
+  const sessionId = await openSession(connection, pool, "");
+
+  closeSession(connection, sessionId);
+}
+
+/** `session/new` 로 세션을 연다. 미인증(-32000)은 그 HOME 의 연결을 내리고 재인증 오류로 바꾼다. */
+async function openSession(
+  connection: AgyAcpConnection,
+  pool: AgyAcpPool,
+  system: string,
+): Promise<string> {
+  try {
+    const created = await connection.request("session/new", {
+      cwd: ANTIGRAVITY_CWD,
+      mcpServers: [],
+      _meta: { antigravity: { systemPrompt: { append: system } } },
+    });
+
+    const id = jsonString(created.sessionId);
+
+    if (!id) throw new AgyAcpProtocolError("agy acp session/new returned no sessionId");
+
+    return id;
+  } catch (e) {
+    if (isAuthRequired(e)) {
+      // 로그인 상태가 바뀌어도 같은 프로세스가 반영하는지 확인되지 않아 연결을 내린다.
+      pool.release(connection.home);
+      throw new AntigravityAuthRequiredError();
+    }
+
+    throw e;
+  }
+}
+
+/** 응답을 기다리지 않는다. 닫기 실패는 그 세션만의 문제라 기록만 한다. */
+function closeSession(connection: AgyAcpConnection, sessionId: string): void {
+  connection.request("session/close", { sessionId }).catch((cause: unknown) => {
+    logger.debug(`session/close failed: ${asError(cause).message}`);
+  });
 }
 
 /** 모델·effort·mode 를 정하고, 돌려받은 configOptions 로 실제 적용 값을 확인한다. */

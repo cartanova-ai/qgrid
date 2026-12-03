@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn } from "./agy-acp";
+import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
 import { AntigravityIsolationError } from "./agy-agent";
 import { ANTIGRAVITY_ACP_AGENT_NAME } from "./antigravity-constants";
@@ -350,5 +350,31 @@ describe("runAgyAcpTurn", () => {
     // SAFETY: see poolWith.
     const pool = new AgyAcpPool({ spawn: spawn as never, cwd, command: "agy" });
     await expect(runAgyAcpTurn(req, () => {}, pool)).rejects.toThrow(/agy CLI not found/);
+  });
+});
+
+describe("warmAgyAcp", () => {
+  it("프로세스를 띄워 빈 system 세션을 열고 닫으며 모델은 부르지 않는다. 다음 턴은 그 프로세스를 쓴다", async () => {
+    const pool = poolWith(acpServer(finishTurn));
+    await warmAgyAcp(req.home, pool);
+
+    const server = servers[0]!;
+    await vi.waitFor(() => expect(server.methods()).toEqual(["initialize", "session/new", "session/close"]));
+    const created = server.received.find((m) => m.method === "session/new");
+    expect(created?.params._meta).toEqual({ antigravity: { systemPrompt: { append: "" } } });
+
+    await runAgyAcpTurn(req, () => {}, pool);
+    expect(servers).toHaveLength(1);
+  });
+
+  it("미인증(-32000)은 재인증 오류로 바꾸고 그 HOME 의 프로세스를 내린다", async () => {
+    const pool = poolWith(
+      acpServer(finishTurn, {
+        "session/new": (msg, server) => server.fail(msg, -32000, "Authentication required"),
+      }),
+    );
+    await expect(warmAgyAcp(req.home, pool)).rejects.toBeInstanceOf(AntigravityAuthRequiredError);
+    expect(servers[0]!.kill).toHaveBeenCalled();
+    expect(pool.size).toBe(0);
   });
 });
