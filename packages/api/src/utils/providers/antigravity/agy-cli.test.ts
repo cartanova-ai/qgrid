@@ -99,8 +99,8 @@ describe("버전 확인", () => {
     expect(compareVersions("1.1.23", "1.1.23")).toBe(0);
     expect(compareVersions("1.0.3", "1.1.23")).toBe(-1);
     expect(compareVersions("1.2.0", "1.1.23")).toBe(1);
-    expect(isAgyVersionSupported("1.5.7")).toBe(false);
-    expect(isAgyVersionSupported("1.5.8")).toBe(true);
+    expect(isAgyVersionSupported("1.5.9")).toBe(false);
+    expect(isAgyVersionSupported("1.5.10")).toBe(true);
     expect(compareVersions("1.10.0", "1.9.9")).toBe(1);
     expect(isAgyVersionSupported("1.0.3")).toBe(false);
     expect(isAgyVersionSupported(ANTIGRAVITY_MIN_AGY_VERSION)).toBe(true);
@@ -108,8 +108,8 @@ describe("버전 확인", () => {
 
   it("checkAgyCli: ok / outdated / missing 을 구분한다", async () => {
     await expect(
-      checkAgyCli({ execFile: versionExec("1.5.8\n") as never, settingsPath: NO_SETTINGS }),
-    ).resolves.toEqual({ kind: "ok", version: "1.5.8", settingsWarnings: [] });
+      checkAgyCli({ execFile: versionExec("1.5.10\n") as never, settingsPath: NO_SETTINGS }),
+    ).resolves.toEqual({ kind: "ok", version: "1.5.10", settingsWarnings: [] });
 
     await expect(
       checkAgyCli({ execFile: versionExec("1.0.3\n") as never, settingsPath: NO_SETTINGS }),

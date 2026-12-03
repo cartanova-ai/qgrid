@@ -1,7 +1,7 @@
 /**
  * agy CLI 어댑터 — 버전 확인, 읽기 전용 `/usage` 프로브, 자식 환경 구성.
  *
- * 생성 세션(agy-session.ts)과 등록/quota 경로가 같은 계약을 쓴다:
+ * 생성(상주 `agy acp`, agy-acp.ts)과 등록/quota 경로가 같은 계약을 쓴다:
  *  - 자식 환경은 PATH/HOME/TMPDIR 과 Linux Secret Service 전송 변수(DBUS_SESSION_BUS_ADDRESS,
  *    XDG_RUNTIME_DIR)만 넘긴다. HOME 은 `~/.gemini` 설정과 Keychain 로그인의 기준이라 필수고(HOME 을
  *    바꾸면 미인증), GEMINI_API_KEY·GOOGLE_GEMINI_BASE_URL·Vertex/ADC 선택자는 넘기지 않아 등록된
@@ -228,10 +228,10 @@ export interface AgySettingsCheck {
  * 운영자 전역 설정 중 qgrid 격리·비용 계약을 깨는 값을 가려낸다.
  *  - `useG1Credits: true`: 플랜 quota 소진 뒤 개인 AI 크레딧을 자동 소비한다(공식 문서). qgrid 는 유료
  *    폴백을 절대 켜지 않으므로 거부.
- *  - `toolPermission` ≠ request-review: headless 권한 게이트가 도구를 자동 승인할 수 있다. 세션 러너의
- *    `init.permission_mode` 검사와 같은 값을 요구한다.
- *  - `permissions.allow`: 규칙이 있으면 headless 도 존중한다(공식 문서). 모델에 노출되는 도구가 `finish`
- *    뿐이고 tool 스텝은 abort 되므로 차단하지 않고 경고만 남긴다.
+ *  - `toolPermission` ≠ request-review: 도구를 권한 요청 없이 자동 승인할 수 있다. `agy acp` 에는
+ *    세션 한정 `--settings` 가 없어 이 게이트가 유일한 방어선이다.
+ *  - `permissions.allow`: 규칙이 있으면 agy 가 존중한다(공식 문서). 모델에 노출되는 도구가 `finish`
+ *    뿐이고 tool_call 은 턴을 끊으므로 차단하지 않고 경고만 남긴다.
  */
 export function checkAgySettings(settings: JsonObject | null): AgySettingsCheck {
   const unsafe: string[] = [];

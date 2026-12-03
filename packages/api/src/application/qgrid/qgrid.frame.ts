@@ -2170,6 +2170,10 @@ class QgridFrameClass extends BaseFrameClass {
 
       if (credentials.success) {
         try {
+          // 살아 있는 agy acp 가 지운 슬롯에 로그인 파일을 다시 쓰지 않도록 먼저 내린다.
+          QgridDispatcher.antigravityDispatcher?.releaseHome(
+            resolveAntigravityHome(credentials.data),
+          );
           removeAntigravitySlot(credentials.data);
         } catch (e) {
           logger.warn(
@@ -3648,6 +3652,8 @@ async function verifyAntigravityLogin(home: string): Promise<void> {
   }
 
   invalidateAntigravityQuota(home);
+  // 로그인이 바뀌었을 수 있으니 그 HOME 의 상주 프로세스를 내려 다음 요청이 새로 띄우게 한다.
+  QgridDispatcher.antigravityDispatcher?.releaseHome(home);
 }
 
 function antigravityHomeOrBadRequest(credentials: AntigravityCredentials): string {

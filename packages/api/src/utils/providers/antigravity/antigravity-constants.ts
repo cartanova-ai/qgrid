@@ -19,10 +19,11 @@ export const ANTIGRAVITY_PROVIDER = "antigravity";
 export const ANTIGRAVITY_TOKEN_NAME = "antigravity/local";
 
 /**
- * qgrid 가 매 spawn 에 넘기는 세션 `--settings` 플래그가 처음 생긴 버전. 워크스페이스 agent 와
- * `excludeDefaultComponents` 는 이보다 먼저 들어왔다.
+ * 상주 `agy acp` 런타임이 기대는 동작이 들어온 버전. ACP 서버는 1.5.0, 세션 버그 수정은 1.5.1,
+ * `session/cancel`·`session/close` 가 하위 작업까지 멈추는 수정은 1.5.10. 세션별 system prompt
+ * (`_meta.antigravity.systemPrompt.append`)는 changelog 에 없어 `initialize` 응답으로 매번 확인한다.
  */
-export const ANTIGRAVITY_MIN_AGY_VERSION = "1.5.8";
+export const ANTIGRAVITY_MIN_AGY_VERSION = "1.5.10";
 export const ANTIGRAVITY_AGY_COMMAND = "agy";
 
 /** OpenAI/Anthropic 기본값과 같다. base slug 는 `--effort` 가 필수라 미지정 시 이 값을 쓴다. */
@@ -49,6 +50,9 @@ export const ANTIGRAVITY_CWD = "/tmp/qgrid-antigravity";
  */
 export const ANTIGRAVITY_AGENT_TOOLS = ["finish"] as const;
 export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";
+
+/** 상주 `agy acp` 프로세스가 쓰는 base agent. 요청별 system prompt 는 세션 `_meta` 로 덧붙인다. */
+export const ANTIGRAVITY_ACP_AGENT_NAME = "qgrid-acp";
 
 export const ANTIGRAVITY_REQUIRED_PERMISSION_MODE = "request-review";
 
@@ -96,16 +100,6 @@ export function resolveAntigravityEffort(
 export function antigravityAgentsDir(cwd: string = ANTIGRAVITY_CWD): string {
   return path.join(cwd, ".agents", "agents");
 }
-
-/**
- * 매 spawn 에 `--settings` 로 주는 세션 한정 설정(저장되지 않는다). 세션 설정이 운영자 전역
- * settings.json 보다 우선해 도구 자동 승인과 유료 크레딧 폴백이 꺼진다. useG1Credits 의 우선순위는
- * 확인되지 않아 전역 파일 게이트(agy-cli)를 이중 안전장치로 둔다.
- */
-export const ANTIGRAVITY_SESSION_SETTINGS = {
-  toolPermission: "request-review",
-  useG1Credits: false,
-} as const;
 
 export function canonicalAntigravityModel(model?: string): string {
   const raw = model ?? "";

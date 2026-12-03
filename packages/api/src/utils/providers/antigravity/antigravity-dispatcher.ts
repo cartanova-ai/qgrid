@@ -3,7 +3,7 @@
  *
  * 계정 풀을 가진 fresh-spawn dispatcher. 계정마다 `agy` 로그인 HOME 이 따로 있고(antigravity-home.ts),
  * 다른 provider 처럼 quota 임계치를 통과한 계정 중에서 smooth weighted round-robin 으로 고른다.
- * 매 요청 fresh `agy` 프로세스에 전체 history 를 재생한다(agy-session.ts).
+ * 계정마다 상주하는 `agy acp` 프로세스에 요청마다 새 세션을 열어 전체 history 를 재생한다(agy-acp.ts).
  *
  * - 생성 전 게이트: 모델/effort(모델별 표) → 계정 선택(계정 HOME 기준 CLI 존재·버전·settings.json,
  *   임계치가 있으면 quota) → 생성. `/usage` 프로브가 인증 확인을 겸해 미인증 계정은 행에
@@ -24,13 +24,14 @@ import {
   type ProviderDispatcher,
 } from "../common/provider-dispatcher";
 import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin";
+import { agyAcpPool, runAgyAcpTurn } from "./agy-acp";
+import { sweepStaleAgentDirs } from "./agy-agent";
 import {
   type AgyCliCheck,
   agyCliCheckToError,
   AntigravityAuthRequiredError,
   checkAgyCli,
 } from "./agy-cli";
-import { runAgySession, sweepStaleAgentDirs } from "./agy-session";
 import {
   ANTIGRAVITY_PROVIDER,
   assertSupportedAntigravityModel,
@@ -115,6 +116,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     for (const id of this.pool.keys()) this.weightedSelector.removeToken(id);
     this.pool.clear();
     this.weightedSelector.resetScores();
+    agyAcpPool.releaseAll();
   }
 
   get tokenCount(): number {
@@ -162,10 +164,23 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     this.weightedSelector.setToken(row.id, row.weight);
   }
 
-  /** 행 삭제·비활성화. */
+  /** 행 삭제·비활성화. 그 HOME 을 쓰는 다른 계정이 없으면 상주 프로세스도 내린다. */
   onTokenRemoved(id: number): void {
+    const account = this.pool.get(id);
     this.pool.delete(id);
     this.weightedSelector.removeToken(id);
+
+    if (account && ![...this.pool.values()].some((other) => other.home === account.home)) {
+      agyAcpPool.release(account.home);
+    }
+  }
+
+  /**
+   * 로그인 상태가 바뀐 HOME(재연결, 슬롯 삭제 직전)의 상주 프로세스를 내린다. 다음 요청이 새 로그인으로
+   * 다시 띄운다. 슬롯 삭제 전에 부르지 않으면 살아 있는 agy 가 행 없는 디렉토리에 로그인 파일을 다시 쓸 수 있다.
+   */
+  releaseHome(home: string): void {
+    agyAcpPool.release(home);
   }
 
   // ── generation ───────────────────────────────────────────────────────
@@ -198,7 +213,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     let session;
 
     try {
-      session = await runAgySession(
+      session = await runAgyAcpTurn(
         {
           model,
           effort,

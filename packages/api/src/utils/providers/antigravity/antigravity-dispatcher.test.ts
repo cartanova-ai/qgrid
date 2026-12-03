@@ -13,9 +13,11 @@ const {
   invalidateQuotaMock,
   deactivateMock,
   findActiveByProviderMock,
+  acpReleaseMock,
+  acpReleaseAllMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어(qgrid.frame.test.ts 와 동일): 같은 fork 에서 앞선 파일이
-  // agy-cli/agy-session/quota 실모듈을 캐시해 두면 아래 vi.mock 이 조용히 무시돼 실제 `agy --version`
+  // agy-cli/agy-acp/quota 실모듈을 캐시해 두면 아래 vi.mock 이 조용히 무시돼 실제 `agy --version`
   // 이 실행된다. import 전에 레지스트리를 비워 이 파일은 항상 mock 그래프로 시작한다.
   vi.resetModules();
   return {
@@ -26,16 +28,22 @@ const {
     invalidateQuotaMock: vi.fn(),
     deactivateMock: vi.fn(async () => true),
     findActiveByProviderMock: vi.fn(),
+    acpReleaseMock: vi.fn(),
+    acpReleaseAllMock: vi.fn(),
   };
 });
 
 vi.mock("@logtape/logtape", () => ({
   getLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
-vi.mock("./agy-session", async (importActual) => {
-  const actual = await importActual<typeof import("./agy-session")>();
-  return { ...actual, runAgySession: runAgySessionMock, sweepStaleAgentDirs: sweepMock };
+vi.mock("./agy-agent", async (importActual) => {
+  const actual = await importActual<typeof import("./agy-agent")>();
+  return { ...actual, sweepStaleAgentDirs: sweepMock };
 });
+vi.mock("./agy-acp", () => ({
+  runAgyAcpTurn: runAgySessionMock,
+  agyAcpPool: { release: acpReleaseMock, releaseAll: acpReleaseAllMock },
+}));
 vi.mock("./agy-cli", async (importActual) => {
   const actual = await importActual<typeof import("./agy-cli")>();
   return { ...actual, checkAgyCli: checkAgyCliMock };
@@ -436,5 +444,14 @@ describe("AntigravityDispatcher", () => {
   it("refreshStatus 는 서버 HOME 기준 CLI 상태를 채운다", async () => {
     const status = await ready().refreshStatus();
     expect(status).toEqual({ cli: { kind: "ok", version: "1.5.22", settingsWarnings: [] } });
+  });
+
+  it("마지막 계정이 빠지면 그 HOME 의 상주 프로세스를 내리고, stop 은 모두 내린다", async () => {
+    const d = new AntigravityDispatcher();
+    d.replaceTokens([slotAccount(4, SLOT_A), slotAccount(5, SLOT_B)]);
+    d.onTokenRemoved(4);
+    expect(acpReleaseMock).toHaveBeenCalledWith(`${HOME_BASE}/${SLOT_A}`);
+    await d.stop();
+    expect(acpReleaseAllMock).toHaveBeenCalled();
   });
 });
