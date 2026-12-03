@@ -86,7 +86,10 @@ function acpServer(onPrompt: (msg: Message, server: FakeServer) => void, overrid
       case "initialize":
         return server.reply(msg, {
           protocolVersion: 1,
-          agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+          agentCapabilities: {
+            promptCapabilities: { embeddedContext: true },
+            _meta: { antigravity: { systemPrompt: { append: true } } },
+          },
         });
       case "session/new":
         return server.reply(msg, { sessionId: SID });
@@ -172,6 +175,11 @@ describe("runAgyAcpTurn", () => {
       ["thought_level", "low"],
       ["mode", "default"],
     ]);
+    // text 블록은 `/plan` 같은 토큰을 agy 명령으로 펼치므로 입력은 resource 블록 하나로 간다.
+    const prompt = server.received.find((m) => m.method === "session/prompt");
+    expect(prompt?.params.prompt).toEqual([
+      { type: "resource", resource: { uri: "qgrid://input", mimeType: "text/plain", text: "hi" } },
+    ]);
     await vi.waitFor(() => expect(server.methods()).toContain("session/close"));
   });
 
@@ -188,7 +196,7 @@ describe("runAgyAcpTurn", () => {
 
     expect(spawn).toHaveBeenCalledWith(
       "agy",
-      ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME],
+      ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME, "--disable-telemetry"],
       expect.objectContaining({ cwd }),
     );
     const agentFile = path.join(cwd, ".agents", "agents", ANTIGRAVITY_ACP_AGENT_NAME, "agent.md");
@@ -213,6 +221,20 @@ describe("runAgyAcpTurn", () => {
     );
     await expect(runAgyAcpTurn(req, () => {}, pool)).rejects.toBeInstanceOf(AgyAcpProtocolError);
     expect(servers[0]!.kill).toHaveBeenCalled();
+  });
+
+  it("resource 블록을 받지 않는 agy 는 시작을 거부한다", async () => {
+    const pool = poolWith(
+      acpServer(finishTurn, {
+        initialize: (msg, server) =>
+          server.reply(msg, {
+            protocolVersion: 1,
+            agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+          }),
+      }),
+    );
+    await expect(runAgyAcpTurn(req, () => {}, pool)).rejects.toThrow("promptCapabilities.embeddedContext");
+    expect(servers[0]!.methods()).not.toContain("session/prompt");
   });
 
   it("설정 값이 적용되지 않으면 프롬프트를 보내지 않는다", async () => {
@@ -386,7 +408,7 @@ function turn(history: Message[], text: string, resumeSessionId?: string, inputI
 function prompts(server: FakeServer): Array<[string, string]> {
   return server.received
     .filter((m) => m.method === "session/prompt")
-    .map((m) => [m.params.sessionId, m.params.prompt[0].text]);
+    .map((m) => [m.params.sessionId, m.params.prompt[0].resource.text]);
 }
 
 function closed(server: FakeServer): string[] {
@@ -463,7 +485,7 @@ describe("runAgyAcpTurn 세션 고정", () => {
     const pool = poolWith(
       pinServer((msg, server) => {
         // 이어 쓰는 첫 요청의 턴을 붙잡아 두 요청이 겹치게 한다.
-        if (msg.params.sessionId === "sess-1" && msg.params.prompt[0].text === "U2" && !held) {
+        if (msg.params.sessionId === "sess-1" && msg.params.prompt[0].resource.text === "U2" && !held) {
           held = () => replyText("pong")(msg, server);
 
           return;
@@ -509,7 +531,7 @@ describe("runAgyAcpTurn 세션 고정", () => {
   it("이어 쓰던 세션이 출력 없이 RPC 오류로 끝나면 새 세션에 전체 history 를 재생해 성공한다", async () => {
     const pool = poolWith(
       pinServer((msg, server) => {
-        if (msg.params.sessionId === "sess-1" && msg.params.prompt[0].text === "U2") {
+        if (msg.params.sessionId === "sess-1" && msg.params.prompt[0].resource.text === "U2") {
           return server.fail(msg, -32603, "session not found");
         }
 
@@ -542,6 +564,32 @@ describe("runAgyAcpTurn 세션 고정", () => {
 
     server.exit(1);
     expect(pool.isPinned(req.home, "sess-3")).toBe(false);
+  });
+
+  it("계속 이어 써도 연 지 45분이 지난 세션은 대화 기록 정리 전에 닫고 새 세션으로 간다", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const pool = poolWith(pinServer());
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+    let history: Message[] = [user("U1"), assistant("pong")];
+
+    // 9분 간격으로 이어 쓰면 쉬는 시간 TTL 에는 걸리지 않는다.
+    for (const [i, input] of ["U2", "U3", "U4", "U5"].entries()) {
+      vi.setSystemTime(Date.now() + 9 * 60_000);
+      await expect(runAgyAcpTurn(turn(history, input, "sess-1"), noop, pool)).resolves.toMatchObject({
+        conversationId: "sess-1",
+        sessionTurns: i + 2,
+      });
+      history = [...history, user(input), assistant("pong")];
+    }
+
+    // 연 지 45분째 요청은 이어 쓰지 않는다. 세션을 닫고 새 세션에서 history 를 재생한다.
+    vi.setSystemTime(Date.now() + 9 * 60_000);
+    await expect(runAgyAcpTurn(turn(history, "U6", "sess-1"), noop, pool)).resolves.toMatchObject({
+      conversationId: "sess-2",
+      sessionTurns: 1,
+    });
+    await vi.waitFor(() => expect(closed(servers[0]!)).toEqual(["sess-1"]));
+    expect(prompts(servers[0]!).at(-1)?.[1]).toContain(AGY_HISTORY_HEADER);
   });
 
   it("돌아올 수단이 없는 요청(keep 없음)은 세션을 남기지 않는다", async () => {

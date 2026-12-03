@@ -36,14 +36,14 @@ ways. Details live in
 
 | Topic | Antigravity via agy |
 |---|---|
-| Process lifetime | One resident `agy acp --agent qgrid-acp` process per account HOME (lazy spawn, respawned on the next request after exit); one ACP session per request, or the kept session of the previous turn when the request returns its coordinate and continues it exactly |
+| Process lifetime | One resident `agy acp --agent qgrid-acp --disable-telemetry` process per account HOME (lazy spawn, respawned on the next request after exit); one ACP session per request, or the kept session of the previous turn when the request returns its coordinate and continues it exactly |
 | Conversation continuity | `threadCoord { workerId, threadId: ACP sessionId, epoch: session turns }`; a returned coordinate routes to that account and resumes the session (only the new input is sent); any mismatch falls back to a fresh session with full replay |
 | Registration | One row per account; each is an `agy` login in its own HOME (`antigravity/local` = server process HOME, `antigravity/<name>` = slot under `QGRID_ANTIGRAVITY_HOME_DIR`); no secret in qgrid |
 | Token selection | Smooth weighted round-robin over active accounts that pass the per-account CLI/settings and quota gates, as on Anthropic; `tokenName` targets one account without touching weighted state |
 | Model routing | `antigravity/<base slug>`; qgrid sets the session `model` to the base slug and `thought_level` to the effort (never the `-low/-medium/-high` slug), and checks both echoed values |
 | Effort vocabulary | Per-model table (`gemini-4-hydrogen`: `low`, `medium`, `high`, `xhigh`); anything else is rejected, not dropped |
 | Unsupported options | `verbosity`, `reasoningSummary`, `serviceTier`, image generation, `webSearch`, `thinking: false` fail with 400 |
-| System prompt | Caller system appended per session through `session/new` `_meta.antigravity.systemPrompt.append`; the fixed base agent `.agents/agents/qgrid-acp/agent.md` in the isolated cwd holds only the no-tools preamble (`tools: [finish]`, `inheritCustomizations: false`, `excludeDefaultComponents: true`) |
+| System prompt | Caller system appended per session through `session/new` `_meta.antigravity.systemPrompt.append`; the fixed base agent `.agents/agents/qgrid-acp/agent.md` in the isolated cwd holds only frontmatter (`tools: []`, `inheritCustomizations: false`, `excludeDefaultComponents: true`) and no body; the input travels as one ACP `resource` block so slash-command tokens are not expanded |
 | Built-in tools | Removed by the base agent; any `tool_call`/`tool_call_update` update or `session/request_permission` aborts the request (permission requests are always cancelled) |
 | Structured output | Prompt contract only; `--json-schema` is not used (permission gate denies the result tool) |
 | Usage | ACP `inputTokens` and `cachedReadTokens` are disjoint: standard input = their sum, `cachedInputTokens = cachedReadTokens`, reasoning = `thoughtTokens`, no cache write |

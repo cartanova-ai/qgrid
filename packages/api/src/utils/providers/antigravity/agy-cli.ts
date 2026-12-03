@@ -229,8 +229,8 @@ export interface AgySettingsCheck {
  *    폴백을 절대 켜지 않으므로 거부.
  *  - `toolPermission` ≠ request-review: 도구를 권한 요청 없이 자동 승인할 수 있다. `agy acp` 에는
  *    세션 한정 `--settings` 가 없어 이 게이트가 유일한 방어선이다.
- *  - `permissions.allow`: 규칙이 있으면 agy 가 존중한다(공식 문서). 모델에 노출되는 도구가 `finish`
- *    뿐이고 tool_call 은 턴을 끊으므로 차단하지 않고 경고만 남긴다.
+ *  - `permissions.allow`: 규칙이 있으면 agy 가 존중한다(공식 문서). base agent 의 도구 목록이 비어 있고
+ *    tool_call 은 턴을 끊으므로 차단하지 않고 경고만 남긴다.
  */
 export function checkAgySettings(settings: JsonObject | null): AgySettingsCheck {
   const unsafe: string[] = [];
@@ -264,7 +264,7 @@ export function checkAgySettings(settings: JsonObject | null): AgySettingsCheck 
 
   if (allowCount > 0) {
     warnings.push(
-      `permissions.allow has ${allowCount} rule(s); agy honors them — qgrid relies on the finish-only tool list and aborts the turn on any tool call`,
+      `permissions.allow has ${allowCount} rule(s); agy honors them — qgrid relies on the empty agent tool list and aborts the turn on any tool call`,
     );
   }
 

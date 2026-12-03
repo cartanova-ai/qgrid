@@ -144,7 +144,7 @@ export class AgyAcpConnection {
     try {
       child = (deps.spawn ?? nodeSpawn)(
         deps.command ?? ANTIGRAVITY_AGY_COMMAND,
-        ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME],
+        ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME, "--disable-telemetry"],
         {
           stdio: ["pipe", "pipe", "pipe"],
           cwd,
@@ -241,6 +241,13 @@ export class AgyAcpConnection {
     if (asObject(meta?.systemPrompt)?.append !== true) {
       throw new AgyAcpProtocolError(
         "agy acp does not support per-session system prompts (_meta.antigravity.systemPrompt.append); run `agy update`",
+      );
+    }
+
+    // 입력을 text 블록으로 보내면 `/plan` 같은 토큰이 agy 명령으로 펼쳐진다. resource 블록을 받지 못하면 시작을 거부한다.
+    if (asObject(capabilities?.promptCapabilities)?.embeddedContext !== true) {
+      throw new AgyAcpProtocolError(
+        "agy acp does not accept embedded resource prompts (promptCapabilities.embeddedContext); run `agy update`",
       );
     }
   }
@@ -417,6 +424,7 @@ export async function runAgyAcpTurn(
       return await promptSession(connection, pool, req, onDelta, {
         sessionId: pinned.sessionId,
         previousTurns: pinned.turns,
+        createdAt: pinned.createdAt,
         resumed: true,
         turn,
         startedAt,
@@ -434,6 +442,7 @@ export async function runAgyAcpTurn(
   return promptSession(connection, pool, req, onDelta, {
     sessionId,
     previousTurns: 0,
+    createdAt: Date.now(),
     resumed: false,
     turn,
     startedAt,
@@ -482,6 +491,8 @@ function takeResumable(
 interface SessionTurn {
   sessionId: string;
   previousTurns: number;
+  /** 세션을 연 시각. 고정 세션 최대 수명(PINNED_MAX_AGE_MS)의 기준이다. */
+  createdAt: number;
   /** 이어 쓰는 세션이면 설정을 건너뛰고 새 입력만 보낸다. */
   resumed: boolean;
   turn: PinnedTurn;
@@ -498,7 +509,7 @@ async function promptSession(
   pool: AgyAcpPool,
   req: AgyTurnRequest,
   onDelta: (text: string) => void,
-  { sessionId, previousTurns, resumed, turn, startedAt }: SessionTurn,
+  { sessionId, previousTurns, createdAt, resumed, turn, startedAt }: SessionTurn,
 ): Promise<AgyTurnResult> {
   const ttftTracker = createTtftTracker();
   const onTrackedDelta = ttftTracker.wrapDelta(onDelta);
@@ -575,10 +586,7 @@ async function promptSession(
 
     try {
       result = await Promise.race([
-        connection.request("session/prompt", {
-          sessionId,
-          prompt: [{ type: "text", text: prompt }],
-        }),
+        connection.request("session/prompt", { sessionId, prompt: [promptBlock(prompt)] }),
         interrupted,
       ]);
     } catch (e) {
@@ -618,6 +626,7 @@ async function promptSession(
         lastUserText: req.pin.inputInHistory ? null : userInputToText(req.input),
         lastReply: text,
         turns: previousTurns + 1,
+        createdAt,
       };
     }
 
@@ -741,6 +750,15 @@ function errorResult(
     ttftMs,
     sessionTurns,
   };
+}
+
+/**
+ * 사용자 메시지를 resource 블록 하나로 싣는다. text 블록은 어디에 있든 `/plan`·`/learn`·`/grill-me` 토큰을 agy
+ * 명령으로 펼쳐(측정 agy 1.5.22: 입력 395 → 1,177 토큰, plan mode 응답) 호출자 텍스트가 바뀐다. 설정으로는 끌 수
+ * 없고 resource 블록은 펼치지 않는다.
+ */
+function promptBlock(text: string): JsonObject {
+  return { type: "resource", resource: { uri: "qgrid://input", mimeType: "text/plain", text } };
 }
 
 function toolName(update: JsonObject): string {

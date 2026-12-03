@@ -18,6 +18,7 @@ const {
   acpReleaseAllMock,
   acpIsPinnedMock,
   warmMock,
+  housekeepMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어(qgrid.frame.test.ts 와 동일): 같은 fork 에서 앞선 파일이
   // agy-cli/agy-acp/quota 실모듈을 캐시해 두면 아래 vi.mock 이 조용히 무시돼 실제 `agy --version`
@@ -36,6 +37,7 @@ const {
     acpReleaseAllMock: vi.fn(),
     acpIsPinnedMock: vi.fn(),
     warmMock: vi.fn(),
+    housekeepMock: vi.fn(async () => []),
   };
 });
 
@@ -51,6 +53,8 @@ vi.mock("./agy-acp", () => ({
   warmAgyAcp: warmMock,
   agyAcpPool: { release: acpReleaseMock, releaseAll: acpReleaseAllMock, isPinned: acpIsPinnedMock },
 }));
+// 실모듈은 `agy conversations clean --yes` 를 실행한다. 테스트가 이 머신의 agy 기록을 지우지 않게 항상 mock 한다.
+vi.mock("./agy-housekeeping", () => ({ housekeepAgyAccount: housekeepMock }));
 vi.mock("./agy-cli", async (importActual) => {
   const actual = await importActual<typeof import("./agy-cli")>();
   return { ...actual, checkAgyCli: checkAgyCliMock };
@@ -148,6 +152,7 @@ describe("AntigravityDispatcher", () => {
     sweepMock.mockClear();
     warmMock.mockReset().mockResolvedValue(undefined);
     acpIsPinnedMock.mockReset().mockReturnValue(false);
+    housekeepMock.mockClear();
     vi.stubEnv("HOME", "/home/qgrid");
     vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", HOME_BASE);
   });
@@ -357,6 +362,39 @@ describe("AntigravityDispatcher", () => {
 
       await d.stop();
       expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("부팅 1분 뒤와 그 뒤 30분마다 HOME 별로 한 번씩 정리하고, stop 은 정리를 멈춘다", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    try {
+      findActiveByProviderMock.mockResolvedValueOnce([
+        { id: 3, name: "antigravity/local", credentials: { authSource: "system-keychain" }, quota_threshold: null, weight: 1 },
+        { id: 4, name: "antigravity/acc4", credentials: { authSource: "agy-home", slot: SLOT_A }, quota_threshold: null, weight: 1 },
+      ]);
+      const d = new AntigravityDispatcher();
+      await d.start();
+      // 같은 HOME 을 가리키는 행이 둘이어도 한 번만 정리한다.
+      d.onTokenUpserted(slotAccount(5, SLOT_A));
+      expect(housekeepMock).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(60_000);
+      // 호스트 로그인 행은 정리 모듈이 건너뛴다(agy-housekeeping.test.ts).
+      expect(housekeepMock.mock.calls).toEqual([
+        [{ authSource: "system-keychain" }],
+        [{ authSource: "agy-home", slot: SLOT_A }],
+      ]);
+
+      vi.advanceTimersByTime(30 * 60_000);
+      expect(housekeepMock).toHaveBeenCalledTimes(4);
+
+      await d.stop();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(30 * 60_000);
+      expect(housekeepMock).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }
