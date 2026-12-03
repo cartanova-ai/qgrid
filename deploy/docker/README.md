@@ -26,8 +26,11 @@ can reuse them. To measure a warm build of an existing version, run the workflow
 manually with `benchmark_image=true`; it builds and smoke-tests without replacing
 an existing published image tag.
 
-Node and Claude Code versions are pinned in the Dockerfile. The server starts
-the packaged API directly, without running either CLI's update path. It runs as
+Node, Claude Code, and Antigravity CLI (`agy`) versions are pinned in the
+Dockerfile. The server starts the packaged API directly, without running any
+CLI's update path. To bump `agy`, copy `version`, the build id from `url`, and
+`sha512` from the official manifest
+`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`. It runs as
 UID 1000 under tini. Set `QGRID_DB_HOST`, `QGRID_DB_PORT`, `QGRID_DB_USER`,
 `QGRID_DB_PASSWORD`, and `QGRID_DB_NAME` for the database. `HOST`, `PORT`, and
 `NODE_ENV` default to `0.0.0.0`, `44900`, and `production`.
@@ -36,3 +39,31 @@ Alternatively, mount a JSON object at `/run/secrets/qgrid-env`. Its values take
 precedence over environment variables. Never bake runtime secrets into an image.
 Persist `/tmp/qgrid-anthropic-config` and `/tmp/qgrid-anthropic` if Claude session
 files must survive container replacement.
+
+## Antigravity
+
+The antigravity provider runs the bundled `agy`. Each antigravity account keeps
+its Google login in its own HOME under `QGRID_ANTIGRAVITY_HOME_DIR`
+(`/home/node/.qgrid/antigravity` in this image), as a plain file because the
+container has no system keychain. Mount a persistent volume there, or every
+container replacement signs all accounts out. A named volume inherits the
+image directory's `node` ownership; a bind mount must be owned by UID 1000.
+
+To add an account, press **Add Antigravity account** in the dashboard. It
+creates the account and shows a login command for its HOME. `agy` reads the
+authorization code only from a terminal, so run the command with a TTY:
+
+```sh
+docker exec -it <container> env HOME=/home/node/.qgrid/antigravity/<slot> agy acp --login
+```
+
+Open the printed URL, sign in, and paste the code back; there is no time
+limit. It prints which Google account signed in and exits. Then press **연결**
+on the account's card. Removing the account in the dashboard also
+deletes its login directory. Accounts are routed like other providers, by
+weight among those under their quota threshold.
+
+Each signed-in account runs one resident `agy acp` process under its HOME, and
+every request opens a short-lived ACP session in it, so requests skip the CLI
+start-up cost. Reconnecting or removing an account stops its process; the next
+request starts a fresh one.

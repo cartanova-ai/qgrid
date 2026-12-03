@@ -1,16 +1,16 @@
 /**
  * agy CLI 어댑터 — 버전 확인, 읽기 전용 `/usage` 프로브, 자식 환경 구성.
  *
- * 생성 세션(agy-session.ts)과 등록/quota 경로가 같은 계약을 쓴다:
+ * 생성(상주 `agy acp`, agy-acp.ts)과 등록/quota 경로가 같은 계약을 쓴다:
  *  - 자식 환경은 PATH/HOME/TMPDIR 과 Linux Secret Service 전송 변수(DBUS_SESSION_BUS_ADDRESS,
- *    XDG_RUNTIME_DIR)만 넘긴다. HOME 은 `~/.gemini` 설정과 Keychain 로그인의 기준이라 필수고(HOME 을
- *    바꾸면 미인증), GEMINI_API_KEY·GOOGLE_GEMINI_BASE_URL·Vertex/ADC 선택자는 넘기지 않아 등록된
- *    Keychain 계정 밖으로 요청이 새지 않는다.
+ *    XDG_RUNTIME_DIR)만 넘긴다. HOME 은 `~/.gemini` 설정과 로그인의 기준이다(계정 슬롯은 HOME 만
+ *    바꿔 계정을 나눈다. macOS 는 로그인이 Keychain 에 있어 HOME 을 바꾸면 미인증), GEMINI_API_KEY·GOOGLE_GEMINI_BASE_URL·Vertex/ADC 선택자는 넘기지 않아 등록된
+ *    로그인 계정 밖으로 요청이 새지 않는다.
  *  - HOME 을 넘기는 이상 자식은 운영자의 `~/.gemini/antigravity-cli/settings.json` 도 읽는다. 유료
  *    크레딧 폴백(useG1Credits)과 request-review 가 아닌 toolPermission 은 등록·생성 모두에서
  *    fail-closed 로 거부하고, permissions.allow 규칙은 경고로만 노출한다.
- *  - 미인증 상태의 `agy -p` 는 인증 URL 을 출력하고 대기한다(즉시 실패하지 않는다). 첫 출력에서
- *    "Authentication required" 를 보면 자식을 죽이고 재로그인 오류로 바꾼다.
+ *  - 미인증 상태의 `/usage` 프로브(`agy -p`)는 인증 URL 을 출력하고 대기한다(즉시 실패하지 않는다).
+ *    첫 출력에서 "Authentication required" 를 보면 자식을 죽이고 재로그인 오류로 바꾼다.
  */
 import {
   type ChildProcess,
@@ -29,11 +29,12 @@ import {
   ANTIGRAVITY_CWD,
   ANTIGRAVITY_MIN_AGY_VERSION,
   ANTIGRAVITY_REQUIRED_PERMISSION_MODE,
-  ANTIGRAVITY_TOKEN_NAME,
 } from "./antigravity-constants";
 
 export const AGY_AUTH_REQUIRED_MARKER = "Authentication required";
-export const ANTIGRAVITY_AUTH_REQUIRED_MESSAGE = `agy is not signed in on this host; run \`agy\` interactively to sign in, then reconnect ${ANTIGRAVITY_TOKEN_NAME}`;
+
+export const ANTIGRAVITY_AUTH_REQUIRED_MESSAGE =
+  "agy is not signed in for this account; sign in with `agy` on the server host (see the dashboard's login command), then reconnect";
 
 export const ANTIGRAVITY_CLI_INSTALL_HINT =
   "install the Antigravity CLI (https://antigravity.google/docs/cli) so `agy` is on PATH";
@@ -76,7 +77,10 @@ const CHILD_ENV_KEYS = [
   "XDG_RUNTIME_DIR",
 ] as const;
 
-export function agyChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function agyChildEnv(
+  base: NodeJS.ProcessEnv = process.env,
+  home?: string,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
 
   for (const key of CHILD_ENV_KEYS) {
@@ -84,6 +88,8 @@ export function agyChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
 
     if (value !== undefined) env[key] = value;
   }
+
+  if (home !== undefined) env.HOME = home;
 
   return env;
 }
@@ -221,10 +227,10 @@ export interface AgySettingsCheck {
  * 운영자 전역 설정 중 qgrid 격리·비용 계약을 깨는 값을 가려낸다.
  *  - `useG1Credits: true`: 플랜 quota 소진 뒤 개인 AI 크레딧을 자동 소비한다(공식 문서). qgrid 는 유료
  *    폴백을 절대 켜지 않으므로 거부.
- *  - `toolPermission` ≠ request-review: headless 권한 게이트가 도구를 자동 승인할 수 있다. 세션 러너의
- *    `init.permission_mode` 검사와 같은 값을 요구한다.
- *  - `permissions.allow`: 규칙이 있으면 headless 도 존중한다(공식 문서). 모델에 노출되는 도구가 `finish`
- *    뿐이고 tool 스텝은 abort 되므로 차단하지 않고 경고만 남긴다.
+ *  - `toolPermission` ≠ request-review: 도구를 권한 요청 없이 자동 승인할 수 있다. `agy acp` 에는
+ *    세션 한정 `--settings` 가 없어 이 게이트가 유일한 방어선이다.
+ *  - `permissions.allow`: 규칙이 있으면 agy 가 존중한다(공식 문서). 모델에 노출되는 도구가 `finish`
+ *    뿐이고 tool_call 은 턴을 끊으므로 차단하지 않고 경고만 남긴다.
  */
 export function checkAgySettings(settings: JsonObject | null): AgySettingsCheck {
   const unsafe: string[] = [];
@@ -258,7 +264,7 @@ export function checkAgySettings(settings: JsonObject | null): AgySettingsCheck 
 
   if (allowCount > 0) {
     warnings.push(
-      `permissions.allow has ${allowCount} rule(s); headless agy honors them — qgrid relies on the finish-only tool list and the tool-step abort`,
+      `permissions.allow has ${allowCount} rule(s); agy honors them — qgrid relies on the finish-only tool list and aborts the turn on any tool call`,
     );
   }
 
@@ -271,7 +277,9 @@ export interface CheckAgyCliDeps {
   command?: string;
   timeoutMs?: number;
   minVersion?: string;
-  /** 테스트용. 기본은 운영자 HOME 의 settings.json. */
+  /** 계정 슬롯 HOME. 없으면 서버 프로세스 HOME. settings.json 게이트도 이 HOME 기준이다. */
+  home?: string;
+  /** 테스트용. 기본은 `home` 의 settings.json. */
   settingsPath?: string;
 }
 
@@ -286,7 +294,9 @@ export function checkAgyCli(deps: CheckAgyCliDeps = {}): Promise<AgyCliCheck> {
 
   const settingsGate = (): AgySettingsCheck => {
     try {
-      return checkAgySettings(readAgySettings(deps.settingsPath));
+      return checkAgySettings(
+        readAgySettings(deps.settingsPath ?? agySettingsPath(deps.home ?? homedir())),
+      );
     } catch (e) {
       return {
         unsafe: [`${ANTIGRAVITY_SETTINGS_DISPLAY_PATH} could not be parsed: ${errorMessage(e)}`],
@@ -299,7 +309,11 @@ export function checkAgyCli(deps: CheckAgyCliDeps = {}): Promise<AgyCliCheck> {
     execFile(
       command,
       ["--version"],
-      { env: deps.env ?? agyChildEnv(), timeout: deps.timeoutMs ?? 10_000, encoding: "utf8" },
+      {
+        env: deps.env ?? agyChildEnv(process.env, deps.home),
+        timeout: deps.timeoutMs ?? 10_000,
+        encoding: "utf8",
+      },
       (error, stdout) => {
         if (error) {
           const reason = isSpawnMissingError(error)
@@ -461,6 +475,8 @@ export function utilizationPctFromBucket(bucket: AgyUsageBucket): number {
 
 export interface ProbeAgyUsageDeps {
   spawn?: typeof nodeSpawn;
+  /** 계정 슬롯 HOME. 없으면 서버 프로세스 HOME. */
+  home?: string;
   env?: NodeJS.ProcessEnv;
   command?: string;
   cwd?: string;
@@ -479,7 +495,7 @@ export function probeAgyUsage(deps: ProbeAgyUsageDeps = {}): Promise<AgyUsageSna
   const command = deps.command ?? ANTIGRAVITY_AGY_COMMAND;
   const timeoutMs = deps.timeoutMs ?? 30_000;
   const cwd = ensureAntigravityCwd(deps.cwd);
-  const env = deps.env ?? agyChildEnv();
+  const env = deps.env ?? agyChildEnv(process.env, deps.home);
 
   return new Promise((resolve, reject) => {
     let child: ChildProcess;

@@ -21,7 +21,6 @@ import { mapXaiProviderOptions, type QgridGrokEffort } from "./grok-options";
 import {
   closeQgridRequestTransport,
   createQgridRequestTransport,
-  isCliSpawnModel,
   qgridFetch,
   type QgridRequestInit,
 } from "./http-transport";
@@ -406,7 +405,9 @@ async function deriveCacheAffinityKey(
   modelId: QgridSupportedModel,
   sessionKey?: string,
 ): Promise<string | undefined> {
-  if (!sessionKey || isCliSpawnModel(modelId)) return undefined;
+  // Claude Code spawns fresh per request, so a coordinate buys nothing. Antigravity keeps the agy
+  // session of the previous turn and resumes it when the coordinate comes back.
+  if (!sessionKey || modelId.startsWith("anthropic/")) return undefined;
 
   const bytes = new TextEncoder().encode(`${CACHE_AFFINITY_NAMESPACE}\0${modelId}\0${sessionKey}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);

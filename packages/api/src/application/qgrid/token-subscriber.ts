@@ -349,6 +349,7 @@ export class TokenSubscriber {
           name: row.name,
           credentials,
           quotaThreshold: row.quota_threshold,
+          weight: row.weight,
         });
       }
     }
@@ -420,7 +421,15 @@ export class TokenSubscriber {
         const credentials = r.provider === "antigravity" ? antigravityCredentialsOf(r) : undefined;
 
         return credentials
-          ? [{ id: r.id, name: r.name, credentials, quotaThreshold: r.quota_threshold }]
+          ? [
+              {
+                id: r.id,
+                name: r.name,
+                credentials,
+                quotaThreshold: r.quota_threshold,
+                weight: r.weight,
+              },
+            ]
           : [];
       }),
     );

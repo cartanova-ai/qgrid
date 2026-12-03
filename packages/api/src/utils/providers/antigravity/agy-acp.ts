@@ -1,0 +1,769 @@
+/**
+ * agy-acp — 계정(HOME)마다 상주하는 `agy acp` 프로세스의 ACP 세션으로 한 턴을 실행한다.
+ *
+ *  - 기본은 요청마다 세션을 열어 전체 history 를 재생하고 닫는다. 호출자가 다음 턴으로 돌아올 수 있으면 깨끗한
+ *    턴의 세션을 남겨 두고, 그 대화를 정확히 이어 가는 다음 요청에는 새 입력만 보낸다(agy-session-pin.ts).
+ *    Gemini 캐시가 세션에 묶여 있어서다. 이어 갈 수 없으면 언제나 새 세션 재생으로 돌아간다.
+ *  - 프로세스는 기본 도구를 뺀 qgrid base agent(`--agent`)로 뜬다. 요청별 system prompt 는
+ *    `session/new` 의 `_meta.antigravity.systemPrompt.append` 로, 모델·effort·mode 는
+ *    `session/set_config_option` 으로 세션마다 정한다.
+ *  - 도구 호출(`tool_call`)이나 권한 요청이 오면 격리 위반으로 그 턴을 끊는다. 권한 요청은 항상 거절한다.
+ *  - `agy acp` 에는 `--settings` 가 없다. 유료 크레딧 폴백·도구 자동 승인 차단은 HOME 별 settings.json
+ *    게이트(agy-cli)가 맡는다.
+ * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
+ */
+import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
+
+import { getLogger } from "@logtape/logtape";
+
+import { stripFences } from "../anthropic/fence-strip";
+import { userInputToText } from "../anthropic/stream-json-adapter";
+import {
+  type JsonObject,
+  type JsonValue,
+  isJsonObject,
+  jsonNumber,
+  jsonString,
+} from "../common/provider-types";
+import { createTtftTracker } from "../common/ttft";
+import {
+  type AgyTurnRequest,
+  type AgyTurnResult,
+  AntigravityIsolationError,
+  buildAgentDefinition,
+  writeAgentFile,
+} from "./agy-agent";
+import {
+  agyChildEnv,
+  AntigravityAuthRequiredError,
+  ensureAntigravityCwd,
+  isSpawnMissingError,
+  missingCliError,
+} from "./agy-cli";
+import { buildAgyUserMessage } from "./agy-input";
+import { AGY_QUOTA_EXHAUSTED_RE, toAgyUsageBreakdown } from "./agy-result";
+import {
+  digestHistory,
+  digestSystem,
+  type PinnedSession,
+  PinnedSessions,
+  type PinnedTurn,
+  resumeRejection,
+} from "./agy-session-pin";
+import {
+  ANTIGRAVITY_ACP_AGENT_NAME,
+  ANTIGRAVITY_AGY_COMMAND,
+  ANTIGRAVITY_CWD,
+  antigravityAgentsDir,
+} from "./antigravity-constants";
+
+const logger = getLogger(["qgrid", "antigravity-acp"]);
+
+const ACP_PROTOCOL_VERSION = 1;
+const ACP_STDERR_CAP = 4096;
+const PIN_SWEEP_INTERVAL_MS = 60_000;
+
+// ACP 가 인증 실패에 쓰는 JSON-RPC 코드. 메시지는 "Authentication required".
+const ACP_AUTH_REQUIRED_CODE = -32000;
+
+export class AgyAcpProtocolError extends Error {
+  readonly code = "ANTIGRAVITY_ACP_PROTOCOL" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "AgyAcpProtocolError";
+  }
+}
+
+export class AgyAcpRpcError extends Error {
+  constructor(
+    readonly rpcCode: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AgyAcpRpcError";
+  }
+}
+
+interface SessionListener {
+  onUpdate: (update: JsonObject) => void;
+  onPermissionRequest: (toolCall: JsonObject | null) => void;
+}
+
+interface Pending {
+  resolve: (result: JsonObject) => void;
+  reject: (error: Error) => void;
+}
+
+export interface AgyAcpDeps {
+  spawn?: typeof nodeSpawn;
+  command?: string;
+  cwd?: string;
+  agentsDir?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+function isAuthRequired(cause: unknown): boolean {
+  return (
+    cause instanceof AgyAcpRpcError &&
+    (cause.rpcCode === ACP_AUTH_REQUIRED_CODE || /authentication required/i.test(cause.message))
+  );
+}
+
+/** 한 HOME 의 `agy acp` 프로세스. JSON-RPC 를 줄 단위 JSON 으로 주고받는다. */
+export class AgyAcpConnection {
+  readonly ready: Promise<void>;
+  /** 이 프로세스에 남겨 둔 세션. 프로세스와 함께 사라진다. */
+  readonly pins = new PinnedSessions((sessionId) => closeSession(this, sessionId));
+  private readonly child: ChildProcess | null;
+  private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly pending = new Map<number, Pending>();
+  private readonly sessions = new Map<string, SessionListener>();
+  private readonly exitListeners: Array<() => void> = [];
+  private nextId = 0;
+  private buffer = "";
+  private stderr = "";
+  private closedError: Error | null = null;
+
+  constructor(
+    readonly home: string,
+    deps: AgyAcpDeps = {},
+  ) {
+    const cwd = ensureAntigravityCwd(deps.cwd);
+    const agentsDir = deps.agentsDir ?? antigravityAgentsDir(deps.cwd);
+    // 없는 agent 이름은 오류 없이 기본 agent(도구 활성)로 대체되고 ACP 로는 어떤 agent 인지 알 수 없어,
+    // spawn 직전에 항상 다시 쓴다.
+    writeAgentFile(
+      agentsDir,
+      ANTIGRAVITY_ACP_AGENT_NAME,
+      buildAgentDefinition(ANTIGRAVITY_ACP_AGENT_NAME),
+    );
+
+    let child: ChildProcess | null = null;
+    let spawnError: Error | null = null;
+
+    try {
+      child = (deps.spawn ?? nodeSpawn)(
+        deps.command ?? ANTIGRAVITY_AGY_COMMAND,
+        ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME],
+        {
+          stdio: ["pipe", "pipe", "pipe"],
+          cwd,
+          env: deps.env ?? agyChildEnv(process.env, home),
+        },
+      );
+    } catch (e) {
+      spawnError = isSpawnMissingError(e) ? missingCliError() : asError(e);
+    }
+
+    this.child = child;
+
+    if (!child || spawnError) {
+      this.closedError = spawnError ?? new Error("agy acp did not start");
+      this.ready = Promise.reject(this.closedError);
+      this.ready.catch(() => {});
+
+      return;
+    }
+
+    child.stdout?.on("data", (d: Buffer) => this.onStdout(d.toString()));
+    child.stderr?.on("data", (d: Buffer) => {
+      this.stderr = (this.stderr + d.toString()).slice(-ACP_STDERR_CAP);
+    });
+    child.stdin?.on("error", () => {
+      // 자식이 먼저 죽으면 EPIPE 가 난다. close/error 핸들러가 실패를 보고한다.
+    });
+    child.on("error", (err) =>
+      this.shutdown(isSpawnMissingError(err) ? missingCliError() : asError(err)),
+    );
+    child.on("close", (code) =>
+      this.shutdown(
+        new Error(
+          `agy acp exited (code ${code ?? "null"})${this.stderr.trim() ? ` — stderr: ${this.stderr.trim()}` : ""}`,
+        ),
+      ),
+    );
+
+    this.ready = this.initialize();
+    this.ready.catch(() => {});
+    this.sweepTimer = setInterval(() => this.pins.sweep(), PIN_SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref();
+  }
+
+  get closed(): boolean {
+    return this.closedError !== null;
+  }
+
+  onExit(listener: () => void): void {
+    this.exitListeners.push(listener);
+  }
+
+  request(method: string, params: JsonObject): Promise<JsonObject> {
+    if (this.closedError) return Promise.reject(this.closedError);
+
+    const id = ++this.nextId;
+
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.write({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  notify(method: string, params: JsonObject): void {
+    if (this.closedError) return;
+    this.write({ jsonrpc: "2.0", method, params });
+  }
+
+  attachSession(sessionId: string, listener: SessionListener): void {
+    this.sessions.set(sessionId, listener);
+  }
+
+  detachSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+
+  close(): void {
+    if (this.closedError) return;
+    this.shutdown(new Error("agy acp connection closed"));
+    this.child?.stdin?.end();
+    this.child?.kill();
+  }
+
+  private async initialize(): Promise<void> {
+    const result = await this.request("initialize", {
+      protocolVersion: ACP_PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+
+    const capabilities = asObject(result.agentCapabilities);
+    const meta = asObject(asObject(capabilities?._meta)?.antigravity);
+
+    // system prompt 를 세션마다 넣을 수 없으면 호출자 system 이 조용히 빠진다. 시작을 거부한다.
+    if (asObject(meta?.systemPrompt)?.append !== true) {
+      throw new AgyAcpProtocolError(
+        "agy acp does not support per-session system prompts (_meta.antigravity.systemPrompt.append); run `agy update`",
+      );
+    }
+  }
+
+  private write(message: JsonObject): void {
+    this.child?.stdin?.write(`${JSON.stringify(message)}\n`);
+  }
+
+  private onStdout(chunk: string): void {
+    this.buffer += chunk;
+    const lines = this.buffer.split("\n");
+    this.buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const message = parseLine(line);
+
+      if (message) this.dispatch(message);
+    }
+  }
+
+  private dispatch(message: JsonObject): void {
+    const method = jsonString(message.method);
+    const id = jsonNumber(message.id);
+
+    if (method === undefined) {
+      if (id === undefined) return;
+      const pending = this.pending.get(id);
+
+      if (!pending) return;
+      this.pending.delete(id);
+      const error = asObject(message.error);
+
+      if (error) {
+        pending.reject(
+          new AgyAcpRpcError(
+            jsonNumber(error.code) ?? 0,
+            jsonString(error.message) ?? "agy acp error",
+          ),
+        );
+      } else {
+        pending.resolve(asObject(message.result) ?? {});
+      }
+
+      return;
+    }
+
+    const params = asObject(message.params) ?? {};
+
+    if (method === "session/update") {
+      const update = asObject(params.update);
+      const sessionId = jsonString(params.sessionId);
+
+      if (update && sessionId) this.sessions.get(sessionId)?.onUpdate(update);
+
+      return;
+    }
+
+    if (message.id === undefined) return;
+
+    if (method === "session/request_permission") {
+      // qgrid 요청은 도구를 쓰지 않는다. 항상 거절하고 그 세션에 격리 위반을 알린다.
+      this.write({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { outcome: { outcome: "cancelled" } },
+      });
+      const sessionId = jsonString(params.sessionId);
+
+      if (sessionId) {
+        this.sessions.get(sessionId)?.onPermissionRequest(asObject(params.toolCall));
+      }
+
+      return;
+    }
+
+    this.write({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -32601, message: `qgrid does not support ${method}` },
+    });
+  }
+
+  private shutdown(error: Error): void {
+    if (this.closedError) return;
+    this.closedError = error;
+    clearInterval(this.sweepTimer);
+
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+    this.sessions.clear();
+    this.pins.clear();
+
+    for (const listener of this.exitListeners) listener();
+  }
+}
+
+/** 죽은 연결은 다음 요청에서 새로 띄운다(자동 재시도는 하지 않는다). */
+export class AgyAcpPool {
+  private readonly connections = new Map<string, AgyAcpConnection>();
+
+  constructor(private readonly deps: AgyAcpDeps = {}) {}
+
+  async acquire(home: string): Promise<AgyAcpConnection> {
+    let connection = this.connections.get(home);
+
+    if (!connection || connection.closed) {
+      const created = new AgyAcpConnection(home, this.deps);
+      this.connections.set(home, created);
+      created.onExit(() => {
+        if (this.connections.get(home) === created) this.connections.delete(home);
+      });
+      connection = created;
+    }
+
+    try {
+      await connection.ready;
+    } catch (e) {
+      connection.close();
+      throw e;
+    }
+
+    return connection;
+  }
+
+  /** 그 HOME 의 살아 있는 프로세스에 이 세션이 쉬고 있는지. 빌리지는 않는다. */
+  isPinned(home: string, sessionId: string): boolean {
+    const connection = this.connections.get(home);
+
+    return connection !== undefined && !connection.closed && connection.pins.has(sessionId);
+  }
+
+  release(home: string): void {
+    this.connections.get(home)?.close();
+    this.connections.delete(home);
+  }
+
+  releaseAll(): void {
+    for (const connection of this.connections.values()) connection.close();
+    this.connections.clear();
+  }
+
+  get size(): number {
+    return this.connections.size;
+  }
+}
+
+export const agyAcpPool = new AgyAcpPool();
+
+/**
+ * @param onDelta agent_message_chunk 텍스트(스트리밍 델타). 비스트림 호출은 no-op 을 넘긴다.
+ */
+export async function runAgyAcpTurn(
+  req: AgyTurnRequest,
+  onDelta: (text: string) => void,
+  pool: AgyAcpPool = agyAcpPool,
+): Promise<AgyTurnResult> {
+  if (req.abortSignal?.aborted) throw new Error("aborted");
+
+  const startedAt = Date.now();
+  const connection = await pool.acquire(req.home);
+
+  const turn: PinnedTurn = {
+    model: req.model,
+    effort: req.effort,
+    systemDigest: digestSystem(req.system ?? ""),
+    history: req.coldHistory ?? [],
+    inputInHistory: req.pin?.inputInHistory ?? false,
+  };
+
+  const pinned = takeResumable(connection, req, turn);
+
+  if (pinned) {
+    try {
+      return await promptSession(connection, pool, req, onDelta, {
+        sessionId: pinned.sessionId,
+        previousTurns: pinned.turns,
+        resumed: true,
+        turn,
+        startedAt,
+      });
+    } catch (e) {
+      if (!(e instanceof PinnedSessionFailed)) throw e;
+      logger.info(
+        `pinned session ${pinned.sessionId} failed (${e.message}); replaying history on a fresh session`,
+      );
+    }
+  }
+
+  const sessionId = await openSession(connection, pool, req.system ?? "");
+
+  return promptSession(connection, pool, req, onDelta, {
+    sessionId,
+    previousTurns: 0,
+    resumed: false,
+    turn,
+    startedAt,
+  });
+}
+
+/** 이어 쓰던 세션이 아무 출력 없이 RPC 오류로 끝났다. 고정 때문에 요청이 실패하면 안 되므로 새 세션으로 다시 한다. */
+class PinnedSessionFailed extends Error {}
+
+/** 회송된 세션을 빌려 이어 쓸 수 있는지 본다. 이어 쓸 수 없으면 그 세션을 닫는다. */
+function takeResumable(
+  connection: AgyAcpConnection,
+  req: AgyTurnRequest,
+  turn: PinnedTurn,
+): PinnedSession | undefined {
+  const sessionId = req.pin?.resumeSessionId;
+
+  if (!sessionId) return undefined;
+
+  const pinned = connection.pins.take(sessionId);
+
+  if (!pinned) {
+    logger.info(
+      `pinned session ${sessionId} is gone or busy; replaying history on a fresh session`,
+    );
+
+    return undefined;
+  }
+
+  const rejection = resumeRejection(pinned, turn);
+
+  if (rejection) {
+    logger.info(
+      `pinned session ${sessionId} rejected (${rejection}); replaying history on a fresh session`,
+    );
+    closeSession(connection, sessionId);
+
+    return undefined;
+  }
+
+  logger.info(`resuming pinned session ${sessionId} (turn ${pinned.turns + 1})`);
+
+  return pinned;
+}
+
+interface SessionTurn {
+  sessionId: string;
+  previousTurns: number;
+  /** 이어 쓰는 세션이면 설정을 건너뛰고 새 입력만 보낸다. */
+  resumed: boolean;
+  turn: PinnedTurn;
+  startedAt: number;
+}
+
+/**
+ * 세션 하나로 턴을 실행한다. 깨끗한 end_turn 이고 호출자가 남겨 두길 원하면 세션을 연결에 돌려놓고, 그 밖의
+ * 모든 끝(타임아웃·abort·격리 위반·RPC 오류·end_turn 이 아닌 종료)은 세션을 닫는다. 취소된 prompt 도 세션
+ * 문맥에 남기 때문이다.
+ */
+async function promptSession(
+  connection: AgyAcpConnection,
+  pool: AgyAcpPool,
+  req: AgyTurnRequest,
+  onDelta: (text: string) => void,
+  { sessionId, previousTurns, resumed, turn, startedAt }: SessionTurn,
+): Promise<AgyTurnResult> {
+  const ttftTracker = createTtftTracker();
+  const onTrackedDelta = ttftTracker.wrapDelta(onDelta);
+  let text = "";
+  let violation: AntigravityIsolationError | null = null;
+  let cleanupAbort: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let keep: PinnedSession | null = null;
+
+  const cancel = () => connection.notify("session/cancel", { sessionId });
+
+  try {
+    // 이어 쓰던 세션이 실패해 새 세션을 여는 동안 abort 됐을 수 있다.
+    if (req.abortSignal?.aborted) throw new Error("aborted");
+
+    if (!resumed) {
+      await configureSession(connection, sessionId, {
+        model: req.model,
+        thought_level: req.effort,
+        mode: "default",
+      });
+    }
+
+    const interrupted = new Promise<never>((_, reject) => {
+      const stop = (error: Error) => {
+        cancel();
+        reject(error);
+      };
+
+      connection.attachSession(sessionId, {
+        onUpdate: (update) => {
+          const kind = jsonString(update.sessionUpdate);
+
+          if (kind === "agent_message_chunk") {
+            const chunk = jsonString(asObject(update.content)?.text);
+
+            if (chunk) {
+              text += chunk;
+              onTrackedDelta(chunk);
+            }
+
+            return;
+          }
+
+          if (kind === "tool_call" || kind === "tool_call_update") {
+            violation ??= new AntigravityIsolationError(toolName(update));
+            stop(violation);
+          }
+        },
+        onPermissionRequest: (toolCall) => {
+          violation ??= new AntigravityIsolationError(toolName(toolCall ?? {}));
+          stop(violation);
+        },
+      });
+
+      // 새 세션으로 다시 시도해도 요청 전체의 마감은 그대로다.
+      timer = setTimeout(
+        () => stop(new Error(`agy session timeout after ${req.timeoutMs / 1000}s`)),
+        Math.max(0, startedAt + req.timeoutMs - Date.now()),
+      );
+      const onAbort = () => stop(new Error("aborted"));
+      req.abortSignal?.addEventListener("abort", onAbort, { once: true });
+      cleanupAbort = () => req.abortSignal?.removeEventListener("abort", onAbort);
+    });
+
+    interrupted.catch(() => {});
+
+    ttftTracker.markStart();
+    let result: JsonObject;
+
+    const prompt = resumed
+      ? userInputToText(req.input)
+      : buildAgyUserMessage({ coldHistory: req.coldHistory, input: req.input });
+
+    try {
+      result = await Promise.race([
+        connection.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: prompt }],
+        }),
+        interrupted,
+      ]);
+    } catch (e) {
+      if (violation) throw violation;
+
+      if (isAuthRequired(e)) {
+        pool.release(req.home);
+        throw new AntigravityAuthRequiredError();
+      }
+
+      if (e instanceof AgyAcpRpcError) {
+        // 이어 쓰던 세션이 아직 아무것도 내보내지 않았으면 새 세션에 재생한다. quota 오류는 새 세션도 같다.
+        if (resumed && text === "" && !AGY_QUOTA_EXHAUSTED_RE.test(e.message)) {
+          throw new PinnedSessionFailed(e.message);
+        }
+
+        return errorResult(e.message, startedAt, sessionId, ttftTracker.value(), previousTurns + 1);
+      }
+
+      throw e;
+    }
+
+    if (violation) throw violation;
+
+    const stopReason = jsonString(result.stopReason) ?? "unknown";
+    const usage = asObject(result.usage) ?? {};
+    const isError = stopReason !== "end_turn";
+
+    if (!isError && req.pin?.keep) {
+      keep = {
+        sessionId,
+        model: turn.model,
+        effort: turn.effort,
+        systemDigest: turn.systemDigest,
+        historyLength: turn.history.length,
+        historyDigest: digestHistory(turn.history),
+        lastUserText: req.pin.inputInHistory ? null : userInputToText(req.input),
+        lastReply: text,
+        turns: previousTurns + 1,
+      };
+    }
+
+    return {
+      text: stripFences(text),
+      usage: toAgyUsageBreakdown({
+        input_tokens: jsonNumber(usage.inputTokens),
+        cache_read_tokens: jsonNumber(usage.cachedReadTokens),
+        output_tokens: jsonNumber(usage.outputTokens),
+        thinking_tokens: jsonNumber(usage.thoughtTokens),
+      }),
+      durationMs: Date.now() - startedAt,
+      status: isError ? stopReason.toUpperCase() : "SUCCESS",
+      errorMessage: isError ? `agy stopped the turn: ${stopReason}` : undefined,
+      isError,
+      quotaExhausted: false,
+      conversationId: sessionId,
+      agentName: ANTIGRAVITY_ACP_AGENT_NAME,
+      ttftMs: ttftTracker.value(),
+      sessionTurns: previousTurns + 1,
+    };
+  } finally {
+    clearTimeout(timer);
+    cleanupAbort?.();
+    connection.detachSession(sessionId);
+
+    if (keep && !connection.closed) connection.pins.put(keep);
+    else closeSession(connection, sessionId);
+  }
+}
+
+/**
+ * 그 HOME 의 상주 프로세스를 띄우고 빈 세션 하나를 열었다 닫는다. 새 프로세스의 첫 `session/new` 가
+ * 유독 느려서(측정 약 1.7초, 이후 약 0.01초) 첫 요청 대신 여기서 치른다. 모델은 호출하지 않는다.
+ */
+export async function warmAgyAcp(home: string, pool: AgyAcpPool = agyAcpPool): Promise<void> {
+  const connection = await pool.acquire(home);
+  const sessionId = await openSession(connection, pool, "");
+
+  closeSession(connection, sessionId);
+}
+
+async function openSession(
+  connection: AgyAcpConnection,
+  pool: AgyAcpPool,
+  system: string,
+): Promise<string> {
+  try {
+    const created = await connection.request("session/new", {
+      cwd: ANTIGRAVITY_CWD,
+      mcpServers: [],
+      _meta: { antigravity: { systemPrompt: { append: system } } },
+    });
+
+    const id = jsonString(created.sessionId);
+
+    if (!id) throw new AgyAcpProtocolError("agy acp session/new returned no sessionId");
+
+    return id;
+  } catch (e) {
+    if (isAuthRequired(e)) {
+      // 로그인 상태가 바뀌어도 같은 프로세스가 반영하는지 확인되지 않아 연결을 내린다.
+      pool.release(connection.home);
+      throw new AntigravityAuthRequiredError();
+    }
+
+    throw e;
+  }
+}
+
+/** 응답을 기다리지 않는다. 닫기 실패는 그 세션만의 문제라 기록만 한다. */
+function closeSession(connection: AgyAcpConnection, sessionId: string): void {
+  connection.request("session/close", { sessionId }).catch((cause: unknown) => {
+    logger.debug(`session/close failed: ${asError(cause).message}`);
+  });
+}
+
+async function configureSession(
+  connection: AgyAcpConnection,
+  sessionId: string,
+  values: Record<string, string>,
+): Promise<void> {
+  for (const [configId, value] of Object.entries(values)) {
+    const result = await connection.request("session/set_config_option", {
+      sessionId,
+      configId,
+      value,
+    });
+
+    const options = Array.isArray(result.configOptions) ? result.configOptions : [];
+
+    const applied = options
+      .map((option) => asObject(option))
+      .find((option) => jsonString(option?.id) === configId);
+
+    if (jsonString(applied?.currentValue) !== value) {
+      throw new AgyAcpProtocolError(
+        `agy acp did not apply ${configId}=${value} (current: ${jsonString(applied?.currentValue) ?? "<missing>"})`,
+      );
+    }
+  }
+}
+
+function errorResult(
+  message: string,
+  startedAt: number,
+  sessionId: string,
+  ttftMs: number | null,
+  sessionTurns: number,
+): AgyTurnResult {
+  return {
+    text: "",
+    usage: toAgyUsageBreakdown({}),
+    durationMs: Date.now() - startedAt,
+    status: "ERROR",
+    errorMessage: message,
+    isError: true,
+    quotaExhausted: AGY_QUOTA_EXHAUSTED_RE.test(message),
+    conversationId: sessionId,
+    agentName: ANTIGRAVITY_ACP_AGENT_NAME,
+    ttftMs,
+    sessionTurns,
+  };
+}
+
+function toolName(update: JsonObject): string {
+  return jsonString(update.name) ?? jsonString(update.title) ?? "unknown";
+}
+
+function parseLine(line: string): JsonObject | null {
+  if (!line.trim()) return null;
+
+  try {
+    // JSON.parse without a reviver yields only JSON values.
+    const value: JsonValue = JSON.parse(line);
+
+    return isJsonObject(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function asObject(value: JsonValue | undefined): JsonObject | null {
+  return isJsonObject(value) ? value : null;
+}
+
+function asError(cause: unknown): Error {
+  return cause instanceof Error ? cause : new Error(String(cause));
+}

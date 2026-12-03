@@ -1268,6 +1268,30 @@ describe("qgrid AI SDK provider", () => {
     expect(prepares[1]?.body.args).not.toHaveProperty("runContext");
   });
 
+  it("stores and replays the qgrid sessionKey threadCoord for Antigravity models", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)).args);
+      return Response.json({
+        text: "ok", model: "gemini-4-hydrogen", tokenName: "antigravity/acc", usage, durationMs: 1, costUsd: 0,
+        runContext: { threadCoord: { threadId: "sess-1", workerId: 4, epoch: sent.length, systemHash: "h" } },
+      });
+    }));
+    // Antigravity requests use the CLI-spawn undici transport, which only a loopback server intercepts.
+    const { serverUrl } = await serveStubbedFetch();
+    const model = qgrid("antigravity/gemini-4-hydrogen", { serverUrl });
+    const providerOptions = { qgrid: { sessionKey: "antigravity-session" } };
+
+    for (const text of ["first", "second"]) {
+      await model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text }] }], providerOptions } as never);
+    }
+
+    expect(sent[0]?.cacheAffinityKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(sent[0]).not.toHaveProperty("runContext");
+    expect(sent[1]?.cacheAffinityKey).toBe(sent[0]?.cacheAffinityKey);
+    expect(sent[1]?.runContext).toEqual({ threadCoord: { threadId: "sess-1", workerId: 4, epoch: 1, systemHash: "h" } });
+  });
+
   it("derives the same opaque cache affinity across provider instances without sending sessionKey", async () => {
     const calls: Array<Record<string, unknown>> = [];
     vi.stubGlobal(

@@ -276,8 +276,8 @@ Anthropic/Claude Code:
 
 Antigravity/agy:
 
-- Same text contract as Anthropic: the envelope is appended to the agent body (system channel), the reply is fence-stripped and decoded by `parseEnvelope`.
-- `--json-schema` is not used and Antigravity's own tools are never exposed; a tool step from the CLI aborts the request.
+- Same text contract as Anthropic: the envelope is appended to the caller system prompt, which reaches agy through the ACP session `_meta` system-prompt append; the reply is fence-stripped and decoded by `parseEnvelope`.
+- `--json-schema` is not used and Antigravity's own tools are never exposed; an ACP `tool_call` or permission request aborts the request.
 
 In every provider, native provider tools are not the public abstraction. The public abstraction is AI SDK tools plus qgrid structured-output emulation.
 
@@ -341,6 +341,8 @@ The combined contract requires qgrid server 2.5.4 and
 OpenAI follow-ups replay the complete Responses-format history. A valid `runContext` carries opaque `prompt_cache_key` affinity, not a provider thread address.
 
 Anthropic follow-ups do not reuse Claude sessions. qgrid starts a fresh Claude process, replays flattened full history, and sends the tool-result continuation input.
+
+Antigravity follow-ups return the previous turn's `runContext.threadCoord`, and a request with tools keeps its ACP session. If the follow-up history is exactly the previous input, the `tool_call` reply as `function_call` items, and their `function_call_output` items, qgrid sends only the tool-result continuation input to that session; otherwise it replays full history on a fresh session (`antigravity-agy-runtime.md`, Session Pinning).
 
 ## Request Logs
 

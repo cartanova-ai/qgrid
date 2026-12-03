@@ -1,11 +1,9 @@
 /**
  * Antigravity(`agy` CLI) provider 상수.
  *
- *  - 요청마다 fresh spawn. 시스템 프롬프트는 격리 cwd 의 `.agents/agents/` 에 쓰는 요청별 agent
- *    파일로 전달한다. `--agent` 는 경로가 아니라 이름만 받는다.
- *  - 구조화 출력은 `--json-schema` 대신 프롬프트 계약으로 전달한다. headless 권한 게이트
- *    (toolPermission=request-review)가 결과 전달 도구 `finish` 를 거부해 `structured_output` 이
- *    null 로 남는다.
+ *  - `--agent` 는 경로가 아니라 이름만 받아, base agent 를 격리 cwd 의 `.agents/agents/` 에 둔다.
+ *  - 구조화 출력은 `--json-schema` 대신 프롬프트 계약으로 전달한다. 권한 게이트가 결과 전달 도구
+ *    `finish` 를 거부해 `structured_output` 이 null 로 남기 때문이다(2026-09 `-p` 실측).
  */
 import path from "node:path";
 
@@ -15,14 +13,15 @@ import { SD } from "../../../i18n/sd.generated";
 
 export const ANTIGRAVITY_PROVIDER = "antigravity";
 
-/** 유일한 등록 행 이름. (provider, name) unique index 가 싱글턴을 강제한다. */
+/** 서버 프로세스 HOME 의 호스트 로그인을 쓰는 고정 행 이름. 계정 슬롯 행은 `antigravity/<name>` 이다. */
 export const ANTIGRAVITY_TOKEN_NAME = "antigravity/local";
 
 /**
- * qgrid 가 매 spawn 에 넘기는 세션 `--settings` 플래그가 처음 생긴 버전. 워크스페이스 agent 와
- * `excludeDefaultComponents` 는 이보다 먼저 들어왔다.
+ * 상주 `agy acp` 런타임이 기대는 동작이 들어온 버전. ACP 서버는 1.5.0, 세션 버그 수정은 1.5.1,
+ * `session/cancel`·`session/close` 가 하위 작업까지 멈추는 수정은 1.5.10. 세션별 system prompt
+ * (`_meta.antigravity.systemPrompt.append`)는 changelog 에 없어 `initialize` 응답으로 매번 확인한다.
  */
-export const ANTIGRAVITY_MIN_AGY_VERSION = "1.5.8";
+export const ANTIGRAVITY_MIN_AGY_VERSION = "1.5.10";
 export const ANTIGRAVITY_AGY_COMMAND = "agy";
 
 /** OpenAI/Anthropic 기본값과 같다. base slug 는 `--effort` 가 필수라 미지정 시 이 값을 쓴다. */
@@ -38,17 +37,19 @@ export const ANTIGRAVITY_SUPPORTED_MODELS = ["gemini-4-hydrogen"] as const;
 export type AntigravityModel = (typeof ANTIGRAVITY_SUPPORTED_MODELS)[number];
 
 /**
- * 격리 cwd. 요청별 agent 파일(`.agents/agents/`)만 여기에 두고, 서버 프로세스의 작업 폴더(저장소)를
+ * 격리 cwd. base agent 파일(`.agents/agents/`)만 여기에 두고, 서버 프로세스의 작업 폴더(저장소)를
  * agy 워크스페이스로 노출하지 않는다.
  */
 export const ANTIGRAVITY_CWD = "/tmp/qgrid-antigravity";
 
 /**
  * agent 프론트매터 `tools`. 내장 도구는 `excludeDefaultComponents` 가 빼고, `finish` 는 턴을 끝내는 데
- * 필요해 남긴다. 모델이 도구를 부르면 세션 러너가 격리 위반으로 요청을 중단한다.
+ * 필요해 남긴다. 모델이 도구를 부르면 ACP 턴(agy-acp.ts)이 격리 위반으로 요청을 중단한다.
  */
 export const ANTIGRAVITY_AGENT_TOOLS = ["finish"] as const;
 export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";
+
+export const ANTIGRAVITY_ACP_AGENT_NAME = "qgrid-acp";
 
 export const ANTIGRAVITY_REQUIRED_PERMISSION_MODE = "request-review";
 
@@ -90,22 +91,12 @@ export function resolveAntigravityEffort(
 }
 
 /**
- * 요청별 agent 를 쓰는 워크스페이스 디렉토리. headless(`-p`)도 워크스페이스 `.agents/agents/` 의
- * agent 를 `--agent <name>` 으로 찾으므로 격리 cwd 안에 두어 운영자 HOME 을 건드리지 않는다.
+ * agent 파일을 두는 워크스페이스 디렉토리. `agy` 는 워크스페이스 `.agents/agents/` 의 agent 를
+ * `--agent <name>` 으로 찾으므로 격리 cwd 안에 두어 운영자 HOME 을 건드리지 않는다.
  */
 export function antigravityAgentsDir(cwd: string = ANTIGRAVITY_CWD): string {
   return path.join(cwd, ".agents", "agents");
 }
-
-/**
- * 매 spawn 에 `--settings` 로 주는 세션 한정 설정(저장되지 않는다). 세션 설정이 운영자 전역
- * settings.json 보다 우선해 도구 자동 승인과 유료 크레딧 폴백이 꺼진다. useG1Credits 의 우선순위는
- * 확인되지 않아 전역 파일 게이트(agy-cli)를 이중 안전장치로 둔다.
- */
-export const ANTIGRAVITY_SESSION_SETTINGS = {
-  toolPermission: "request-review",
-  useG1Credits: false,
-} as const;
 
 export function canonicalAntigravityModel(model?: string): string {
   const raw = model ?? "";

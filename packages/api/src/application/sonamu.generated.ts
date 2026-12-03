@@ -63,9 +63,15 @@ const TokenCredentials = z.union([
     agentId: z.string(),
     subscriptionTier: z.string().optional(),
   }),
-  z.object({
-    authSource: z.literal("system-keychain"),
-  }),
+  z.union([
+    z.object({
+      authSource: z.literal("system-keychain"),
+    }),
+    z.object({
+      authSource: z.literal("agy-home"),
+      slot: z.string(),
+    }),
+  ]),
 ]);
 type TokenCredentials = z.infer<typeof TokenCredentials>;
 

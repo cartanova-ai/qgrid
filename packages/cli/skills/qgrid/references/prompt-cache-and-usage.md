@@ -48,9 +48,15 @@ Prompt cache can still work when prefixes are stable, but:
 
 ## Antigravity cache behavior
 
-Antigravity uses a fresh `agy` process per request and replays full history in one stdin message.
-qgrid does not replay `sessionKey`. The CLI reports `cache_read_tokens`; fresh processes showed no
-cache reads in measurements, so treat cache hits as a bonus rather than a routing input.
+The Gemini cache is bound to the conversation: a second turn in the same ACP session read 18,752
+cached tokens, while a new session (and every fresh `-p` process before it) read 0 (measured
+2026-12-03). qgrid therefore keeps a clean turn's ACP session when the caller can come back, and
+sends only the new input when the next request returns the coordinate and its history continues that
+session exactly; otherwise it opens a new session and replays full history in one prompt text block.
+Coordinates come back on tool follow-ups (`runContext`) and, through the AI SDK, on `sessionKey`
+multi-turn. Measured with a 15k-token system: about 12.7k cached tokens per later pinned turn versus
+0 on fresh replay; the cache was gone after 300 s idle. Rules: `antigravity-agy-runtime.md` (Session
+Pinning).
 
 ## Usage normalization
 
@@ -61,7 +67,7 @@ Qgrid's standard usage meaning:
 - `cache_creation_tokens`: input written to prompt cache;
 - `output_tokens`: output tokens.
 
-OpenAI Responses usage already reports input as total input including cached input. Anthropic's native input, cache creation, and cache read categories are mutually exclusive, so qgrid sums them into standard total input while preserving cache subfields. Antigravity's `input_tokens` and `cache_read_tokens` are also exclusive (`total_tokens = input_tokens + output_tokens`), so qgrid sums them the same way; `thinking_tokens` becomes reasoning output and cache creation is 0.
+OpenAI Responses usage already reports input as total input including cached input. Anthropic's native input, cache creation, and cache read categories are mutually exclusive, so qgrid sums them into standard total input while preserving cache subfields. Antigravity's ACP `inputTokens` and `cachedReadTokens` are also disjoint, so qgrid sums them the same way; `thoughtTokens` becomes reasoning output and cache creation is 0.
 
 Cache-hit rate uses `input_tokens` as its denominator. Do not add cache subfields again.
 

@@ -35,8 +35,8 @@ export const TOKEN_IDENTITY_KEYS = {
   anthropic: "accountUuid",
   openai: "accountId",
   grok: "userId",
-  // 싱글턴 등록 행(antigravity/local)이라 계정 식별자가 없다. 출처 판별자를 키로 둔다.
-  antigravity: "authSource",
+  // `agy` 가 계정 식별자를 주지 않아 로그인 위치(HOME 슬롯)를 키로 둔다. 호스트 로그인 행은 슬롯이 없다.
+  antigravity: "slot",
 } as const satisfies Record<ProviderId, string>;
 
 export type TokenIdentityKey = (typeof TOKEN_IDENTITY_KEYS)[ProviderId];
@@ -155,6 +155,22 @@ class TokenModelClass extends BaseModelClass<
     const jsonKey = tokenIdentityKey(provider);
     qb.where("tokens.provider", provider);
     qb.whereRaw(`tokens.credentials->>'${jsonKey}' = ?`, [accountId]);
+
+    const result = await this.executeSubsetQuery({
+      subset,
+      qb,
+      params: { num: 0, page: 1, queryMode: "list" },
+    });
+
+    return result.rows;
+  }
+
+  async findByProvider<T extends TokenSubsetKey>(
+    subset: T,
+    provider: string,
+  ): Promise<TokenSubsetMapping[T][]> {
+    const { qb } = this.getSubsetQueries(subset);
+    qb.where("tokens.provider", provider);
 
     const result = await this.executeSubsetQuery({
       subset,

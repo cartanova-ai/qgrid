@@ -43,11 +43,20 @@ export const GrokCredentials = z.object({
 
 export type GrokCredentials = z.infer<typeof GrokCredentials>;
 
-// Antigravity 는 secret 을 저장하지 않는다. OAuth 토큰은 서버 호스트의 `agy` Keychain 로그인에만 있고,
-// 이 행은 "등록됨/활성/임계치/재인증 상태" 의 원본이다. `/usage` 가 계정 식별자를 주지 않아 판별자만 둔다.
-export const AntigravityCredentials = z.object({
-  authSource: z.literal("system-keychain"),
-});
+// Antigravity 는 secret 을 저장하지 않는다. OAuth 토큰은 `agy` 가 관리하는 로그인(HOME 기준)에만 있고,
+// 이 행은 "등록됨/활성/임계치/재인증 상태" 와 그 로그인의 위치만 가진다.
+//  - system-keychain: 서버 프로세스 HOME 의 로그인(호스트당 하나, `antigravity/local`).
+//  - agy-home: QGRID_ANTIGRAVITY_HOME_DIR 아래 계정별 HOME 슬롯. 여러 계정을 이 방식으로 둔다.
+export const ANTIGRAVITY_SLOT_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export const AntigravityCredentials = z.union([
+  z.object({ authSource: z.literal("system-keychain") }),
+  z.object({
+    authSource: z.literal("agy-home"),
+    slot: z.string().regex(ANTIGRAVITY_SLOT_PATTERN),
+  }),
+]);
 
 export type AntigravityCredentials = z.infer<typeof AntigravityCredentials>;
 

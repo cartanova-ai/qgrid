@@ -214,7 +214,7 @@ const { text } = await generateText({
 | --- | --- | --- | --- |
 | `tokenName` | provider-prefixed token name | both providers | Strictly targets one active token, such as `anthropic/yds`. The prefix must match the model provider; empty, missing, inactive, or over-threshold targets fail without fallback |
 | `logger` | `boolean` | both providers | qgrid request logging. Defaults to `true`; `false` disables request-log persistence for this generation without disabling client tools or multi-step continuation |
-| `sessionKey` | `string` | OpenAI and Grok (Grok also accepts `providerOptions.xai.promptCacheKey`); not Anthropic | Multi-turn conversation identifier used to derive opaque prompt-cache affinity while replaying full history (see [below](#multi-turn-prompt-cache-sessionkey)) |
+| `sessionKey` | `string` | OpenAI, Grok (Grok also accepts `providerOptions.xai.promptCacheKey`), and Antigravity; not Anthropic | Multi-turn conversation identifier used to derive opaque prompt-cache affinity while replaying full history (see [below](#multi-turn-prompt-cache-sessionkey)) |
 | `thinking` | `boolean` | Both providers | Omit to preserve existing model behavior. `true` enables thinking with effort; `false` ignores request effort and config `defaultEffort`. Unsupported models or runtimes return an error |
 | `effort` | OpenAI: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` \| `"ultra"` | OpenAI only (`QgridOpenAIProviderOptions`) | Reasoning depth on the ChatGPT-subscription Codex route. GPT-6 Astra, GPT-6/6.1 Sol, GPT-6.1 Terra, and GPT-5.6 Sol/Terra support effort through `"ultra"`, which qgrid sends to the backend as `"max"` (Codex's ultra adds sub-agent delegation that qgrid does not run); GPT-6 Luna and GPT-5.6 Luna support it through `"max"`; a value the model does not support is silently ignored by the server and the backend default applies. `"none"`/`"minimal"` are not public effort values; use `thinking: false` to disable thinking |
 | `effort` | Anthropic: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | Anthropic only (`QgridAnthropicProviderOptions`) | Claude Code `--effort` levels. Values outside this set are silently ignored and qgrid's default (`"low"`) applies; per-model limits (for example no `"xhigh"` on Sonnet 4.6) are handled by Claude Code |
@@ -276,6 +276,9 @@ const { text } = await generateText({
 
 - The SDK's internal affinity-coordinate entry expires after 10 minutes idle; deriving the same affinity key does not depend on that entry.
 - Ignored for `anthropic/*` models; Claude Code uses its own prefix-cache behavior.
+- On `antigravity/*` models the SDK returns the previous turn's coordinate, and the server keeps the
+  `agy` session of that turn so Gemini's conversation cache is reused when the next turn continues
+  it exactly. Any mismatch falls back to replaying the full history on a fresh session.
 
 ### Image Generation
 
@@ -788,11 +791,13 @@ type QgridSupportedModel =
   | "antigravity/gemini-4-hydrogen"
 ```
 
-`antigravity/*` models run through the qgrid server host's Antigravity CLI (`agy`) sign-in. They are
-base slugs: choose the reasoning tier with `providerOptions.qgrid.effort` (`low | medium | high |
-xhigh`). Exactly one Antigravity account is registered per qgrid host, so
-`tokenName` accepts only `antigravity/local`, and `sessionKey` is ignored like on `anthropic/*`. The
-route takes text only and rejects `thinking: false`, image generation, and web search.
+`antigravity/*` models run through the Antigravity CLI (`agy`) on the qgrid server, signed in to one
+or more Antigravity accounts. They are base slugs: choose the reasoning tier with
+`providerOptions.qgrid.effort` (`low | medium | high | xhigh`). Requests are routed across the active
+accounts by weight like other providers; `tokenName` targets one active Antigravity account by name
+(for example `antigravity/local` or `antigravity/<name>`), and `sessionKey` keeps the next turn on
+the same `agy` session (see [above](#multi-turn-prompt-cache-sessionkey)). The route takes text only and rejects `thinking: false`, image generation, and web
+search.
 
 `openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.2`, and `openai/gpt-5.3-codex` remain in the type for backward compatibility, but the ChatGPT-subscription Codex route that qgrid uses no longer serves them. `gpt-5.4` and `gpt-5.4-mini` retired on 2026-08-31 (replacements: `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`); `gpt-5.2` and `gpt-5.3-codex` were removed from that route earlier. Requests for these ids fail at the backend. The server's served list (the dashboard model picker) also omits `openai/gpt-5.5` (retired from the Codex/ChatGPT route (announced for 2026-10-14; a live request on 2026-11-13 was rejected for ChatGPT accounts)), `openai/gpt-5.3-codex-spark` (rejected for ChatGPT accounts, checked 2026-09-29), `anthropic/claude-opus-4` and `anthropic/claude-sonnet-4` (retired 2026-06-15), `anthropic/claude-opus-4-1` (retired 2026-08-05; Claude Code serves Opus 5.5 instead), `anthropic/claude-sonnet-4-5` (deprecated, retirement scheduled for 2026-11-30), and `anthropic/claude-sonnet-4-7` (not in Anthropic's catalog). Grok text ids (`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`) are a separate type, `QgridGrokModel`; see [Using Grok](#using-grok).
 

@@ -1,28 +1,34 @@
 # Antigravity agy Runtime
 
-Use this reference before changing the `antigravity/*` route, the `agy` spawn contract, the
-singleton registration row, Antigravity quota handling, or the Antigravity dashboard card.
-Everything here was measured against `agy` 1.1.23 on 2026-09-04 (init-before-stdin ordering on
-1.1.26, 2026-09-08); sanitized captures live in `packages/api/src/utils/providers/antigravity/__fixtures__/`
-and the contract tests read them. The 2026-09-08 code-review fixes (singleton fail-closed, host
-settings gate, permission-mode gate, owner-only agent files, JSON-first auth marker, all-window quota,
-OpenAI-only option rejection) are folded into the sections below.
+Use this reference before changing the `antigravity/*` route, the resident `agy acp` runtime, the
+account registration rows and HOME slots, Antigravity quota handling, or the Antigravity dashboard card.
 
-The route was re-integrated onto 2.23.x on 2026-12-01 (provider registry `PROVIDER_IDS`, model
-catalog efforts, and the Grok-era token paths). The dashboard chat uses the shared `low|medium|high`
-effort list (`low|medium|high`); `xhigh` is reachable through the SDK and raw API. A live run on
-agy 1.2.3 (2026-12-01) through `runAgySession` passed for `gemini-4-hydrogen` at low, medium, xhigh,
-and with a JSON-only system prompt; per-request agent files were removed afterwards. The September
-fixtures were not re-captured.
+History in brief:
+
+- 2026-09-04 to 09-08: the first route spawned `agy -p` per request and was measured on agy
+  1.1.23–1.1.26. Sanitized `/usage` and unknown-model captures remain in
+  `packages/api/src/utils/providers/antigravity/__fixtures__/`; the stream-json captures were removed
+  with the `-p` generation path.
+- 2026-12-01: the route was re-integrated onto 2.23.x (provider registry `PROVIDER_IDS`, model
+  catalog efforts, the Grok-era token paths). The dashboard chat uses the shared `low|medium|high`
+  effort list; `xhigh` is reachable through the SDK and raw API.
+- 2026-12-03: the single host registration became an account pool (one `agy` HOME per account), and
+  generation moved from a fresh `agy -p` process per request to one resident `agy acp` process per
+  account HOME that opens a new ACP session per request. Both were verified the same day on agy
+  1.5.22, locally on macOS and in a locally built Linux release image with two slot accounts. The
+  rationale and measurements are in `decision-rationale.md`.
+- 2026-12-03 (SON-735): a clean turn's session is kept for the next turn of the same conversation, so
+  the Gemini conversation cache is reused. Any doubt falls back to a fresh session and full replay.
 
 ## Contents
 
 - What Antigravity is in qgrid
-- Singleton registration
+- Account registration
 - Process model and isolation
-- Spawn args and env
-- Agent definition
-- Input and output adaptation
+- Session pinning
+- Spawn and env
+- Base agent definition
+- ACP turn protocol
 - Structured output and tools
 - Errors
 - Quota and usage
@@ -32,137 +38,252 @@ fixtures were not re-captured.
 
 ## What Antigravity Is In qgrid
 
-`antigravity/*` routes Gemini models through Google's Antigravity CLI (`agy`) in headless print
-mode. The prefix names the runtime, not the model vendor. Login is the operator's interactive
-`agy` sign-in on the qgrid server host (OS Keychain); qgrid never stores, reads, or forwards the
-OAuth token. There is exactly one registration per qgrid host.
+`antigravity/*` routes Gemini models through Google's Antigravity CLI (`agy`), driven over the Agent
+Client Protocol (`agy acp`, JSON-RPC over stdio). The prefix names the runtime, not the model vendor.
+Login is the operator's interactive `agy` sign-in on the qgrid server host; qgrid never stores, reads,
+copies, or forwards the OAuth token. `agy` keeps its login under `$HOME/.gemini` (a file on Linux, the
+Keychain on macOS), so qgrid separates accounts by giving each one its own HOME and stores only that
+location.
 
 Source files: `packages/api/src/utils/providers/antigravity/`
 
-- `antigravity-constants.ts`: fixed names, supported base slugs, minimum CLI version, paths.
-- `agy-cli.ts`: `agy --version` check, narrow child env, read-only `/usage` probe and parser.
-- `agy-session.ts`: per-request agent file, spawn, NDJSON consumption, tool-step abort, cleanup.
-- `agy-input.ts` / `agy-stream-adapter.ts`: history flattening and stream-json event parsing.
-- `antigravity-quota.ts`: 60-second `/usage` cache with typed failure kinds.
-- `antigravity-dispatcher.ts`: registration state, gates, generate/stream, status.
+- `antigravity-constants.ts`: fixed names (`qgrid-acp` base agent), supported base slugs, minimum
+  CLI version, paths.
+- `agy-cli.ts`: `agy --version` check, settings gate, narrow child env, read-only `-p /usage` probe
+  and parser.
+- `agy-acp.ts`: `AgyAcpConnection` (one `agy acp` process, JSON-RPC framing, initialize check),
+  `AgyAcpPool` (one connection per HOME), `runAgyAcpTurn` (resume a pinned session or open a fresh
+  one, run one turn).
+- `agy-session-pin.ts`: the pinned-session record, per-connection idle map (lease, TTL, LRU), and the
+  pure resume decision `resumeRejection`.
+- `agy-agent.ts`: base agent file, no-tools preamble, `AntigravityIsolationError`, stale agent
+  sweep, `AgyTurnRequest`/`AgyTurnResult`.
+- `agy-input.ts` / `agy-result.ts`: history flattening; usage mapping and the quota-error pattern.
+- `antigravity-home.ts`: per-account HOME slots under `QGRID_ANTIGRAVITY_HOME_DIR`.
+- `antigravity-quota.ts`: per-HOME `/usage` snapshot with typed failure kinds; a non-probing peek for
+  the request path and one shared in-flight probe per HOME.
+- `antigravity-dispatcher.ts`: account pool, per-account gates, weighted selection, generate/stream,
+  status, process release on account removal and shutdown.
 
-## Singleton Registration
+## Account Registration
 
-The `tokens` table holds one fixed row: `provider = antigravity`, `name = antigravity/local`.
-The existing `(provider, name)` unique index enforces the singleton; no migration was needed.
+Credentials are a union (`token.types.ts`); neither variant holds a secret:
 
-- Credentials JSON is `{ "authSource": "system-keychain" }` only. `/usage` and `/help` expose no
-  account identifier, so nothing else is persisted and account mismatch cannot be verified.
-- `QgridFrame.registerAntigravity()` is the only write path. It runs `agy --version` plus the host
-  settings gate (below), then the read-only `/usage` probe (proves the host is signed in), refuses
-  while a stray active `antigravity/*` row exists, then upserts the fixed row. A second call
-  reconnects the same row and clears `reauth_required`.
-- The generic token APIs enforce the same invariant: `addToken` rejects `provider = antigravity`
-  (400, points at `registerAntigravity`), and `updateToken` on the row rejects a rename.
-- `active`, `quota_threshold`, `reauth_required`, and `ord` keep their normal meaning. `weight`
-  stays at the database default and has no routing meaning. The dashboard hides the name editor
-  and weight control for this row.
-- The dispatcher fails closed on invariant violations: more than one active antigravity row, or an
-  active row whose name is not `antigravity/local`, empties the registration and records
-  `invalidReason`; requests fail with `antigravity registration is invalid: ...` until reconcile
-  sees a valid set again. A missing row and an inactive row are the same state for the dispatcher:
-  requests fail with one `No active antigravity/local registration` message. Cold start loads
-  active rows; with none, startup runs only the CLI/settings check and skips the `/usage` sign-in
-  probe.
-- `QgridFrame.antigravityStatus()` feeds the dashboard card with exactly what it reads: `cli` (live
-  version with `settingsWarnings`, or the missing/outdated/unsafe-settings result), `quota` (sign-in
-  state and the most-used window), and `invalidReason`, all from 60-second caches. Row state comes
-  from the token list. It carries no host paths. `registerAntigravity()` returns `{ reconnected }`.
-- Token targeting resolves `antigravity/local` like any other token name; another `antigravity/...`
-  name has no active row and fails with `Active token not found`.
-- Token subscriber: active INSERT/UPDATE replaces the registration (`onTokenUpserted`; a
-  non-canonical name fails closed instead), an inactive UPDATE or a DELETE clears it
-  (`onTokenRemoved`), reconcile replaces from active rows. Antigravity rows never trigger the
-  Anthropic keepalive reschedule.
-- A proven sign-in failure (auth marker during the probe or a request) records
-  `reauth_required = true` through the shared auth-death path. The next reconcile deactivates rows
-  with `reauth_required` (as for every provider). Reconnect clears the flag and, for a row
-  deactivated that way, turns it active again; a manually deactivated row stays inactive.
+- `{ "authSource": "system-keychain" }`: the login in the server process HOME. It is the fixed row
+  `antigravity/local`, one per host, and is the only option on a host without slots.
+- `{ "authSource": "agy-home", "slot": "<uuid>" }`: a per-account HOME at
+  `$QGRID_ANTIGRAVITY_HOME_DIR/<slot>` (`antigravity-home.ts`). Slot rows are named
+  `antigravity/<name>`.
+
+`/usage` and `/help` expose no account identifier, so qgrid cannot verify which Google account a HOME
+holds. The account-identity key for this provider is `slot` (`TOKEN_IDENTITY_KEYS`).
+
+Slots are enabled only when `QGRID_ANTIGRAVITY_HOME_DIR` is set. The release Docker image sets it to
+`/home/node/.qgrid/antigravity`, which must be a persistent volume. On macOS a fresh HOME bypasses the
+Keychain login (it starts unauthenticated) and signing a slot in could clash with the Keychain entry,
+so local Mac use keeps the single host login and leaves the variable unset.
+
+Write paths:
+
+- `QgridFrame.addAntigravityAccount(name)` requires `QGRID_ANTIGRAVITY_HOME_DIR` (400 otherwise),
+  rejects `antigravity/local` and existing names, creates a `0700` slot directory, and inserts
+  `antigravity/<name>` with `active = false` and `reauth_required = true`. It returns
+  `{ tokenId, loginCommand }`; the command is `env HOME=<slot home> agy acp --login`.
+- The operator runs that command on the server with a TTY (in Docker, prefix
+  `docker exec -it <container>`). `agy` reads the authorization code only from a terminal; piped
+  stdin fails immediately. `agy acp --login` waits for the code with no time limit (verified for more
+  than 75 seconds), prints `Logged in as <account>`, and exits. The older `-p /usage` login gave up
+  after 60 seconds.
+- `QgridFrame.registerAntigravity(tokenId)` verifies that HOME (`agy --version`, the settings gate
+  below, then the read-only `/usage` probe) and saves the row with `reauth_required = false`. A row
+  that was waiting for login or was deactivated by an auth failure becomes active; a manually
+  deactivated row stays inactive. `registerAntigravity()` without `tokenId` does the same for the
+  server process HOME and creates or reconnects `antigravity/local`. Both return `{ reconnected }`.
+  After a successful check the HOME's resident `agy acp` process is released, so the next request
+  starts one under the new login.
+- `addToken` rejects `provider = antigravity` (400, points at `addAntigravityAccount` or
+  `registerAntigravity`). `updateToken` rejects renaming `antigravity/local`; slot rows can be
+  renamed. `removeToken` on a slot row first releases that HOME's `agy acp` process (a live process
+  could otherwise rewrite login files into the deleted slot), then deletes the slot directory, login
+  included; the host login is never touched.
+
+Row fields keep their normal meaning: `active`, `quota_threshold`, `reauth_required`, `ord`, and
+`weight` (the routing share, editable in the dashboard).
+
+Dashboard: the add modal shows "Add Antigravity account" (takes a name) when `accountsEnabled`,
+otherwise "Register Antigravity (this host)"; after creating an account it shows the login command.
+Each account card has its own 7d quota bar, the weight and threshold controls, and, while the row
+needs login, the login command and a `연결` button that calls `registerAntigravity(tokenId)`. The
+token table's credential preview shows `agy login slot` or `host agy login`.
+
+Dispatcher (`antigravity-dispatcher.ts`):
+
+- The pool holds active rows. Token subscriber INSERT/UPDATE/DELETE events and reconcile update it;
+  cold start sweeps stale agent directories, loads active rows, and runs the server-HOME CLI check in
+  the background. Every row entering the pool (boot, add, reconnect) is prewarmed: its `agy acp`
+  process starts and opens and closes one empty session (no model call), which also detects a lost
+  sign-in. Its CLI check and, when a threshold is set, its `/usage` snapshot refresh in the
+  background. A 60-second timer repeats that refresh for every pooled account. A row whose HOME cannot be
+  resolved (a slot row while `QGRID_ANTIGRAVITY_HOME_DIR` is unset) is skipped with a warning.
+  Antigravity rows never trigger the Anthropic keepalive reschedule.
+- When a row leaves the pool (delete or deactivation), the HOME's `agy acp` process is released
+  unless another pooled account uses the same HOME. `stop()` releases every process.
+- Selection follows the Anthropic rules. Each candidate passes a per-account gate that reads only
+  the last background results and spawns nothing: CLI version plus `settings.json` for that HOME
+  (awaited only when that HOME has never been checked), then, only when `quota_threshold` is set,
+  the last `/usage` snapshot. A missing snapshot or `lookup_failed` fails open; an over-threshold
+  account is excluded. A sign-in failure found by the prewarm, the refresh, or a turn marks the row
+  `reauth_required`, whose deactivation removes it from the pool. Eligible accounts are chosen by
+  `SmoothWeightedRoundRobin` using `weight`.
+- `removeToken` takes the account out of the pool and releases its process before deleting the slot,
+  so a background refresh never spawns `agy` in a slot being deleted.
+- `preferredTokenId` (explicit `tokenName` targeting) admits only that account and does not touch
+  the weighted state. A single blocked candidate rethrows its own error; when every candidate is over
+  threshold the request fails with `QuotaThresholdExceededError`.
+- Every `agy acp` process and probe gets the account HOME, so `agy` runs with `HOME=<account home>`.
+- `QgridFrame.antigravityStatus()` returns `cli` (the server-HOME CLI check, 60-second cache),
+  `accountsEnabled` (whether slots are enabled), and `loginCommands` (`{ tokenId, command }` for each
+  slot row). Per-account quota comes from the usage API; row state comes from the token list.
+- A proven sign-in failure (auth marker during a probe, or ACP "Authentication required" during a
+  request) records `reauth_required = true` through the shared auth-death path. The next reconcile
+  deactivates rows with `reauth_required` (as for every provider). Reconnect clears the flag.
+
+Verified live on 2026-12-03 in a locally built release image: two separate Google accounts in two
+slots reported separate quota, unpinned requests alternated between them (2.3–3.3 s each through the
+ACP runtime), a threshold skip routed to the other account, logins survived container replacement on
+the same volume, and removing a row stopped its `agy acp` process and deleted its slot. A fresh HOME
+needed no seeding beyond the login.
 
 ## Process Model And Isolation
 
-Every request spawns a fresh `agy` process; there is no worker pool, no `--continue`,
-`--conversation`, or `--input-format stream-json` session reuse. Full caller history is replayed.
+`AgyAcpPool` keeps at most one `agy acp --agent qgrid-acp` process per account HOME. The process is
+spawned lazily by the first request for that HOME and reused by every later request. A request opens
+its own ACP session and replays the full caller history, unless it continues a session kept from the
+previous turn of the same conversation (see Session Pinning). The caller still sends the full history
+on every request; only what qgrid sends to agy shrinks.
 
-Measured facts that shaped the design:
+Lifecycle:
 
-- `--agent` accepts only a name, never a path. On 1.1.23 only the global directory
-  `~/.gemini/config/agents/` was searched in `-p` mode. Since 1.2.11 headless runs also find workspace
-  `.agents/agents/<name>/agent.md` (changelog; re-measured on 1.5.22, 2026-12-02), so qgrid writes one
-  agent per request under the isolated cwd (`/tmp/qgrid-antigravity/.agents/agents/`) and never
-  touches the operator's HOME. Files are removed on every exit path; `sweepStaleAgentDirs` removes
-  `qgrid-*` leftovers older than twice the maximum request timeout (one hour) at startup.
+- A connection becomes usable only after `initialize` succeeds. If start-up fails, the connection
+  is closed and the request fails.
+- If the process exits, every pending JSON-RPC request on it is rejected (`agy acp exited (code N)`
+  with stderr), the connection leaves the pool, and the next request for that HOME spawns a new
+  process. There is no automatic retry of the failed request.
+- `release(home)` closes the connection (stdin end plus kill). In-flight turns on that HOME fail with
+  `agy acp connection closed`. Release happens on reconnect, on removal or deactivation of the last
+  row using the HOME, on auth failure, and on dispatcher stop.
+- `agy acp` exits immediately on stdin EOF or SIGTERM (measured 2026-12-03, agy 1.5.22), so it does
+  not outlive the qgrid server.
+
+Isolation, measured facts that shaped the design:
+
+- `--agent` accepts only a name, never a path. Since 1.2.11 the CLI finds workspace
+  `.agents/agents/<name>/agent.md`, so qgrid writes its one base agent under the isolated cwd
+  (`/tmp/qgrid-antigravity/.agents/agents/qgrid-acp/`) and never touches the account HOME.
+- A missing `--agent` name silently falls back to the default agent (11.5k input tokens, tools on),
+  and ACP reports nothing about which agent loaded (measured 2026-12-03, agy 1.5.22). qgrid
+  therefore rewrites the base agent file right before every spawn, and `sweepStaleAgentDirs` (boot)
+  removes `qgrid-*` leftovers older than one hour but always skips `qgrid-acp`.
 - `excludeDefaultComponents: true` (frontmatter, 1.2.1+) drops the CLI's default prompt sections and
   built-in tools. Measured on 1.5.22 with `Reply 2+3`: 3,676 input tokens with `tools: [finish]` alone,
-  463 with `excludeDefaultComponents: true` added (418 with `tools: []`). Asked to read a file or run
-  `ls`, the model answered that it has no tools and no tool step occurred. Without any `tools` key the
-  turn never finished (2-minute print timeout), so the agent keeps `tools: [finish]`.
-- `init.tools` still advertises the build's tool list (60 on 1.5.22) and is not an isolation signal;
-  the tool-step abort stays as the enforcement backstop.
-- Every spawn passes `--settings '{"toolPermission":"request-review","useG1Credits":false}'`
-  (session-only, never saved). `--settings '{"toolPermission":"strict"}'` was reflected in
-  `init.permission_mode`, so the flag is honored. It also wins over the host file: with the host
-  `settings.json` temporarily set to `toolPermission: "strict"`, a run with the session settings
-  reported `request-review` (1.5.22, 2026-12-02). `useG1Credits` takes the same merge path but could
-  not be observed on an account without credits, so the host settings gate below stays as a second
-  line of defense.
+  463 with `excludeDefaultComponents: true` added. Without any `tools` key the turn never finished,
+  so the agent keeps `tools: [finish]`. `finish` never appears as an ACP `tool_call` (measured
+  2026-12-03).
 - `inheritCustomizations: false` removes the operator's skills, rules, plugins, subagents, and MCP
-  servers (the global `~/.gemini/GEMINI.md` rule stopped being injected). It does not cover
-  `hooks.json`; operator hooks still load.
-- Any `step_type: "tool"` event aborts the request: the child is killed and the request fails with
-  `AntigravityIsolationError`. This is the enforceable replacement for the `init.tools` check.
-- Headless permission mode must be `request-review`; qgrid never passes
-  `--dangerously-skip-permissions`. `init` arrives before agy reads stdin (measured on 1.1.26: an
-  open, empty stdin still yields `init`; closing it exits 0), so the prompt is written only after
-  `init.permission_mode === "request-review"`. Any other value, or a missing field, kills the child
-  with `AntigravityPermissionModeError` before the model receives anything.
-- Host settings gate (`~/.gemini/antigravity-cli/settings.json`, read with the 60-second CLI check
-  and again at registration): `useG1Credits: true` (paid AI credits after the plan quota, per the
-  official credits docs) and `toolPermission` other than `request-review` fail closed for both
-  registration and generation (`unsafe_settings`, `... is unsafe for qgrid: ...`). A non-empty
-  `permissions.allow` is reported as a warning in status and logs but does not block (user decision
-  2026-09-08: the model only sees `finish`, and any tool step aborts). An unparsable file counts as
-  unsafe because the gate cannot be evaluated. qgrid never edits the file.
-- The per-request agent directory is `0700` and `agent.md` is `0600` (chmod after write, so umask
-  does not widen them): the file holds the caller's full system prompt.
-- cwd is `/tmp/qgrid-antigravity`; it holds only the per-request agent files, so the server's
-  working directory is never exposed as the agy workspace.
+  servers. It does not cover `hooks.json`; operator hooks still load.
+- `session/new` passes `mcpServers: []`, and `initialize` advertises no client file system or
+  terminal (`fs.readTextFile`/`writeTextFile` false, `terminal` false).
+- Any `tool_call` or `tool_call_update` session update, or any `session/request_permission`, aborts
+  the turn with `AntigravityIsolationError` and sends `session/cancel` for that session. Permission
+  requests are always answered with outcome `cancelled`. Other agent-to-client requests get JSON-RPC
+  `-32601`.
+- `agy acp` has no `--settings` flag, so `toolPermission: request-review` and `useG1Credits: false`
+  can no longer be forced per session as the `-p` path did. The per-HOME settings gate is the only
+  defense: `~/.gemini/antigravity-cli/settings.json` in the account HOME is read with the 60-second
+  CLI check on every admission and again at registration. `useG1Credits: true` (paid AI credits
+  after the plan quota, per the official credits docs) and `toolPermission` other than
+  `request-review` fail closed for both registration and generation (`unsafe_settings`,
+  `... is unsafe for qgrid: ...`). A non-empty `permissions.allow` is reported as a warning in status
+  and logs but does not block (user decision 2026-09-08). An unparsable file counts as unsafe. qgrid
+  never edits the file.
+- Each session sets `mode` to `default` through `session/set_config_option` and checks the echoed
+  value.
+- The agent directory is `0700` and `agent.md` is `0600` (chmod after write, so umask does not widen
+  them). The file now holds only the no-tools preamble; the caller system prompt travels in the
+  session `_meta` and is never written to disk.
+- cwd is `/tmp/qgrid-antigravity`; it holds only the agent files, so the server's working directory
+  is never exposed as the agy workspace.
 
-## Spawn Args And Env
+## Session Pinning
+
+Pinning keeps the Gemini conversation cache warm. It is only an optimization: whenever qgrid cannot
+prove the next request continues exactly what a kept session has seen, it closes that session and
+replays the full history on a fresh one, so pinning never fails a request.
+
+Measured on agy 1.5.22 (2026-12-03): the cache still hit after 60 s idle and was gone after 300 s
+(the session still worked, uncached); a second `session/prompt` on a session mid-turn corrupted the
+first turn (end_turn without usage); a cancelled prompt stays in the session context; 100 open
+sessions cost about 2 MB each.
+
+Record (`PinnedSession`, owned by the connection, dies with the process): `sessionId`, model,
+effort, digest of the system actually sent in `_meta`, length and digest of the history the session
+has consumed (the previous turn's incoming history), the previous turn's user text (null when it was
+tool results), the raw previous reply, and the turn count.
+
+Flow:
+
+- `qgrid.dispatcher.ts` passes `sessionPin { coord, keep, inputInHistory }` (`decideSessionPin`).
+  `keep` is true only when the caller can come back: the request carries a coordinate, a
+  `cacheAffinityKey`, or tools. Otherwise the session is closed as before.
+- `AntigravityDispatcher` sends the request to the coordinate's account without weighted selection
+  only when no different `tokenName` target is set, the account is in the pool and passes `admit`,
+  and its live connection still holds that session idle (`agyAcpPool.isPinned`). Otherwise normal
+  selection and a fresh session. The coordinate is only a lookup key.
+- `runAgyAcpTurn` takes (leases) the record out of the idle map. A busy or missing session means a
+  fresh session; requests never queue on a session.
+- `resumeRejection` accepts only when model, effort, and system digest match and the history is the
+  consumed prefix (same length and digest) followed by exactly: the previous user message (same
+  text, when the previous input was a user message), then the previous reply, then
+  `function_call_output` items for those calls only when this request's input is those tool results
+  (`inputInHistory`); results present only in history would never reach the session. The reply matches as one assistant message equal
+  (trimmed) to the raw reply, its fence-stripped form, or a tool envelope's `answer` (string, or
+  `JSON.stringify` for JSON answers), or as `function_call` items with the same tool names in order
+  when the reply was a `tool_call` envelope. Retries (no new items), regenerations (different
+  reply), and edited or trimmed history are rejected.
+- A resumed turn sends only the current input text. After a clean `end_turn` with `keep`, the record
+  is updated and returned to the idle map; any other end (timeout, abort, isolation violation, RPC
+  error, other stop reason) closes the session.
+- A resumed turn that fails with a JSON-RPC error before any delta (not a quota error) is retried
+  once on a fresh session with full replay, within the same timeout and abort signal.
+- Eviction: 10-minute idle TTL (checked on access and every 60 s) and at most 64 idle sessions per
+  connection (least recently used first) are closed; process exit or `release(home)` drops all.
+
+## Spawn And Env
 
 ```text
-agy --print=
-  --input-format stream-json
-  --output-format stream-json
-  --agent qgrid-<uuid>
-  --model <base slug>            # gemini-4-hydrogen, never the -low/-medium/... variant
-  --effort <low|medium|high|xhigh>
-  --print-timeout <ceil(timeoutMs/1000)>s
-  --disable-slash-commands
-  --settings '{"toolPermission":"request-review","useG1Credits":false}'
+agy acp --agent qgrid-acp        # cwd /tmp/qgrid-antigravity, one process per account HOME
 ```
 
-Child env is exactly `PATH`, `HOME`, `TMPDIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`. The
-last two are the non-secret transport for Linux Secret Service (the Keychain equivalent per the
-official install docs); they are absent on macOS and untested live on Linux. `HOME` is required (a different `HOME` is
-unauthenticated). `GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, and Vertex/ADC selectors are never
-inherited, so a request cannot silently leave the registered Keychain account.
+Model, effort, mode, and system prompt are per session, not per process (see ACP Turn Protocol).
 
-The request timer (`timeoutMs`, default 240 s, AI SDK `providerOptions.qgrid.timeoutMs`) kills the
-child; `--print-timeout` mirrors it. `AbortSignal` kills the child and the logged request finishes
-as aborted, like the Anthropic route.
+Child env is exactly `PATH`, `HOME`, `TMPDIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`
+(`agyChildEnv(base, home)`). `HOME` is the account HOME: the server process HOME for
+`antigravity/local`, or the slot directory for a slot row. A different `HOME` is a different login.
+The last two variables are the non-secret transport for Linux Secret Service (the Keychain
+equivalent per the official install docs); they are absent on macOS. In the release container `agy`
+stored its login as a plain file under HOME. `GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL`, and
+Vertex/ADC selectors are never inherited, so a request cannot silently leave the account's login.
 
-## Agent Definition
+The request timer (`timeoutMs`, default 240 s, AI SDK `providerOptions.qgrid.timeoutMs`) and the
+caller's `AbortSignal` cancel the session with `session/cancel` and fail the request; the logged
+request finishes as aborted, like the Anthropic route. The process keeps running for other sessions.
+
+## Base Agent Definition
 
 ```markdown
 ---
-name: qgrid-<uuid>
-description: qgrid proxy model call (auto-generated per request, removed on completion)
+name: qgrid-acp
+description: qgrid proxy model calls (system prompt is appended per ACP session)
 hidden: true
 mainAgent: true
 subagent: false
@@ -175,41 +296,78 @@ tools:
 # Core Instructions
 
 <no-tools preamble>
-
-<caller system prompt + schema/envelope contract>
 ```
 
-The body is the system channel. The preamble tells the model it has no tools; without it the
-model attempted `run_command`/`list_dir` when only a schema contract was present.
+The preamble tells the model it has no tools; without it the model attempted
+`run_command`/`list_dir` when only a schema contract was present. The caller system prompt (with the
+schema or tool-envelope contract) is appended per session through `_meta`.
 
-## Input And Output Adaptation
+## ACP Turn Protocol
 
-- Input: one stdin line `{"event":"user","message":{"content":...}}`, then EOF. The content is
-  the current user text, preceded by `Prior conversation context:` plus the flattened history
-  (same flattening rules as the Anthropic adapter, shared `flattenColdHistory`). stdin avoids the
-  argv limit; a 630 KB prompt was accepted.
-- Output events: `init` (ignored except for ids), `step_update` with `agent_response.text_delta`
-  (streaming deltas), `step_update` with `step_type: "tool"` (abort), `result`.
-- `result.status` must be `SUCCESS`; `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING`, and
-  `RUNNING` fail with the status in the message. `result.response` is the final text (fences
-  stripped, same as Anthropic). `duration_seconds` becomes `durationMs`; TTFT is measured locally
-  from stdin submission to the first delta.
-- Usage: `input_tokens` and `cache_read_tokens` are exclusive categories (second turn of a
-  fixture: 4381 + 16289 while `total_tokens` = 4381 + 126), so qgrid sums them into `inputTokens`,
-  reports `cachedInputTokens = cache_read_tokens`, `reasoningOutputTokens = thinking_tokens`,
-  `outputTokens = output_tokens` (which already includes thinking), and cache creation 0.
-- `threadCoord` is `{ workerId: <registration id>, threadId: conversation_id, epoch: 0 }` for shape
-  compatibility only; the AI SDK does not store or replay `sessionKey` for `antigravity/*`.
+`AgyAcpConnection` speaks newline-delimited JSON-RPC 2.0 on the child's stdio.
+
+`initialize` (once per process): protocol version 1, client capabilities without file system or
+terminal. The response must advertise `agentCapabilities._meta.antigravity.systemPrompt.append:
+true`; otherwise the connection is refused, because the caller system prompt would be dropped
+silently. This capability is not in the agy changelog, which is why it is checked at runtime.
+Measured: 0.06–0.32 s.
+
+Per fresh session (`runAgyAcpTurn`; a resumed session skips steps 1 and 2 and sends only the current
+input in step 3):
+
+1. `session/new` with `{ cwd: "/tmp/qgrid-antigravity", mcpServers: [], _meta: { antigravity: {
+   systemPrompt: { append: <caller system> } } } }`. The first `session/new` after start took about
+   1.7 s, later ones about 0.01 s. A 46 KB system prompt was applied correctly.
+2. `session/set_config_option` for `model` (base slug), `thought_level` (effort), and `mode`
+   (`default`), in that order. Each response's `configOptions` must echo the requested value as
+   `currentValue`, or the request fails before the prompt is sent. New sessions default to `high`
+   effort, so the check matters.
+3. `session/prompt` with one text block: the current user text, preceded by
+   `Prior conversation context:` plus the flattened history (shared `flattenColdHistory`, same rules
+   as the Anthropic adapter).
+4. `session/update` notifications with `agent_message_chunk` stream the reply as deltas. TTFT is
+   measured locally from just before `session/prompt` to the first delta.
+5. The prompt result carries `stopReason` and `usage { inputTokens, cachedReadTokens, outputTokens,
+   thoughtTokens }`.
+6. In `finally` the session is either returned to the connection's pinned map (clean `end_turn` and
+   the caller can come back) or closed with `session/close`, whose failure is only logged.
+
+Result mapping:
+
+- `stopReason: "end_turn"` is success. Any other stop reason is an error result with
+  `status = stopReason.toUpperCase()` and `agy stopped the turn: <stopReason>`.
+- A JSON-RPC error on `session/prompt` becomes an error result (`status: ERROR`); if its message
+  matches the quota pattern (`AGY_QUOTA_EXHAUSTED_RE`), `quotaExhausted` is set and the dispatcher
+  invalidates that HOME's quota cache.
+- Thrown instead of returned: isolation violations, timeout, abort, process exit, protocol errors
+  (missing `sessionId`, config not applied), and auth failures.
+- Usage: `inputTokens` and `cachedReadTokens` are disjoint (measured 2026-12-03), so qgrid sums them
+  into standard `inputTokens`, reports `cachedInputTokens = cachedReadTokens`,
+  `reasoningOutputTokens = thoughtTokens`, `outputTokens = outputTokens`, and cache creation 0
+  (`toAgyUsageBreakdown`).
+- The reply text is fence-stripped, as on Anthropic. `durationMs` is local wall time including
+  connection acquire.
+- `threadCoord` is `{ workerId: <token id>, threadId: <ACP sessionId>, epoch: <turns the session has
+  run> }`. The client returns it as the lookup key for the next turn (Session Pinning).
+
+Auth: a signed-out HOME fails `session/new` with JSON-RPC `-32000` "Authentication required"
+(measured 2026-12-03). qgrid matches that code or message on `session/new` and `session/prompt`,
+releases the HOME's process, and throws `AntigravityAuthRequiredError`; the dispatcher marks the row
+`reauth_required`.
+
+Concurrency: one process serves many sessions at once. 16 concurrent requests in one process were
+all correct and isolated per session (wall 16.1 s, p50 7.0 s), versus 17.7 s for 16 parallel `-p`
+processes and 14.6 s with `--process-per-session` (measured 2026-12-03). Throughput is bound by the
+account, not the process count, so batch throughput scales by adding accounts.
 
 ## Structured Output And Tools
 
 `--json-schema` is not used. With the default `request-review` permission mode the CLI's result
-tool `finish` was denied by the permission pre-tool hook on every attempt (default agent, trusted
-or untrusted workspace), and with the qgrid agent the model never reached `finish` at all; either
-way runs looped for four turns (44k-65k input tokens) and ended with `structured_output: null`. Instead the
-schema or tool envelope is rendered as text at the end of the agent body (`schema-prompt.ts`, the
-same SON-532 contract as Anthropic), the server strips fences, and `parseEnvelope` or the
-consumer's zod validates. A fixture shows a single-turn clean JSON reply under this contract.
+tool `finish` was denied by the permission pre-tool hook in `-p` mode, and runs looped for four turns
+(44k-65k input tokens) and ended with `structured_output: null`. Instead the schema or tool envelope
+is rendered as text at the end of the caller system prompt (`schema-prompt.ts`, the same SON-532
+contract as Anthropic), which reaches agy through the session `_meta` append. The server strips
+fences, and `parseEnvelope` or the consumer's zod validates.
 
 Tool calling is qgrid's emulation only; Antigravity native tools are never exposed.
 
@@ -219,26 +377,34 @@ Each condition fails with a distinct message:
 
 | Condition | Message prefix |
 | --- | --- |
-| No active row (missing or inactive) | `No active antigravity/local registration; register or activate this host's agy account in the dashboard (Tokens)` |
+| No active account | `No active antigravity account; add or reconnect one in the dashboard (Tokens)` |
 | `agy` missing on PATH | `agy CLI not found on PATH; install the Antigravity CLI (...)` |
-| `agy` older than 1.5.8 | `agy <v> is older than the minimum supported 1.5.8; run \`agy update\`` |
-| Host not signed in | `agy is not signed in on this host; run \`agy\` interactively to sign in, then reconnect antigravity/local` |
+| `agy` older than 1.5.10 | `agy <v> is older than the minimum supported 1.5.10; run \`agy update\`` |
+| Account not signed in | `agy is not signed in for this account; sign in with \`agy\` on the server host (see the dashboard's login command), then reconnect` |
+| `agy acp` lacks per-session system prompts | `agy acp does not support per-session system prompts (_meta.antigravity.systemPrompt.append); run \`agy update\`` |
+| Model, effort, or mode not applied | `agy acp did not apply <id>=<value> (current: ...)` |
+| Process exited | `agy acp exited (code N) — stderr: ...` |
+| Process released mid-turn | `agy acp connection closed` |
+| Non-`end_turn` stop | `antigravity error (<account>) [<STOPREASON>]: agy stopped the turn: <stopReason>` |
+| JSON-RPC error on the prompt | `antigravity error (<account>) [ERROR]: <message>` |
+| Quota-like prompt error | `quota exhausted (<account>): <message>` |
+| Timeout | `agy session timeout after <N>s` |
 | Unsupported model (400) | `Unsupported antigravity model: ...` |
-| Tool attempt | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
-| Quota gate | `All antigravity tokens exceeded quota threshold: antigravity/local (threshold N%)` |
+| Tool attempt or permission request | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
+| Quota gate (every account over threshold) | `All antigravity tokens exceeded quota threshold: antigravity/a (threshold N%), antigravity/b (threshold M%)` |
+| Several accounts blocked for mixed reasons | `No antigravity account is available: <name>: <reason>; ...` |
 | Wrong target name | `Active token not found: antigravity/...` |
+| Targeted account not in the pool | `Preferred antigravity token <id> is not available` |
 | Effort outside the model's table (400) | `effort "max" is not supported for antigravity/gemini-4-hydrogen (supported: low, medium, high, xhigh)` |
-| Unsafe host settings | `~/.gemini/antigravity-cli/settings.json is unsafe for qgrid: useG1Credits is true; ...` |
-| Wrong permission mode at spawn | `agy started with permission_mode "..."; qgrid requires "request-review" (...)` |
-| Invariant violation | `antigravity registration is invalid: active antigravity rows (...) break the singleton; exactly one row named antigravity/local is allowed; fix the tokens table and reconnect` |
-| Generic add / edit | `antigravity is registered through registerAntigravity (host agy sign-in), not addToken` / `antigravity/local cannot be renamed` |
-| Stray row at registration | `remove stray active antigravity token row(s) first: ... (only antigravity/local may exist)` |
+| Unsafe settings in the account HOME | `~/.gemini/antigravity-cli/settings.json is unsafe for qgrid: useG1Credits is true; ...` |
+| Generic add / edit | `antigravity accounts are added through addAntigravityAccount or registerAntigravity, not addToken` / `antigravity/local cannot be renamed` |
+| Slots not enabled (add account) | `this server cannot hold multiple antigravity accounts: set QGRID_ANTIGRAVITY_HOME_DIR to a persistent directory` |
+| Slot row without the slot base | `antigravity accounts need QGRID_ANTIGRAVITY_HOME_DIR (a persistent directory for per-account agy logins)` |
 | Options the route cannot carry (400) | `Antigravity route does not support option(s): verbosity, serviceTier` |
 
-An unauthenticated `agy -p` prints `Authentication required. Please visit the URL to log in:` and
-waits; qgrid detects that marker only on non-JSON stdout lines and on stderr (a JSON delta or result
-whose text contains the same words is ordinary model output), kills the child, and returns the
-sign-in error.
+For the `/usage` probe, which still runs `agy -p`, an unauthenticated HOME prints
+`Authentication required. Please visit the URL to log in:` and waits; qgrid detects that marker only
+on non-JSON stdout lines and on stderr, kills the child, and returns the sign-in error.
 
 ## Quota And Usage
 
@@ -248,30 +414,39 @@ sign-in error.
 tested account exposed one Gemini bucket (`gemini-weekly`, `window: "weekly"`). qgrid takes every
 bucket in the Gemini group (`id` prefix `gemini-` or the group named "Gemini") without assuming
 window kinds, and the most-used one drives `utilizationPct` and the gate. `UsageResponse` reports
-that value as `sevenDay` (`windowDurationMins = 10080`); `fiveHour` is always null. The dashboard
-card shows one 7d row and no plan badge, because agy exposes no plan or tier in its official output.
+that value as `sevenDay` (`windowDurationMins = 10080`); `fiveHour` is always null. Each account's
+dashboard card shows one 7d row and no plan badge, because agy exposes no plan or tier in its official output.
 
-- Cache: 60 seconds, invalidated when a generation fails with a quota-style error.
+- Snapshot: refreshed every 60 seconds per account HOME in the background; a failed probe keeps the
+  last good snapshot. A quota-style generation error drops that HOME's snapshot and re-probes at once,
+  so the account fails open for the few seconds the probe takes. A dashboard read probes only when
+  the snapshot is older than 60 seconds, sharing any in-flight probe.
 - `quota_threshold` gates generation when any Gemini window reaches `100 - remaining% >= threshold`.
-  Lookup failure is fail-open; a sign-in failure from the probe is fail-closed because generation
-  would fail anyway. CLI problems never reach the probe: the CLI check runs first and fails closed.
+  Lookup failure is fail-open; a sign-in failure from the background probe marks the account
+  `reauth_required` because generation would fail anyway. CLI problems never reach the probe: the
+  CLI check runs first and fails closed for that account. The probe runs only for accounts with a
+  threshold.
 - `/credits` returned `no credits info found` on the tested account; qgrid never enables paid
   overages.
+
+Prompt cache: the Gemini cache is bound to the conversation. The same 5.9k prompt in fresh `-p`
+processes read 0 cached tokens every time; a second turn in one ACP session read 18,752; a new
+session read 0 (measured 2026-12-03). Session pinning is what makes cache reads possible: a pinned
+conversation with a 15k-token system read about 12.7k cached tokens on each later turn, a fresh
+session replaying the same history read 0. ACP `usage` is per turn, not cumulative.
 
 ## Models, Effort, And Cost
 
 Supported (`agy models` base slugs, agy 1.2.3 on 2026-12-01): `gemini-4-hydrogen`. The Gemini 3.x
 slugs captured in September (`gemini-3.8-flash`, `3.7-flash`, `3.6-flash`, `3.1-pro`) are gone from
-the catalog; the fixtures still carry them as historical captures. The catalog is per account and
-changes upstream without notice, so `agy models` on the serving host is the source of truth. The CLI
-requires `--effort` for a base slug and rejects `--effort` combined with a suffixed slug, so qgrid
-always sends base slug + effort. The per-model table `ANTIGRAVITY_MODEL_EFFORTS` is the only effort
-vocabulary (`gemini-4-hydrogen`: `low | medium | high | xhigh`); `resolveAntigravityEffort` uses
-`low` when effort is omitted and rejects any other value with the supported list instead of coercing
-it. `xhigh` is absent from the 1.2.3 `--help` text but a live `--effort xhigh` run succeeded. The
-model catalog reads the same table. The requested base slug is
-recorded as both requested and serving model because the CLI does not report a separate serving
-model.
+the catalog. The catalog is per account and changes upstream without notice, so `agy models` on the
+serving host is the source of truth. qgrid always sends the base slug as the session `model` and the
+effort as `thought_level`; suffixed slugs (`-low`, `-medium`, ...) are never used. The per-model
+table `ANTIGRAVITY_MODEL_EFFORTS` is the only effort vocabulary (`gemini-4-hydrogen`:
+`low | medium | high | xhigh`); `resolveAntigravityEffort` uses `low` when effort is omitted and
+rejects any other value with the supported list instead of coercing it. The model catalog reads the
+same table. The requested base slug is recorded as both requested and serving model because the CLI
+does not report a separate serving model.
 
 Cost uses the public Gemini API Standard table in `model-cost.ts`: Gemini 4 Hydrogen
 $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M context (checked
@@ -280,35 +455,55 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
 
 ## Measured Deviations From The Original Brief
 
-- Workspace agent → global per-request agent (workspace discovery does not work in `-p`).
+- Workspace agent → global per-request agent (workspace discovery did not work in `-p` on 1.1.23).
 - `tools: []` and `init.tools` check → `tools: [finish]` + `excludeDefaultComponents: true`, with the tool-step abort as backstop.
 - Global agent directory → workspace `.agents/agents/` under the isolated cwd (1.2.11+).
 - `--json-schema` + `result.structured_output` → prompt-delivered contract (permission gate).
-- Suffixed model slugs → base slug + `--effort`.
+- Suffixed model slugs → base slug + separate effort.
 - `inputTokens = input_tokens` → `input_tokens + cache_read_tokens` (exclusive categories).
 - Five-hour window → not observed on the test account; the gate uses the most-used Gemini bucket
   and the dashboard shows a single weekly row.
-- Account metadata → none available; credentials hold the discriminator only.
+- Account metadata → none available; credentials hold the login location only.
+- One host login (`antigravity/local`) → account pool with a HOME slot per account (2026-12-03).
+- Fresh `agy -p` per request with a per-request agent file, `--settings`, and an
+  `init.permission_mode` gate → one resident `agy acp` process per HOME with a fixed base agent,
+  per-session system prompt via `_meta`, per-session config checks, and the settings-file gate as
+  the only permission defense (2026-12-03).
 
 ## Known Limits
 
-- Single host per shared database: the row points at whichever host runs the process. Do not run
-  two qgrid instances against one database expecting Antigravity to work on both.
+- Single host per shared database: rows point at whichever host runs the process (its HOME or its
+  slot directory). Do not run two qgrid instances against one database expecting Antigravity to
+  work on both.
+- Slot rows need `QGRID_ANTIGRAVITY_HOME_DIR` on a persistent volume; without the variable they are
+  skipped, and without persistence every container replacement signs them out.
 - Operator `hooks.json` still loads; qgrid cannot disable hooks from the CLI surface.
-- Operator `permissions.allow` rules in `~/.gemini/antigravity-cli/settings.json` apply; qgrid
-  surfaces them as a status warning rather than blocking. The model only sees `finish`, the prompt
-  is sent only under `request-review`, and any tool step aborts the request. Whether the executor
-  would run a tool the model names outside its list is unmeasured.
-- Linux Secret Service transport is forwarded but not smoke-tested on a Linux host.
-- Minimum version is 1.5.8 because qgrid passes the session `--settings` flag on every spawn: the
-  flag is absent from 1.2.3's `--help` and first appears in the agy changelog at 1.5.8. Workspace
-  agents in headless runs need 1.2.11 and `excludeDefaultComponents` 1.2.1. Verified on 1.5.22.
-  The default Agent Mode became Auto in 1.5.7, including `-p` runs; the session `--settings` keeps
-  `toolPermission` at `request-review`, and the init gate still rejects any other permission mode.
+- `agy acp` has no `--settings`, so `toolPermission` and `useG1Credits` cannot be forced per
+  session. A settings-file change made after the last check can apply for up to 60 seconds before
+  the gate sees it.
+- `permissions.allow` rules in the account's `~/.gemini/antigravity-cli/settings.json` apply; qgrid
+  surfaces them as a status warning rather than blocking. The model only sees `finish`, permission
+  requests are always cancelled, and any tool call aborts the request. Whether the executor would run
+  a tool the model names outside its list is unmeasured.
+- A dead process is replaced on the next request, but the request that saw it die fails; there is no
+  automatic retry. Releasing a HOME (reconnect, removal, deactivation, auth failure) fails any turn
+  still running on it.
+- Prompt-cache reuse needs the caller to return the coordinate (tool follow-ups, or AI SDK
+  `sessionKey`). Plain multi-turn without either opens a new session per request and reads no cache.
+  Pinned sessions live in the process, so a restart, a release, or 10 minutes idle loses them.
+- Linux Secret Service transport is forwarded but untested; the release container has no Secret
+  Service and `agy` stores the login as a file under HOME.
+- Minimum version is 1.5.10: the ACP server arrived in 1.5.0, session fixes in 1.5.1, and
+  `session/cancel`/`session/close` stopping subagent work in 1.5.10 (agy changelog). Per-session
+  system prompts are not in the changelog and are checked at `initialize`. Workspace agents need
+  1.2.11 and `excludeDefaultComponents` 1.2.1. Verified on 1.5.22.
 - Provider policy: the Antigravity terms (as read on 2026-12-01) allow headless `agy` and calling it from
-  another harness, but prohibit using the harness as a raw model proxy and pooling one entitlement
-  across users. A shared qgrid deployment is such a proxy; the operator accepts that risk. See
-  `decision-rationale.md`.
-- The September fixtures were captured on 1.1.23–1.1.26. `agy` updates itself without
-  operator action, so the version qgrid runs against can drift; upstream contract drift shows up as
-  fixture-test failures and `agy session closed without result` errors, not as silent behavior changes.
+  another harness, but prohibit using the harness as a raw model proxy and sharing or pooling
+  entitlements across users. A shared qgrid deployment is such a proxy, and putting several
+  subscription accounts behind it is entitlement pooling under the sharing/pooling clause.
+  Suspension affects Antigravity access for every pooled account. The operator accepts that risk.
+  See `decision-rationale.md`.
+- `agy` updates itself without operator action, so the version qgrid runs against can drift.
+  Upstream ACP drift shows up as `initialize` refusals, `did not apply` config errors, or
+  `agy acp exited` errors rather than silent behavior changes, except for a missing base agent,
+  which falls back silently (hence the rewrite before every spawn).

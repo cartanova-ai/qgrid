@@ -4,7 +4,6 @@ import {
   AGY_CURRENT_HEADER,
   AGY_HISTORY_HEADER,
   buildAgyUserMessage,
-  serializeAgyUserMessage,
 } from "./agy-input";
 
 describe("buildAgyUserMessage (cold history 평탄화)", () => {
@@ -51,14 +50,5 @@ describe("buildAgyUserMessage (cold history 평탄화)", () => {
         ],
       }),
     ).toBe("describe");
-  });
-});
-
-describe("serializeAgyUserMessage", () => {
-  it("stream-json user 이벤트 한 줄 + 개행", () => {
-    const line = serializeAgyUserMessage("hello\nworld");
-    expect(line.endsWith("\n")).toBe(true);
-    expect(JSON.parse(line)).toEqual({ event: "user", message: { content: "hello\nworld" } });
-    expect(line.trim().split("\n")).toHaveLength(1);
   });
 });

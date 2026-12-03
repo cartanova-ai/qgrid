@@ -95,10 +95,12 @@ Choose by affected area:
 | Anthropic quota parser | `packages/api/src/utils/providers/anthropic/anthropic-quota.test.ts` |
 | shared cost accounting | `packages/api/src/utils/providers/common/model-cost.test.ts` |
 | Antigravity CLI check, host settings gate, `/usage` parser and Gemini buckets, child env | `packages/api/src/utils/providers/antigravity/agy-cli.test.ts` |
-| Antigravity stream-json parsing (fixture-backed), init/permission mode, auth marker, usage mapping, tool-step detection | `packages/api/src/utils/providers/antigravity/agy-stream-adapter.test.ts` |
-| Antigravity spawn args, agent file lifecycle, init-gated stdin, timeout/abort/tool abort | `packages/api/src/utils/providers/antigravity/agy-session.test.ts` |
-| Antigravity singleton fail-closed, cold start, model effort table, most-used quota bucket | `packages/api/src/utils/providers/antigravity/antigravity-dispatcher.test.ts`, `antigravity-quota.test.ts` |
-| Antigravity registration, generic token API guards, targeting, weekly usage row | `packages/api/src/application/qgrid/qgrid.frame.test.ts` |
+| Antigravity ACP runtime: session open/config/prompt/close, base agent written before spawn, process reuse per HOME, initialize capability refusal, config echo check, tool-call and permission-request isolation, auth `-32000` release, stop reasons and quota errors, timeout/abort cancel, process exit and respawn, release, missing binary | `packages/api/src/utils/providers/antigravity/agy-acp.test.ts` |
+| Antigravity base agent file, owner-only modes, stale agent sweep (keeps `qgrid-acp`) | `packages/api/src/utils/providers/antigravity/agy-agent.test.ts` |
+| Antigravity usage mapping and quota-error pattern | `packages/api/src/utils/providers/antigravity/agy-result.test.ts` |
+| Antigravity history flattening | `packages/api/src/utils/providers/antigravity/agy-input.test.ts` |
+| Antigravity account pool, weighted selection, per-account gates, cold start, model effort table, per-HOME quota cache and most-used bucket | `packages/api/src/utils/providers/antigravity/antigravity-dispatcher.test.ts`, `antigravity-quota.test.ts` |
+| Antigravity account creation and registration, slot removal, generic token API guards, targeting, weekly usage row | `packages/api/src/application/qgrid/qgrid.frame.test.ts` |
 | Antigravity routing and unsupported-option rejection (400) | `packages/api/src/application/qgrid/qgrid.dispatcher.test.ts` |
 | TTFT tracker | `packages/api/src/utils/providers/common/ttft.test.ts` |
 
@@ -108,7 +110,7 @@ Run focused Vitest files from the owning package when possible, then broaden if 
 
 Real-provider E2E requires a prepared isolated qgrid server, a registered token, and explicit opt-in. It consumes subscription quota; do not run it against production as part of routine checks. Never report mocked tests as live-provider verification.
 
-The default entry point is `packages/ai-sdk/e2e/e2e.ts` (`mise exec -- pnpm --dir packages/ai-sdk e2e`). It checks text, streaming, and tool-plus-structured output, and follows each returned `requestLogId` to the persisted parent and steps. Set `QGRID_REAL_PROVIDER_ACCEPTANCE=1`, `QGRID_URL`, and `QGRID_MODEL` explicitly. A comma-separated model list explicitly selects multiple provider runs. Each run uses a unique project label; no production logs are deleted. For Antigravity, pass `QGRID_MODEL=antigravity/gemini-4-hydrogen` against a server whose host is signed into `agy` with `antigravity/local` registered and active. Exact prose, token counts, costs, and timing are not acceptance criteria.
+The default entry point is `packages/ai-sdk/e2e/e2e.ts` (`mise exec -- pnpm --dir packages/ai-sdk e2e`). It checks text, streaming, and tool-plus-structured output, and follows each returned `requestLogId` to the persisted parent and steps. Set `QGRID_REAL_PROVIDER_ACCEPTANCE=1`, `QGRID_URL`, and `QGRID_MODEL` explicitly. A comma-separated model list explicitly selects multiple provider runs. Each run uses a unique project label; no production logs are deleted. For Antigravity, pass `QGRID_MODEL=antigravity/gemini-4-hydrogen` against a server with at least one active, signed-in Antigravity account (`antigravity/local` or a slot account). Exact prose, token counts, costs, and timing are not acceptance criteria.
 
 CI runs the DB-free tests plus existing package and empty-DB boot checks. Live E2E remains an explicit command; unavailable credentials or infrastructure mean unverified, not passed.
 
@@ -268,13 +270,13 @@ OpenAI `ImageGenerationError` kinds:
 
 Antigravity:
 
-`No active antigravity/local registration`:
+`No active antigravity account`:
 
-- The fixed row is missing or inactive. Register from the dashboard or toggle it active.
+- No active Antigravity row is in the dispatcher pool. Add or register an account from the dashboard, or toggle one active. A slot row is also skipped (with a `skipping <name>` warning) when `QGRID_ANTIGRAVITY_HOME_DIR` is unset.
 
-`agy is not signed in on this host`:
+`agy is not signed in for this account`:
 
-- The read-only `/usage` probe or a request saw the CLI's authentication prompt. Sign in with `agy` on the server host (same user/HOME as the qgrid process) and press Reconnect; the row's `reauth_required` clears on success.
+- The read-only `/usage` probe saw the CLI's authentication prompt, or a request's `session/new` or `session/prompt` failed with JSON-RPC `-32000` "Authentication required", in that account's HOME. The row is now `reauth_required` and the HOME's `agy acp` process was released. For a slot account, run the login command shown on its dashboard card on the server with a TTY (`docker exec -it <container> env HOME=<slot home> agy acp --login`); it waits for the code without a time limit and prints `Logged in as <account>`. For `antigravity/local`, sign in with `agy` as the qgrid process user. Then press `연결`; `reauth_required` clears on success and the next request starts a fresh process. Piped stdin cannot answer the login prompt.
 
 `agy CLI not found on PATH` / `agy X is older than the minimum supported ...`:
 
@@ -282,11 +284,15 @@ Antigravity:
 
 `~/.gemini/antigravity-cli/settings.json is unsafe for qgrid: ...`:
 
-- The host's global agy settings enable paid credit fallback (`useG1Credits`) or a non-default `toolPermission`. Fix the file on the host (qgrid never edits it) and press Reconnect.
+- The account HOME's agy settings enable paid credit fallback (`useG1Credits`) or a non-default `toolPermission`. Fix the file in that HOME (qgrid never edits it) and press `연결`.
 
-`antigravity registration is invalid: ...`:
+`All antigravity tokens exceeded quota threshold: ...` / `No antigravity account is available: ...`:
 
-- More than one active antigravity row, or an active row not named `antigravity/local`. Deactivate or delete the stray rows; the next subscriber event or reconcile clears the state.
+- Every account is over its threshold, or each account is blocked for its own listed reason. Check each account's 7d bar; a single account returns its own error instead.
+
+`this server cannot hold multiple antigravity accounts` / `antigravity accounts need QGRID_ANTIGRAVITY_HOME_DIR`:
+
+- Slots are not enabled on this server. Set `QGRID_ANTIGRAVITY_HOME_DIR` to a persistent directory (the release image already does), or use the host login `antigravity/local`.
 
 `effort "..." is not supported for antigravity/<model>`:
 
@@ -302,11 +308,19 @@ Antigravity:
 
 `agy attempted to call tool "..."`:
 
-- Isolation violation: the model emitted a tool step. The request was aborted before any output was accepted. Check the agent file contract (`tools: [finish]`) and the CLI version.
+- Isolation violation: the session emitted a `tool_call`/`tool_call_update` update or a `session/request_permission`. qgrid cancelled the session (permission requests are always answered `cancelled`) and failed the request. Check that `/tmp/qgrid-antigravity/.agents/agents/qgrid-acp/agent.md` exists with `tools: [finish]` and `excludeDefaultComponents: true` (a missing agent silently falls back to the default agent with tools on), and check the CLI version.
 
-`agy session closed without result`:
+`agy acp exited (code N)` / `agy acp connection closed`:
 
-- The child exited without a `result` event. The message carries the exit code and stderr; check the model/effort combination and the CLI version.
+- The account's resident process died mid-turn, or qgrid released it (reconnect, account removal or deactivation, auth failure, shutdown) while a turn was running. Pending requests on that process fail; there is no automatic retry. The next request for that HOME spawns a new process. Repeated exits point at the CLI: check stderr in the message and `agy --version`.
+
+`agy acp does not support per-session system prompts` / `agy acp did not apply <id>=<value>`:
+
+- The installed `agy` no longer advertises `_meta.antigravity.systemPrompt.append` at `initialize`, or did not echo the requested `model`, `thought_level`, or `mode`. Update `agy`; if it persists, the ACP contract changed upstream and `agy-acp.ts` needs re-measuring.
+
+`agy stopped the turn: <stopReason>` / `agy session timeout after <N>s`:
+
+- The prompt ended with a stop reason other than `end_turn`, or the request timer fired and qgrid sent `session/cancel`. Raise `timeoutMs` for long prompts; the process stays up either way.
 
 ## Debugging Rules
 

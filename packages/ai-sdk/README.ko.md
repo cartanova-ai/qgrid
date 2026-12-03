@@ -205,7 +205,7 @@ const { text } = await generateText({
 | --- | --- | --- | --- |
 | `tokenName` | provider prefix를 포함한 토큰 이름 | 공통 | `anthropic/yds`처럼 활성 토큰 하나를 엄격히 지정. prefix는 model provider와 같아야 하며 빈 값·누락·inactive·quota 초과 시 다른 토큰으로 fallback하지 않음 |
 | `logger` | `boolean` | 공통 | qgrid request log 저장 여부. 기본값은 `true`. `false`로 설정해도 client tool 실행과 multi-step 연결은 계속 동작 |
-| `sessionKey` | `string` | OpenAI, Grok (Grok은 `providerOptions.xai.promptCacheKey`도 받음). Anthropic은 미적용 | 전체 history 재전송 시 불투명 prompt-cache affinity를 파생하는 멀티턴 대화 식별자 ([아래](#멀티턴-prompt-cache-sessionkey) 참조) |
+| `sessionKey` | `string` | OpenAI, Grok (Grok은 `providerOptions.xai.promptCacheKey`도 받음), Antigravity. Anthropic은 미적용 | 전체 history 재전송 시 불투명 prompt-cache affinity를 파생하는 멀티턴 대화 식별자 ([아래](#멀티턴-prompt-cache-sessionkey) 참조) |
 | `thinking` | `boolean` | 공통 | 생략하면 기존 모델별 동작 유지. `true`는 effort로 깊이를 조절하고, `false`는 요청 effort와 config `defaultEffort`를 무시. 모델·실행 경로 미지원 시 오류 |
 | `effort` | OpenAI: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` \| `"ultra"` | OpenAI 전용 (`QgridOpenAIProviderOptions`) | ChatGPT 구독 Codex 경로의 reasoning 깊이. GPT-6 Astra, GPT-6/6.1 Sol, GPT-6.1 Terra, GPT-5.6 Sol/Terra는 `"ultra"`까지 지원하되 qgrid는 `"ultra"`를 백엔드에 `"max"`로 보내며(Codex의 ultra는 qgrid가 실행하지 않는 하위 에이전트 위임을 포함), GPT-6 Luna와 GPT-5.6 Luna는 `"max"`까지 지원하며, 모델이 지원하지 않는 값은 서버가 조용히 무시하고 백엔드 기본값을 적용. `"none"`/`"minimal"`은 공개 effort 값이 아니며 thinking 비활성화에는 `thinking: false`를 사용 |
 | `effort` | Anthropic: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | Anthropic 전용 (`QgridAnthropicProviderOptions`) | Claude Code `--effort` 허용값. 집합 밖의 값은 서버가 조용히 무시하고 qgrid 기본(`"low"`)을 적용. 모델별 상한(예: Sonnet 4.6은 `"xhigh"` 없음)은 Claude Code가 처리 |
@@ -267,6 +267,9 @@ const { text } = await generateText({
 
 - SDK 내부 affinity coordinate entry는 idle 10분 후 만료됩니다. 동일 affinity key 파생은 이 entry에 의존하지 않습니다.
 - `anthropic/*` 모델에서는 무시됩니다. Claude Code는 자체 prefix-cache 동작을 사용합니다.
+- `antigravity/*` 모델에서는 SDK가 직전 턴 좌표를 회송하고, 서버는 그 턴의 `agy` 세션을 남겨 두었다가
+  다음 턴이 대화를 정확히 이어 가면 그 세션에 이어 Gemini 대화 캐시를 재사용합니다. 조금이라도 어긋나면
+  새 세션에 전체 history를 재생합니다.
 
 ### Image Generation
 
@@ -778,7 +781,7 @@ type QgridSupportedModel =
 `antigravity/*` 모델은 qgrid 서버 호스트에 로그인된 Antigravity CLI(`agy`)로 실행됩니다. base slug이므로
 추론 단계는 `providerOptions.qgrid.effort`(`low | medium | high | xhigh`)로 고릅니다.
 호스트당 Antigravity 계정은 하나만 등록되므로 `tokenName`은 `antigravity/local`만 받고, `sessionKey`는
-`anthropic/*`처럼 무시됩니다. 텍스트 입력만 받으며 `thinking: false`, 이미지 생성, 웹 검색은 거부합니다.
+다음 턴을 같은 `agy` 세션에 잇습니다([위](#멀티턴-prompt-cache-sessionkey) 참조). 텍스트 입력만 받으며 `thinking: false`, 이미지 생성, 웹 검색은 거부합니다.
 
 `openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.2`, `openai/gpt-5.3-codex`는 하위 호환을 위해 타입에 남아 있지만, qgrid가 사용하는 ChatGPT 구독 Codex 경로에서는 더 이상 제공되지 않습니다. `gpt-5.4`와 `gpt-5.4-mini`는 2026-08-31에 retire되었고(대체: `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`), `gpt-5.2`와 `gpt-5.3-codex`는 그보다 먼저 해당 경로에서 제거되었습니다. 이 id로 요청하면 백엔드에서 실패합니다. 서버의 서비스 목록(대시보드 모델 선택)에는 다음 id도 없습니다: `openai/gpt-5.5`(Codex/ChatGPT 경로에서 은퇴(2026-10-14로 예고됐고, 2026-11-13 실요청이 ChatGPT 계정에서 거부됨)), `openai/gpt-5.3-codex-spark`(ChatGPT 계정에서 거부됨, 2026-09-29 확인), `anthropic/claude-opus-4`와 `anthropic/claude-sonnet-4`(2026-06-15 retire), `anthropic/claude-opus-4-1`(2026-08-05 retire, Claude Code가 Opus 5.5로 대체 서빙), `anthropic/claude-sonnet-4-5`(deprecated, 2026-11-30 retire 예정), `anthropic/claude-sonnet-4-7`(Anthropic 카탈로그에 없음). Grok 텍스트 id(`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`)는 별도 타입 `QgridGrokModel`입니다. [Grok 사용](#grok-사용)을 참고하세요.
 

@@ -9,7 +9,10 @@ import { createHash } from "node:crypto";
  */
 import { z } from "zod";
 
-import { type ReuseThreadCoord } from "../../utils/providers/common/provider-dispatcher";
+import {
+  type ReuseThreadCoord,
+  type SessionPinHint,
+} from "../../utils/providers/common/provider-dispatcher";
 import {
   jsonValueSchema,
   type JsonValue,
@@ -98,6 +101,17 @@ export function decideConvRouting(
     systemHash: sysHash,
     promptCacheKey: cacheKey,
     preferredTokenId: directCoordEligible ? coord.workerId : undefined,
+  };
+}
+
+export function decideSessionPin(input: QueryInput): SessionPinHint {
+  const coord = input.runContext?.threadCoord;
+
+  return {
+    coord,
+    keep:
+      coord !== undefined || input.cacheAffinityKey !== undefined || Boolean(input.tools?.length),
+    inputInHistory: Boolean(input.toolResults?.length),
   };
 }
 

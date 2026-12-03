@@ -1,5 +1,5 @@
 import { Input } from "@sonamu-kit/react-components/components";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import KeyIcon from "~icons/lucide/key-round";
 import PlusIcon from "~icons/lucide/plus";
@@ -98,36 +98,70 @@ export function AddTokenProviderOptions({
   );
 }
 
+export function AntigravityLoginInstructions({ command }: { command: string }) {
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[11px] text-sand-600 leading-snug">
+        Run this in a terminal on the server (in Docker, prefix it with{" "}
+        <code className="font-mono">docker exec -it &lt;container&gt;</code>). Open the printed URL,
+        sign in, and paste the code back. Then press <b>연결</b> on the account card.
+      </p>
+      <pre className="text-[11px] font-mono bg-sand-100 text-sand-800 rounded-md px-2 py-1.5 whitespace-pre-wrap break-all select-all">
+        {command}
+      </pre>
+    </div>
+  );
+}
+
 export function AddTokenModal() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const oauth = useOAuthLoginFlow();
   const queryClient = useQueryClient();
-  // Antigravity 등록은 이름 입력을 쓰지 않아(고정 이름 antigravity/local) name 비활성 조건과 무관하게 누를 수 있다.
-  const registerAntigravity = QgridService.useRegisterAntigravityMutation();
+  // 계정 슬롯을 지원하는 서버(QGRID_ANTIGRAVITY_HOME_DIR)면 이름을 받아 계정을 추가하고, 아니면 서버
+  // 호스트의 agy 로그인 하나를 antigravity/local 로 등록한다(이름 입력 무관).
+  const antigravityStatus = QgridService.useAntigravityStatus({ enabled: open });
+  const accountsEnabled = antigravityStatus.data?.accountsEnabled ?? false;
+  const registerHost = useMutation({ mutationFn: () => QgridService.registerAntigravity() });
+  const addAccount = QgridService.useAddAntigravityAccountMutation();
   const [antigravityError, setAntigravityError] = useState<string | null>(null);
+  const [loginCommand, setLoginCommand] = useState<string | null>(null);
 
   const close = () => {
     setOpen(false);
     setName("");
     setAntigravityError(null);
+    setLoginCommand(null);
     oauth.reset();
   };
 
-  const handleRegisterAntigravity = async () => {
+  const refreshTokens = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["Token"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
+    ]);
+
+  const handleAntigravity = async () => {
     setAntigravityError(null);
 
     try {
-      await registerAntigravity.mutateAsync();
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["Token"] }),
-        queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
-      ]);
+      if (accountsEnabled) {
+        const created = await addAccount.mutateAsync({ name });
+        await refreshTokens();
+        setLoginCommand(created.loginCommand);
+
+        return;
+      }
+
+      await registerHost.mutateAsync();
+      await refreshTokens();
       close();
     } catch (e) {
       setAntigravityError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  const antigravityPending = registerHost.isPending || addAccount.isPending;
 
   const submitPastedCode = async (pastedCode: string) => {
     if (await oauth.submitCode(pastedCode)) close();
@@ -196,29 +230,55 @@ export function AddTokenModal() {
 
                   <OrDivider />
 
-                  <button
-                    type="button"
-                    className="w-full py-2.5 text-sm font-medium rounded-md border border-sand-300 text-sand-700 hover:bg-sand-100 disabled:opacity-50 transition-colors duration-150 flex items-center justify-center gap-2"
-                    disabled={registerAntigravity.isPending || oauth.loadingProvider !== null}
-                    onClick={() => void handleRegisterAntigravity()}
-                  >
-                    {registerAntigravity.isPending ? (
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-3.5 h-3.5 border-2 border-sand-400 border-t-transparent rounded-full animate-spin" />
-                        Checking agy on this host...
-                      </span>
-                    ) : (
-                      <>
-                        <KeyIcon className="size-4" />
-                        Register Antigravity (this host)
-                      </>
-                    )}
-                  </button>
-                  <p className="text-[11px] text-sand-500 leading-snug">
-                    Registers the account signed in to <code className="font-mono">agy</code> on the
-                    server host as <code className="font-mono">antigravity/local</code>. The name
-                    field is not used; pressing it again reconnects the same registration.
-                  </p>
+                  {loginCommand ? (
+                    <AntigravityLoginInstructions command={loginCommand} />
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="w-full py-2.5 text-sm font-medium rounded-md border border-sand-300 text-sand-700 hover:bg-sand-100 disabled:opacity-50 transition-colors duration-150 flex items-center justify-center gap-2"
+                        disabled={
+                          antigravityPending ||
+                          oauth.loadingProvider !== null ||
+                          (accountsEnabled && !name.trim())
+                        }
+                        onClick={() => void handleAntigravity()}
+                      >
+                        {antigravityPending ? (
+                          <span className="flex items-center gap-1.5">
+                            <span className="w-3.5 h-3.5 border-2 border-sand-400 border-t-transparent rounded-full animate-spin" />
+                            {accountsEnabled
+                              ? "Creating account slot..."
+                              : "Checking agy on this host..."}
+                          </span>
+                        ) : (
+                          <>
+                            <KeyIcon className="size-4" />
+                            {accountsEnabled
+                              ? "Add Antigravity account"
+                              : "Register Antigravity (this host)"}
+                          </>
+                        )}
+                      </button>
+                      <p className="text-[11px] text-sand-500 leading-snug">
+                        {accountsEnabled ? (
+                          <>
+                            Creates <code className="font-mono">antigravity/&lt;name&gt;</code> with
+                            its own <code className="font-mono">agy</code> login on the server. You
+                            sign in with the command shown next, then connect the account on its
+                            card.
+                          </>
+                        ) : (
+                          <>
+                            Registers the account signed in to{" "}
+                            <code className="font-mono">agy</code> on the server host as{" "}
+                            <code className="font-mono">antigravity/local</code>. The name field is
+                            not used; pressing it again reconnects the same registration.
+                          </>
+                        )}
+                      </p>
+                    </>
+                  )}
                   {antigravityError && (
                     <p className="text-[11px] text-danger-500 break-words">{antigravityError}</p>
                   )}
@@ -232,7 +292,7 @@ export function AddTokenModal() {
                 className="px-3 py-1 text-xs font-medium rounded-md border border-sand-200 text-sand-600 hover:bg-sand-100 transition-colors duration-150"
                 onClick={close}
               >
-                Cancel
+                {loginCommand ? "Done" : "Cancel"}
               </button>
             </div>
           </div>

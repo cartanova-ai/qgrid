@@ -124,6 +124,8 @@ export interface GenerateRequest {
   preferredTokenId?: number;
   // 사람이 지정한 exact target. Cache affinity 선호와 달리 부적격 시 다른 토큰으로 대체하지 않는다.
   requirePreferredToken?: boolean;
+  // 대화마다 provider 세션을 남겨 이어 쓰는 cold-spawn provider(Antigravity)용. 다른 provider 는 무시한다.
+  sessionPin?: SessionPinHint;
   // OpenAI image_generation tool 을 켠다(OpenAI 경로 전용, opt-in).
   // 이 플래그가 있으면 OpenAI prompt-cache affinity 라우팅을 건너뛴다.
   imageGeneration?: boolean | "auto";
@@ -136,6 +138,15 @@ export interface GenerateRequest {
   // Reports run facts as soon as they are known, before the turn completes. Each call carries only
   // the fields that just became known; a failover reports the next token again.
   onProgress?: (progress: GenerateProgress) => void;
+}
+
+export interface SessionPinHint {
+  // 클라이언트가 회송한 직전 턴 좌표. provider 가 가진 세션 기록을 찾는 키일 뿐 검증은 provider 가 한다.
+  coord?: ReuseThreadCoord;
+  // 호출자가 다음 턴으로 돌아올 수 있다.
+  keep: boolean;
+  // 이번 입력은 tool 결과이며 클라이언트가 history 에도 function_call_output 으로 붙였다.
+  inputInHistory: boolean;
 }
 
 export interface GenerateProgress {

@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import Fastify, { type FastifyError } from "fastify";
 import { BadRequestException, ServiceUnavailableException, Sonamu } from "sonamu";
@@ -62,11 +65,15 @@ const {
   startGrokDeviceCodeMock,
   pollGrokDeviceCodeMock,
   findByProviderAndNameMock,
+  findByProviderMock,
+  delMock,
   findActiveByProviderMock,
   checkAgyCliMock,
   probeAgyUsageMock,
   readAntigravityQuotaMock,
   antigravityRefreshStatusMock,
+  antigravityReleaseHomeMock,
+  antigravityTokenRemovedMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어: 같은 fork 에서 앞선 파일이 request-log/token/
   // run-lifecycle 실모듈을 캐시해 두면 아래 vi.mock 들이 조용히 무시된다(실 DB 호출로
@@ -97,11 +104,15 @@ const {
     startGrokDeviceCodeMock: vi.fn(),
     pollGrokDeviceCodeMock: vi.fn(),
     findByProviderAndNameMock: vi.fn(),
+    findByProviderMock: vi.fn(),
+    delMock: vi.fn(),
     findActiveByProviderMock: vi.fn(),
     checkAgyCliMock: vi.fn(),
     probeAgyUsageMock: vi.fn(),
     readAntigravityQuotaMock: vi.fn(),
     antigravityRefreshStatusMock: vi.fn(),
+    antigravityReleaseHomeMock: vi.fn(),
+    antigravityTokenRemovedMock: vi.fn(),
   };
 });
 
@@ -164,6 +175,8 @@ vi.mock("../token/token.model", () => ({
     findActiveByProviderAndName: findActiveByProviderAndNameMock,
     findActiveByProvider: findActiveByProviderMock,
     findByProviderAndName: findByProviderAndNameMock,
+    findByProvider: findByProviderMock,
+    del: delMock,
     toggleActive: toggleActiveMock,
     save: saveMock,
     updateFields: updateFieldsMock,
@@ -191,6 +204,8 @@ vi.mock("./qgrid.dispatcher", async (importOriginal) => {
       grokDispatcher: null,
       antigravityDispatcher: {
         refreshStatus: antigravityRefreshStatusMock,
+        releaseHome: antigravityReleaseHomeMock,
+        onTokenRemoved: antigravityTokenRemovedMock,
       },
       startupState: { openai: "starting", anthropic: "starting" },
       tokens: new Map(),
@@ -3016,7 +3031,7 @@ describe("QgridFrame antigravity registration", () => {
   it("addToken 은 antigravity 를 받지 않는다(전용 등록 경로만)", async () => {
     await expect(
       QgridFrame.addToken("antigravity", { authSource: "system-keychain" }, "antigravity/other"),
-    ).rejects.toThrow(/registered through registerAntigravity/);
+    ).rejects.toThrow(/added through addAntigravityAccount or registerAntigravity/);
     expect(saveMock).not.toHaveBeenCalled();
   });
 
@@ -3040,16 +3055,6 @@ describe("QgridFrame antigravity registration", () => {
       /settings\.json is unsafe for qgrid: useG1Credits is true/,
     );
     expect(probeAgyUsageMock).not.toHaveBeenCalled();
-    expect(saveMock).not.toHaveBeenCalled();
-  });
-
-  it("고정 이름이 아닌 active antigravity 행이 있으면 등록으로 덮지 않고 400", async () => {
-    findActiveByProviderMock.mockResolvedValueOnce([
-      { ...tokenEntry, id: 9, provider: "antigravity", name: "antigravity/other" },
-    ]);
-    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(
-      "remove stray active antigravity token row(s) first: antigravity/other (only antigravity/local may exist)",
-    );
     expect(saveMock).not.toHaveBeenCalled();
   });
 
@@ -3104,22 +3109,144 @@ describe("QgridFrame antigravity registration", () => {
 
   it("호스트가 미로그인이면 재로그인 안내와 함께 400", async () => {
     probeAgyUsageMock.mockRejectedValueOnce(new AntigravityAuthRequiredError());
-    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(/not signed in on this host/);
+    await expect(QgridFrame.registerAntigravity()).rejects.toThrow(/not signed in for this account/);
     expect(saveMock).not.toHaveBeenCalled();
   });
 
-  it("antigravityStatus 는 dispatcher 라이브 상태(CLI·quota·불변식)만 싣는다", async () => {
+  it("antigravityStatus 는 CLI 상태와 계정 슬롯 행의 로그인 명령을 싣는다", async () => {
+    vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", "/var/lib/qgrid/agy");
     antigravityRefreshStatusMock.mockResolvedValueOnce({
-      invalidReason: null,
-      cli: { kind: "ok", version: "1.5.22", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
-      quota: { kind: "auth_required", reason: "agy is not signed in" },
+      cli: { kind: "ok", version: "1.5.22", settingsWarnings: [] },
     });
+    findByProviderMock.mockResolvedValueOnce([
+      { ...tokenEntry, id: 4, provider: "antigravity", credentials: { authSource: "system-keychain" } },
+      {
+        ...tokenEntry,
+        id: 5,
+        provider: "antigravity",
+        credentials: { authSource: "agy-home", slot: ANTIGRAVITY_TEST_SLOT },
+      },
+    ]);
     await expect(QgridFrame.antigravityStatus()).resolves.toEqual({
-      invalidReason: null,
-      cli: { kind: "ok", version: "1.5.22", settingsWarnings: ["permissions.allow has 1 rule(s)"] },
-      quota: { kind: "auth_required", reason: "agy is not signed in" },
+      cli: { kind: "ok", version: "1.5.22", settingsWarnings: [] },
+      accountsEnabled: true,
+      loginCommands: [
+        {
+          tokenId: 5,
+          command: `env HOME=/var/lib/qgrid/agy/${ANTIGRAVITY_TEST_SLOT} agy acp --login`,
+        },
+      ],
     });
-    expect(findByProviderAndNameMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+});
+
+const ANTIGRAVITY_TEST_SLOT = "11111111-1111-4111-8111-111111111111";
+
+describe("QgridFrame antigravity accounts", () => {
+  let base: string;
+
+  beforeEach(() => {
+    base = mkdtempSync(path.join(tmpdir(), "qgrid-frame-agy-"));
+    vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", base);
+    checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
+    probeAgyUsageMock.mockReset().mockResolvedValue({ groups: [] });
+    findByProviderAndNameMock.mockReset().mockResolvedValue(undefined);
+    findOneMock.mockReset();
+    saveMock.mockReset().mockResolvedValue([12]);
+    delMock.mockReset().mockResolvedValue(1);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("계정 추가는 0700 슬롯과 로그인 대기 행을 만들고 로그인 명령을 돌려준다", async () => {
+    const created = await QgridFrame.addAntigravityAccount("team");
+    expect(created.tokenId).toBe(12);
+    const saved = saveMock.mock.calls[0]?.[0]?.[0];
+    expect(saved).toMatchObject({
+      provider: "antigravity",
+      name: "antigravity/team",
+      active: false,
+      reauth_required: true,
+      credentials: { authSource: "agy-home" },
+    });
+    const home = path.join(base, saved.credentials.slot);
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+    expect(created.loginCommand).toBe(`env HOME=${home} agy acp --login`);
+  });
+
+  it("기준 디렉토리가 없거나 이름이 겹치면 400", async () => {
+    findByProviderAndNameMock.mockResolvedValueOnce({ ...tokenEntry, id: 7 });
+    await expect(QgridFrame.addAntigravityAccount("antigravity/team")).rejects.toThrow(
+      "antigravity/team already exists",
+    );
+    await expect(QgridFrame.addAntigravityAccount("local")).rejects.toThrow(
+      /other than antigravity\/local/,
+    );
+    vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", "");
+    await expect(QgridFrame.addAntigravityAccount("team")).rejects.toThrow(
+      /set QGRID_ANTIGRAVITY_HOME_DIR/,
+    );
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("tokenId 로 연결하면 그 슬롯의 로그인을 확인하고 행을 켠다", async () => {
+    findOneMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      id: 12,
+      provider: "antigravity",
+      name: "antigravity/team",
+      active: false,
+      reauth_required: true,
+      credentials: { authSource: "agy-home", slot: ANTIGRAVITY_TEST_SLOT },
+    });
+    await expect(QgridFrame.registerAntigravity(12)).resolves.toEqual({ reconnected: true });
+    const home = path.join(base, ANTIGRAVITY_TEST_SLOT);
+    expect(checkAgyCliMock).toHaveBeenCalledWith({ home });
+    expect(probeAgyUsageMock).toHaveBeenCalledWith({ home });
+    // 새 로그인을 반영하도록 그 HOME 의 상주 agy acp 를 내린다.
+    expect(antigravityReleaseHomeMock).toHaveBeenCalledWith(home);
+    expect(saveMock).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 12, reauth_required: false, active: true }),
+    ]);
+  });
+
+  it("슬롯 로그인이 없으면 행을 켜지 않고 400", async () => {
+    findOneMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      id: 12,
+      provider: "antigravity",
+      credentials: { authSource: "agy-home", slot: ANTIGRAVITY_TEST_SLOT },
+    });
+    probeAgyUsageMock.mockRejectedValueOnce(new AntigravityAuthRequiredError());
+    await expect(QgridFrame.registerAntigravity(12)).rejects.toThrow(/not signed in/);
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
+  it("계정 행을 지우면 슬롯도 지우고, 계정 행 이름은 바꿀 수 있다", async () => {
+    const { slot } = await QgridFrame.addAntigravityAccount("team").then(
+      () => saveMock.mock.calls[0]?.[0]?.[0].credentials,
+    );
+    const home = path.join(base, slot);
+    const row = {
+      ...tokenEntry,
+      id: 12,
+      provider: "antigravity",
+      name: "antigravity/team",
+      credentials: { authSource: "agy-home", slot },
+    };
+    findOneMock.mockResolvedValueOnce(row);
+    await expect(QgridFrame.updateToken(12, "antigravity/renamed")).resolves.toEqual({
+      updated: true,
+    });
+    findOneMock.mockResolvedValueOnce(row);
+    await expect(QgridFrame.removeToken(12)).resolves.toEqual({ removed: true });
+    expect(antigravityTokenRemovedMock).toHaveBeenCalledWith(12);
+    expect(antigravityReleaseHomeMock).toHaveBeenCalledWith(home);
+    expect(existsSync(home)).toBe(false);
   });
 });
 
@@ -3182,12 +3309,16 @@ describe("QgridFrame.usage for antigravity", () => {
       resetsAt: "2026-09-11T02:40:06Z",
       cacheAgeMs: 0,
     });
+    vi.stubEnv("HOME", "/home/qgrid");
     await expect(QgridFrame.usage(4)).resolves.toEqual({
       provider: "antigravity",
       fiveHour: null,
       sevenDay: { utilization: 3, resetsAt: "2026-09-11T02:40:06Z", windowDurationMins: 10_080 },
       keepaliveApplicable: false,
     });
+    // 호스트 로그인 행은 서버 HOME 의 quota 를 읽는다.
+    expect(readAntigravityQuotaMock).toHaveBeenCalledWith("/home/qgrid");
+    vi.unstubAllEnvs();
   });
 
   it("inactive 면 조회 없이 빈 창, 조회 실패는 사유를 error 로 돌려준다", async () => {

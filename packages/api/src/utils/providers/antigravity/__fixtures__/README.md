@@ -8,8 +8,7 @@ present: `agy` never prints tokens, and qgrid never stores them.
 | File | Command | What it proves |
 | --- | --- | --- |
 | `usage.json` | `agy -p "/usage" --output-format json` | Read-only quota probe (`num_turns: 0`, zero usage), weekly buckets only, no account identity fields |
-| `stream-text.ndjson` | global agent (`tools: [finish]`) + `--model gemini-3.7-flash --effort low` | `init.tools` still lists 57 build tools while input tokens drop to ~2.5k; text_delta/result shape |
-| `stream-schema-prompt.ndjson` | agent body carries the JSON schema contract | Clean single-turn JSON without `--json-schema` |
-| `stream-tool-attempt.ndjson` | workspace agent (`tools: []`) + `--json-schema` | `tools: []` is ignored: `finish` denied three times by the permission gate, then the model attempts `run_command`; run ends `ERROR` |
-| `stream-json-schema-flag-denied.ndjson` | global agent (`inheritCustomizations: false`) + `--json-schema` | `finish` never called; model attempts `send_message`/`list_dir` (denied) and ends `SUCCESS` with `structured_output: null` after 4 turns |
 | `result-unknown-model.json` | `--model no-such-model` | `status: ERROR` before any turn, catalog listed by label |
+
+The `-p --output-format stream-json` captures from the September runtime were removed when generation
+moved to the resident `agy acp` runtime (2026-12-03); the ACP protocol is covered by `agy-acp.test.ts`.

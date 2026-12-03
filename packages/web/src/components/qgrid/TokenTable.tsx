@@ -28,9 +28,9 @@ function getExpiresAt(token: Token): number | null {
   return c.expiresAt;
 }
 
-// 고정 이름(antigravity/local) 행은 이름을 바꿀 수 없다 — 이름이 곧 싱글턴 키다.
+// 호스트 로그인 행(antigravity/local)은 서버가 이름으로 찾으므로 바꿀 수 없다.
 function isNameEditable(token: Token): boolean {
-  return token.provider !== "antigravity";
+  return !(token.provider === "antigravity" && token.name === "antigravity/local");
 }
 
 interface ExpiryLabel {

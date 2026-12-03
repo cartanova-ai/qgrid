@@ -19,4 +19,11 @@ describe("token credential labels", () => {
   it("shows a placeholder for an empty access token", () => {
     expect(maskAccessToken(anthropicCredentials(""))).toBe("—");
   });
+
+  it("names the antigravity login location instead of a secret", () => {
+    expect(maskAccessToken({ authSource: "system-keychain" })).toBe("host agy login");
+    expect(
+      maskAccessToken({ authSource: "agy-home", slot: "11111111-1111-4111-8111-111111111111" }),
+    ).toBe("agy login slot");
+  });
 });

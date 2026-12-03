@@ -174,8 +174,9 @@ export type QgridAnthropicProviderOptions = QgridCommonProviderOptions & {
 };
 
 /**
- * `providerOptions.qgrid` — Antigravity(agy CLI, Gemini) 모델용. 등록이 하나뿐이라 `tokenName` 은
- * `antigravity/local` 만 유효하다. 텍스트 입력만 받고 `thinking: false` 는 서버가 거부한다.
+ * `providerOptions.qgrid` — Antigravity(agy CLI, Gemini) 모델용. `tokenName` 에는 활성 Antigravity
+ * 계정 이름(`antigravity/local`, `antigravity/<name>` 등)을 쓴다. 텍스트 입력만 받고 `thinking: false` 는
+ * 서버가 거부한다.
  */
 export type QgridAntigravityProviderOptions = QgridCommonProviderOptions & {
   /** reasoning 깊이. 미지정이면 qgrid 기본 low. 어휘 밖의 값은 서버가 거부한다. */

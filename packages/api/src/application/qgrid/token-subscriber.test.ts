@@ -298,7 +298,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
   });
 });
 
-describe("TokenSubscriber Antigravity singleton registration", () => {
+describe("TokenSubscriber Antigravity accounts", () => {
   beforeEach(() => {
     findOneMock.mockReset();
     findActiveMock.mockReset();
@@ -334,6 +334,7 @@ describe("TokenSubscriber Antigravity singleton registration", () => {
     name: "antigravity/local",
     credentials: { authSource: "system-keychain" },
     quotaThreshold: 80,
+    weight: 1,
   };
 
   it("active INSERT/UPDATE 는 등록 갱신, inactive·DELETE 는 등록 제거", async () => {
