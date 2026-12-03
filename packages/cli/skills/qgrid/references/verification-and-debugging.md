@@ -308,7 +308,7 @@ Antigravity:
 
 `agy attempted to call tool "..."`:
 
-- Isolation violation: the session emitted a `tool_call`/`tool_call_update` update or a `session/request_permission`. qgrid cancelled the session (permission requests are always answered `cancelled`) and failed the request. Check that `/tmp/qgrid-antigravity/.agents/agents/qgrid-acp/agent.md` exists with `tools: [finish]` and `excludeDefaultComponents: true` (a missing agent silently falls back to the default agent with tools on), and check the CLI version.
+- Isolation violation: the session emitted a `tool_call`/`tool_call_update` update or a `session/request_permission`. qgrid cancelled the session (permission requests are always answered `cancelled`) and failed the request. Check that `/tmp/qgrid-antigravity/.agents/agents/qgrid-acp/agent.md` exists with `tools: []` and `excludeDefaultComponents: true` (a missing agent silently falls back to the default agent with tools on), and check the CLI version.
 
 `agy acp exited (code N)` / `agy acp connection closed`:
 

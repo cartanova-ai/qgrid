@@ -19,6 +19,9 @@ History in brief:
   rationale and measurements are in `decision-rationale.md`.
 - 2026-12-03 (SON-735): a clean turn's session is kept for the next turn of the same conversation, so
   the Gemini conversation cache is reused. Any doubt falls back to a fresh session and full replay.
+- 2026-12-03 (SON-743): IDE-oriented harness trimmed. Input goes as a `resource` block (no slash
+  command expansion), the base agent has `tools: []` and no preamble, `agy acp` runs with
+  `--disable-telemetry`, and slot HOMEs are cleaned periodically.
 
 ## Contents
 
@@ -27,6 +30,7 @@ History in brief:
 - Process model and isolation
 - Session pinning
 - Spawn and env
+- Disk housekeeping
 - Base agent definition
 - ACP turn protocol
 - Structured output and tools
@@ -56,14 +60,15 @@ Source files: `packages/api/src/utils/providers/antigravity/`
   one, run one turn).
 - `agy-session-pin.ts`: the pinned-session record, per-connection idle map (lease, TTL, LRU), and the
   pure resume decision `resumeRejection`.
-- `agy-agent.ts`: base agent file, no-tools preamble, `AntigravityIsolationError`, stale agent
-  sweep, `AgyTurnRequest`/`AgyTurnResult`.
+- `agy-agent.ts`: base agent file, `AntigravityIsolationError`, stale agent sweep,
+  `AgyTurnRequest`/`AgyTurnResult`.
+- `agy-housekeeping.ts`: per-slot-HOME cleanup of saved conversations and log files.
 - `agy-input.ts` / `agy-result.ts`: history flattening; usage mapping and the quota-error pattern.
 - `antigravity-home.ts`: per-account HOME slots under `QGRID_ANTIGRAVITY_HOME_DIR`.
 - `antigravity-quota.ts`: per-HOME `/usage` snapshot with typed failure kinds; a non-probing peek for
   the request path and one shared in-flight probe per HOME.
 - `antigravity-dispatcher.ts`: account pool, per-account gates, weighted selection, generate/stream,
-  status, process release on account removal and shutdown.
+  status, the housekeeping timer, process release on account removal and shutdown.
 
 ## Account Registration
 
@@ -156,7 +161,8 @@ needed no seeding beyond the login.
 
 ## Process Model And Isolation
 
-`AgyAcpPool` keeps at most one `agy acp --agent qgrid-acp` process per account HOME. The process is
+`AgyAcpPool` keeps at most one `agy acp --agent qgrid-acp --disable-telemetry` process per account
+HOME. The process is
 spawned lazily by the first request for that HOME and reused by every later request. A request opens
 its own ACP session and replays the full caller history, unless it continues a session kept from the
 previous turn of the same conversation (see Session Pinning). The caller still sends the full history
@@ -186,9 +192,12 @@ Isolation, measured facts that shaped the design:
   removes `qgrid-*` leftovers older than one hour but always skips `qgrid-acp`.
 - `excludeDefaultComponents: true` (frontmatter, 1.2.1+) drops the CLI's default prompt sections and
   built-in tools. Measured on 1.5.22 with `Reply 2+3`: 3,676 input tokens with `tools: [finish]` alone,
-  463 with `excludeDefaultComponents: true` added. Without any `tools` key the turn never finished,
-  so the agent keeps `tools: [finish]`. `finish` never appears as an ACP `tool_call` (measured
-  2026-12-03).
+  463 with `excludeDefaultComponents: true` added.
+- `tools: []` empties the tool list. The `-p` path kept `tools: [finish]` because a turn without it
+  never finished; under ACP a `tools: []` turn ends with `end_turn` (measured 2026-12-03, agy 1.5.22).
+  The base agent has no body: the former no-tools preamble was dropped too, and six tool-tempting
+  prompts (read a file, run `ls`, start a background task, web search, JSON, a long paragraph)
+  produced no tool calls and no permission requests. This saves about 110 input tokens per session.
 - `inheritCustomizations: false` removes the operator's skills, rules, plugins, subagents, and MCP
   servers. It does not cover `hooks.json`; operator hooks still load.
 - `session/new` passes `mcpServers: []`, and `initialize` advertises no client file system or
@@ -209,8 +218,8 @@ Isolation, measured facts that shaped the design:
 - Each session sets `mode` to `default` through `session/set_config_option` and checks the echoed
   value.
 - The agent directory is `0700` and `agent.md` is `0600` (chmod after write, so umask does not widen
-  them). The file now holds only the no-tools preamble; the caller system prompt travels in the
-  session `_meta` and is never written to disk.
+  them). The file holds only frontmatter; the caller system prompt travels in the session `_meta` and
+  is never written to the agent file.
 - cwd is `/tmp/qgrid-antigravity`; it holds only the agent files, so the server's working directory
   is never exposed as the agy workspace.
 
@@ -261,10 +270,11 @@ Flow:
 ## Spawn And Env
 
 ```text
-agy acp --agent qgrid-acp        # cwd /tmp/qgrid-antigravity, one process per account HOME
+agy acp --agent qgrid-acp --disable-telemetry   # cwd /tmp/qgrid-antigravity, one process per account HOME
 ```
 
 Model, effort, mode, and system prompt are per session, not per process (see ACP Turn Protocol).
+`--disable-telemetry` is an official `agy acp` flag. The login command `agy acp --login` is unchanged.
 
 Child env is exactly `PATH`, `HOME`, `TMPDIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`
 (`agyChildEnv(base, home)`). `HOME` is the account HOME: the server process HOME for
@@ -278,6 +288,28 @@ The request timer (`timeoutMs`, default 240 s, AI SDK `providerOptions.qgrid.tim
 caller's `AbortSignal` cancel the session with `session/cancel` and fail the request; the logged
 request finishes as aborted, like the Anthropic route. The process keeps running for other sessions.
 
+## Disk Housekeeping
+
+Every ACP session persists `<HOME>/.gemini/antigravity-cli/conversations/<id>.db` and
+`brain/<id>/`, and `session/close` deletes neither (405 files, 167 MB after one day of testing). Each
+`agy -p /usage` probe writes a new `log/cli-YYYYMMDD_HHMMSS.log` (about 13 KB), each ACP process an
+`acp-*.log`, and `cli.log` in `antigravity-cli/` links to the newest CLI log.
+
+`AntigravityDispatcher` owns one timer: a first pass 60 s after `start()`, then every 30 minutes,
+unref'd and cleared by `stop()`. Each pass runs `housekeepAgyAccount` once per distinct pool HOME:
+
+- `agy conversations clean --older-than 1h --yes` with `agyChildEnv(process.env, home)`. This is
+  the official cleaner. Age is the last-modified time (measured on 1.5.22 with copied conversations),
+  and a conversation in use is modified every turn. A pinned session closes after 10 minutes idle and
+  a turn lasts at most 30 minutes, so a live conversation is never an hour old.
+- `cli-*.log` and `acp-*.log` regular files in `log/` whose mtime is more than 24 hours old are
+  deleted, except the `cli.log` link target. Contents are never read.
+- Failures are logged and never thrown.
+
+Only slot rows (`authSource: "agy-home"`) are cleaned. `antigravity/local` (`system-keychain`) uses
+the operator's own HOME, and `agy conversations clean` has no workspace filter, so it would delete
+the operator's personal conversations. That HOME is left alone.
+
 ## Base Agent Definition
 
 ```markdown
@@ -289,18 +321,13 @@ mainAgent: true
 subagent: false
 inheritCustomizations: false
 excludeDefaultComponents: true
-tools:
-  - finish
+tools: []
 ---
-
-# Core Instructions
-
-<no-tools preamble>
 ```
 
-The preamble tells the model it has no tools; without it the model attempted
-`run_command`/`list_dir` when only a schema contract was present. The caller system prompt (with the
-schema or tool-envelope contract) is appended per session through `_meta`.
+There is no body. The caller system prompt (with the schema or tool-envelope contract) is appended
+per session through `_meta`. Tool calls and permission requests remain a hard abort (see Process
+Model And Isolation).
 
 ## ACP Turn Protocol
 
@@ -309,7 +336,9 @@ schema or tool-envelope contract) is appended per session through `_meta`.
 `initialize` (once per process): protocol version 1, client capabilities without file system or
 terminal. The response must advertise `agentCapabilities._meta.antigravity.systemPrompt.append:
 true`; otherwise the connection is refused, because the caller system prompt would be dropped
-silently. This capability is not in the agy changelog, which is why it is checked at runtime.
+silently. This capability is not in the agy changelog, which is why it is checked at runtime. It
+must also advertise `agentCapabilities.promptCapabilities.embeddedContext: true`, because the input
+is sent as a `resource` block (step 3).
 Measured: 0.06–0.32 s.
 
 Per fresh session (`runAgyAcpTurn`; a resumed session skips steps 1 and 2 and sends only the current
@@ -322,9 +351,14 @@ input in step 3):
    (`default`), in that order. Each response's `configOptions` must echo the requested value as
    `currentValue`, or the request fails before the prompt is sent. New sessions default to `high`
    effort, so the check matters.
-3. `session/prompt` with one text block: the current user text, preceded by
+3. `session/prompt` with one `resource` block, `{ type: "resource", resource: { uri:
+   "qgrid://input", mimeType: "text/plain", text } }`. The text is the current user text, preceded by
    `Prior conversation context:` plus the flattened history (shared `flattenColdHistory`, same rules
-   as the Anthropic adapter).
+   as the Anthropic adapter). A `text` block is never used: agy expands any `/plan`, `/learn`, or
+   `/grill-me` token anywhere in it as an agy command (input 395 → 1,177 tokens, answer in plan
+   mode), and neither `disableSlashCommands` nor `--include-default-customizations=false` stops that
+   in ACP. The same text as a `resource` block is not expanded and costs about 8 more tokens
+   (measured 2026-12-03, agy 1.5.22).
 4. `session/update` notifications with `agent_message_chunk` stream the reply as deltas. TTFT is
    measured locally from just before `session/prompt` to the first delta.
 5. The prompt result carries `stopReason` and `usage { inputTokens, cachedReadTokens, outputTokens,
@@ -382,6 +416,7 @@ Each condition fails with a distinct message:
 | `agy` older than 1.5.10 | `agy <v> is older than the minimum supported 1.5.10; run \`agy update\`` |
 | Account not signed in | `agy is not signed in for this account; sign in with \`agy\` on the server host (see the dashboard's login command), then reconnect` |
 | `agy acp` lacks per-session system prompts | `agy acp does not support per-session system prompts (_meta.antigravity.systemPrompt.append); run \`agy update\`` |
+| `agy acp` lacks resource prompt blocks | `agy acp does not accept embedded resource prompts (promptCapabilities.embeddedContext); run \`agy update\`` |
 | Model, effort, or mode not applied | `agy acp did not apply <id>=<value> (current: ...)` |
 | Process exited | `agy acp exited (code N) — stderr: ...` |
 | Process released mid-turn | `agy acp connection closed` |
@@ -456,7 +491,7 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
 ## Measured Deviations From The Original Brief
 
 - Workspace agent → global per-request agent (workspace discovery did not work in `-p` on 1.1.23).
-- `tools: []` and `init.tools` check → `tools: [finish]` + `excludeDefaultComponents: true`, with the tool-step abort as backstop.
+- `tools: []` and `init.tools` check → `tools: [finish]` + `excludeDefaultComponents: true` under `-p`, then `tools: []` again under ACP (2026-12-03), with the tool-call abort as backstop throughout.
 - Global agent directory → workspace `.agents/agents/` under the isolated cwd (1.2.11+).
 - `--json-schema` + `result.structured_output` → prompt-delivered contract (permission gate).
 - Suffixed model slugs → base slug + separate effort.
@@ -482,7 +517,7 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
   session. A settings-file change made after the last check can apply for up to 60 seconds before
   the gate sees it.
 - `permissions.allow` rules in the account's `~/.gemini/antigravity-cli/settings.json` apply; qgrid
-  surfaces them as a status warning rather than blocking. The model only sees `finish`, permission
+  surfaces them as a status warning rather than blocking. The agent has no tools, permission
   requests are always cancelled, and any tool call aborts the request. Whether the executor would run
   a tool the model names outside its list is unmeasured.
 - A dead process is replaced on the next request, but the request that saw it die fails; there is no
@@ -491,6 +526,11 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
 - Prompt-cache reuse needs the caller to return the coordinate (tool follow-ups, or AI SDK
   `sessionKey`). Plain multi-turn without either opens a new session per request and reads no cache.
   Pinned sessions live in the process, so a restart, a release, or 10 minutes idle loses them.
+- Housekeeping skips `antigravity/local`, so the operator HOME keeps growing with every session
+  served by that row; clean it by hand with `agy conversations clean`. `agy conversations clean`
+  leaves `brain/<id>/` behind (measured on 1.5.22 with a copied conversation), so that directory
+  still grows slowly in slot HOMEs (about 6 MB against 170 MB of conversations in one day of
+  testing). An `acp-*.log` of a process that writes nothing for 24 hours is unlinked while open.
 - Linux Secret Service transport is forwarded but untested; the release container has no Secret
   Service and `agy` stores the login as a file under HOME.
 - Minimum version is 1.5.10: the ACP server arrived in 1.5.0, session fixes in 1.5.1, and
