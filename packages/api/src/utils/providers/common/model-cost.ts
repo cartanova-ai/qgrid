@@ -420,6 +420,8 @@ export function grokReportedCost(reportedTicks: number | undefined): GrokMediaCo
 // Standard 단가를 적용한다. 출처: https://ai.google.dev/gemini-api/docs/pricing (2026-12-01 확인)
 // output 단가는 thinking 토큰을 포함하고, 컨텍스트 길이와 무관한 단일 단가다.
 // cache write(storage 과금)는 agy usage 가 보고하지 않으므로 단가를 두지 않는다.
+// Gemini Developer API Standard paid tier, verified 2026-12-03: https://aistudio.google.com/docs/pricing
+// Output includes thinking tokens (ACP outputTokens already counts them). Context caching is implicit only.
 const ANTIGRAVITY_COSTS = new Map<string, ModelCosts>(
   Object.entries({
     "gemini-4-hydrogen": { inputTokens: 1.5, outputTokens: 7.5, cachedInputTokens: 0.075 },
