@@ -31,6 +31,7 @@ import {
   AntigravityAuthRequiredError,
   checkAgyCli,
 } from "./agy-cli";
+import { housekeepAgyAccount } from "./agy-housekeeping";
 import {
   ANTIGRAVITY_PROVIDER,
   assertSupportedAntigravityModel,
@@ -49,6 +50,10 @@ const logger = getLogger(["qgrid", "antigravity-dispatcher"]);
 // 드물어 60초면 충분하고, quota 는 다른 provider 와 같은 60초 창이다. 대시보드 status 카드의 서버 HOME
 // CLI 확인도 같은 간격으로 캐시한다.
 const REFRESH_INTERVAL_MS = 60_000;
+
+// 계정 HOME 의 agy 대화 기록·로그 정리(agy-housekeeping.ts) 간격. 첫 정리는 부팅 warm-up 뒤로 미룬다.
+const HOUSEKEEPING_INTERVAL_MS = 30 * 60_000;
+const HOUSEKEEPING_FIRST_DELAY_MS = 60_000;
 
 export interface AntigravityRegistration {
   id: number;
@@ -74,6 +79,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   private readonly cliCheckRuns = new Map<string, Promise<AgyCliCheck>>();
   private readonly warming = new Set<string>();
   private refreshTimer: NodeJS.Timeout | null = null;
+  private housekeepingTimer: NodeJS.Timeout | null = null;
 
   async start(): Promise<void> {
     const swept = sweepStaleAgentDirs();
@@ -118,12 +124,16 @@ export class AntigravityDispatcher implements ProviderDispatcher {
       for (const account of this.pool.values()) void this.refreshAccount(account);
     }, REFRESH_INTERVAL_MS);
     this.refreshTimer.unref();
+    this.scheduleHousekeeping(HOUSEKEEPING_FIRST_DELAY_MS);
     logger.info(`antigravity accounts loaded: ${this.pool.size}`);
   }
 
   async stop(): Promise<void> {
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
+
+    if (this.housekeepingTimer) clearTimeout(this.housekeepingTimer);
+    this.housekeepingTimer = null;
 
     for (const id of this.pool.keys()) this.weightedSelector.removeToken(id);
     this.pool.clear();
@@ -445,6 +455,17 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     const quota = await refreshAntigravityQuota(account.home);
 
     if (quota.kind === "auth_required") await this.markAuthRequired(account);
+  }
+
+  private scheduleHousekeeping(delayMs: number): void {
+    if (this.housekeepingTimer) clearTimeout(this.housekeepingTimer);
+    this.housekeepingTimer = setTimeout(() => {
+      const homes = new Map([...this.pool.values()].map((account) => [account.home, account]));
+
+      for (const account of homes.values()) void housekeepAgyAccount(account.credentials);
+      this.scheduleHousekeeping(HOUSEKEEPING_INTERVAL_MS);
+    }, delayMs);
+    this.housekeepingTimer.unref();
   }
 
   private warmAccount(account: PooledAccount): void {
