@@ -196,7 +196,7 @@ describe("runAgyAcpTurn", () => {
 
     expect(spawn).toHaveBeenCalledWith(
       "agy",
-      ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME],
+      ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME, "--disable-telemetry"],
       expect.objectContaining({ cwd }),
     );
     const agentFile = path.join(cwd, ".agents", "agents", ANTIGRAVITY_ACP_AGENT_NAME, "agent.md");
