@@ -42,20 +42,23 @@ files must survive container replacement.
 
 ## Antigravity
 
-The antigravity provider runs the bundled `agy`, which keeps its Google login in
-`/home/node/.gemini` (a plain file; the container has no system keychain). Mount
-a persistent volume there, or every container replacement signs it out. A named
-volume inherits the image directory's `node` ownership; a bind mount must be
-owned by UID 1000.
+The antigravity provider runs the bundled `agy`. Each antigravity account keeps
+its Google login in its own HOME under `QGRID_ANTIGRAVITY_HOME_DIR`
+(`/home/node/.qgrid/antigravity` in this image), as a plain file because the
+container has no system keychain. Mount a persistent volume there, or every
+container replacement signs all accounts out. A named volume inherits the
+image directory's `node` ownership; a bind mount must be owned by UID 1000.
 
-The login is interactive and one account per deployment. In the running
-container, run the read-only quota command; signed out, it prints a Google URL
-and waits 60 seconds for the authorization code. Open the URL, paste the code
-back, and it prints the quota once signed in. `/usage` uses no model turn.
+To add an account, press **Add Antigravity account** in the dashboard. It
+creates the account and shows a login command for its HOME. `agy` reads the
+authorization code only from a terminal, so run the command with a TTY:
 
 ```sh
-docker exec -it <container> agy -p /usage
+docker exec -it <container> env HOME=/home/node/.qgrid/antigravity/<slot> agy -p /usage
 ```
 
-Then register (or reconnect) Antigravity on the dashboard. Until then only the
-antigravity provider is unavailable; the other providers keep working.
+Open the printed URL, sign in, and paste the code back within 60 seconds. It
+prints the account's quota once signed in; `/usage` uses no model turn. Then
+press **연결** on the account's card. Removing the account in the dashboard also
+deletes its login directory. Accounts are routed like other providers, by
+weight among those under their quota threshold.

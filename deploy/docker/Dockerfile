@@ -25,7 +25,8 @@ RUN npm install --global "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
     && npm cache clean --force
 # Antigravity CLI for the antigravity provider (qgrid requires >= 1.5.8). The URL and SHA-512 come from
 # the official installer's manifest (.../manifests/linux_amd64.json). The binary is root-owned, so the
-# `node` user cannot self-update it. Login state lives in /home/node/.gemini; mount a volume there.
+# `node` user cannot self-update it. Each antigravity account keeps its agy login in its own HOME under
+# QGRID_ANTIGRAVITY_HOME_DIR; mount a volume there.
 ARG AGY_VERSION=1.5.22
 ARG AGY_BUILD=5241614164164608
 ARG AGY_SHA512=eeaee801572073a8fa8c1b9faaac62fd2d7e9b76e8b9bd27d5f14707cfa5c64ee8661e08e57ebba8a25efe0714c5fe9d029a29e0412c352eb6714c9699d1fb35
@@ -34,7 +35,8 @@ RUN echo "${AGY_SHA512}  /tmp/agy.tar.gz" | sha512sum -c - \
     && tar -xzf /tmp/agy.tar.gz -C /tmp antigravity \
     && install -m 755 /tmp/antigravity /usr/local/bin/agy \
     && rm /tmp/agy.tar.gz /tmp/antigravity \
-    && install -d -o node -g node /home/node/.gemini
+    && install -d -m 700 -o node -g node /home/node/.qgrid /home/node/.qgrid/antigravity
+ENV QGRID_ANTIGRAVITY_HOME_DIR=/home/node/.qgrid/antigravity
 
 COPY qgrid-cli.tgz /tmp/qgrid-cli.tgz
 ARG QGRID_VERSION
