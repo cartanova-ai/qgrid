@@ -16,6 +16,7 @@ const {
   findActiveByProviderMock,
   acpReleaseMock,
   acpReleaseAllMock,
+  acpIsPinnedMock,
   warmMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어(qgrid.frame.test.ts 와 동일): 같은 fork 에서 앞선 파일이
@@ -33,6 +34,7 @@ const {
     findActiveByProviderMock: vi.fn(),
     acpReleaseMock: vi.fn(),
     acpReleaseAllMock: vi.fn(),
+    acpIsPinnedMock: vi.fn(),
     warmMock: vi.fn(),
   };
 });
@@ -47,7 +49,7 @@ vi.mock("./agy-agent", async (importActual) => {
 vi.mock("./agy-acp", () => ({
   runAgyAcpTurn: runAgySessionMock,
   warmAgyAcp: warmMock,
-  agyAcpPool: { release: acpReleaseMock, releaseAll: acpReleaseAllMock },
+  agyAcpPool: { release: acpReleaseMock, releaseAll: acpReleaseAllMock, isPinned: acpIsPinnedMock },
 }));
 vi.mock("./agy-cli", async (importActual) => {
   const actual = await importActual<typeof import("./agy-cli")>();
@@ -114,6 +116,7 @@ function sessionResult(overrides: Record<string, unknown> = {}) {
     conversationId: "conv-1",
     agentName: "qgrid-abc",
     ttftMs: 812,
+    sessionTurns: 1,
     ...overrides,
   };
 }
@@ -144,6 +147,7 @@ describe("AntigravityDispatcher", () => {
     findActiveByProviderMock.mockReset().mockResolvedValue([]);
     sweepMock.mockClear();
     warmMock.mockReset().mockResolvedValue(undefined);
+    acpIsPinnedMock.mockReset().mockReturnValue(false);
     vi.stubEnv("HOME", "/home/qgrid");
     vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", HOME_BASE);
   });
@@ -240,7 +244,7 @@ describe("AntigravityDispatcher", () => {
     expect(checkAgyCliMock).toHaveBeenCalledTimes(1);
   });
 
-  it("happy: session 결과를 GenerateResult 로 매핑한다(요청 base slug 그대로, threadCoord 진단용)", async () => {
+  it("happy: session 결과를 GenerateResult 로 매핑한다(요청 base slug 그대로, epoch 는 세션 턴 수)", async () => {
     const d = ready();
     const result = await d.generate(baseReq({ timeoutMs: 10_000, coldHistory: [{ type: "message", role: "user", content: [] }] }));
     expect(result).toEqual({
@@ -251,7 +255,7 @@ describe("AntigravityDispatcher", () => {
       ttftMs: 812,
       model: "gemini-4-hydrogen",
       requestedModel: "gemini-4-hydrogen",
-      threadCoord: { workerId: 3, threadId: "conv-1", epoch: 0 },
+      threadCoord: { workerId: 3, threadId: "conv-1", epoch: 1 },
     });
     const call = runAgySessionMock.mock.calls[0]?.[0];
     expect(call).toMatchObject({
@@ -507,6 +511,48 @@ describe("AntigravityDispatcher", () => {
     // settings.json 게이트가 계정 HOME 마다 다르므로 CLI 확인도 HOME 별로 한다.
     expect(checkAgyCliMock).toHaveBeenCalledWith({ home: `${HOME_BASE}/${SLOT_A}` });
     expect(checkAgyCliMock).toHaveBeenCalledWith({ home: `${HOME_BASE}/${SLOT_B}` });
+  });
+
+  it("회송된 좌표의 세션이 남아 있고 게이트를 통과하면 weighted 선택을 건너뛰고 그 계정에 이어 쓴다", async () => {
+    const d = new AntigravityDispatcher();
+    d.replaceTokens([slotAccount(4, SLOT_A), slotAccount(5, SLOT_B, { weight: 100 })]);
+    acpIsPinnedMock.mockImplementation((home: string, sessionId: string) => home.endsWith(SLOT_A) && sessionId === "sess-a");
+    runAgySessionMock.mockResolvedValue(sessionResult({ conversationId: "sess-a", sessionTurns: 3 }));
+    const sessionPin = { coord: { workerId: 4, threadId: "sess-a", epoch: 2 }, keep: true, inputInHistory: true };
+
+    for (let i = 0; i < 3; i++) {
+      await expect(d.generate(baseReq({ sessionPin }))).resolves.toMatchObject({
+        tokenName: "antigravity/acc4",
+        threadCoord: { workerId: 4, threadId: "sess-a", epoch: 3 },
+      });
+    }
+
+    expect(runAgySessionMock.mock.calls[0]?.[0]).toMatchObject({
+      home: `${HOME_BASE}/${SLOT_A}`,
+      pin: { resumeSessionId: "sess-a", keep: true, inputInHistory: true },
+    });
+  });
+
+  it("좌표 계정이 게이트에 막히거나 세션이 없거나 다른 계정을 지정하면 일반 선택에 새 세션으로 보낸다", async () => {
+    const d = new AntigravityDispatcher();
+    d.replaceTokens([slotAccount(4, SLOT_A, { quotaThreshold: 80 }), slotAccount(5, SLOT_B)]);
+    acpIsPinnedMock.mockReturnValue(true);
+    const sessionPin = { coord: { workerId: 4, threadId: "sess-a", epoch: 1 }, keep: true, inputInHistory: false };
+
+    peekQuotaMock.mockImplementation((home: string) => (home.endsWith(SLOT_A) ? okQuota(95) : okQuota(10)));
+    await expect(d.generate(baseReq({ sessionPin }))).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
+    expect(runAgySessionMock.mock.calls.at(-1)?.[0].pin).toEqual({ resumeSessionId: undefined, keep: true, inputInHistory: false });
+
+    peekQuotaMock.mockReturnValue(okQuota(10));
+    await expect(d.generate(baseReq({ sessionPin, preferredTokenId: 5 }))).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
+
+    // 세션이 사라진(만료·재시작) 좌표는 계정을 붙들지 않는다.
+    acpIsPinnedMock.mockReturnValue(false);
+    const picked = new Set<string>();
+
+    for (let i = 0; i < 4; i++) picked.add((await d.generate(baseReq({ sessionPin }))).tokenName);
+
+    expect(picked).toEqual(new Set(["antigravity/acc4", "antigravity/acc5"]));
   });
 
   it("임계치를 넘은 계정은 빼고 나머지로 보낸다", async () => {

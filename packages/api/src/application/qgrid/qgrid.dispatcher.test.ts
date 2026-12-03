@@ -1497,6 +1497,42 @@ describe("QgridDispatcherClass antigravity route", () => {
     expect(result.text).toBe('{"result":"ok"}');
   });
 
+  it("antigravity 는 회송 좌표를 sessionPin 으로 넘기고 응답 세션 좌표를 다음 턴용으로 발급한다", async () => {
+    const dispatcher = new QgridDispatcherClass();
+    const turn = providerResult({ threadCoord: { workerId: 4, threadId: "sess-9", epoch: 3 } });
+    const generate = vi.fn(async (_req: GenerateRequest) => turn);
+    const generateStream = vi.fn(async (_req: GenerateRequest, cb: GenerateStreamCallbacks) =>
+      cb.onComplete(turn),
+    );
+    dispatcher.antigravityDispatcher = { generate, generateStream } as never;
+    const coord = { workerId: 4, threadId: "sess-9", epoch: 2, systemHash: systemHash("base") };
+    const args = {
+      prompt: "next",
+      system: "base",
+      model: "antigravity/gemini-4-hydrogen",
+      runContext: { threadCoord: coord },
+    };
+
+    const result = await dispatcher.query(args);
+    let streamed: QueryOutput | undefined;
+    await dispatcher.queryStream(args, {
+      onDelta: () => {},
+      onComplete: (done) => {
+        streamed = done;
+      },
+      onError: (e) => {
+        throw e;
+      },
+    });
+
+    for (const req of [generate.mock.calls[0]?.[0], generateStream.mock.calls[0]?.[0]]) {
+      expect(req?.sessionPin).toEqual({ coord, keep: true, inputInHistory: false });
+    }
+    const issued = { workerId: 4, threadId: "sess-9", epoch: 3, systemHash: systemHash("base") };
+    expect(result.runContext?.threadCoord).toEqual(issued);
+    expect(streamed?.runContext?.threadCoord).toEqual(issued);
+  });
+
   it("antigravity queryStream 은 계약 주입 시 델타의 코드펜스를 벗기고 잔여를 done 전에 방출한다", async () => {
     const dispatcher = new QgridDispatcherClass();
     const generateStream = vi.fn(async (_req: GenerateRequest, cb: GenerateStreamCallbacks) => {

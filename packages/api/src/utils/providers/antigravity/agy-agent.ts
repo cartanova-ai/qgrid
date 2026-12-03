@@ -131,9 +131,22 @@ export interface AgyTurnRequest {
   abortSignal?: AbortSignal;
   /** 계정 HOME. 호스트 로그인 행은 서버 프로세스 HOME. */
   home: string;
+  /** 같은 대화의 세션 고정. 없으면 요청마다 세션을 열고 닫는다. */
+  pin?: AgySessionPin;
+}
+
+export interface AgySessionPin {
+  /** 이어 쓸 세션 id(클라이언트가 회송한 좌표의 threadId). 연결이 가진 기록을 찾는 키일 뿐이다. */
+  resumeSessionId?: string;
+  /** 깨끗하게 끝난 턴의 세션을 남겨 둔다. 호출자가 다음 턴으로 돌아올 수 있을 때만 켠다. */
+  keep: boolean;
+  /** 이번 입력(tool 결과)을 클라이언트가 history 에도 function_call_output 으로 붙였다. */
+  inputInHistory: boolean;
 }
 
 export interface AgyTurnResult extends AgyResult {
   agentName: string;
   ttftMs: number | null;
+  /** 이 턴을 실행한 세션의 누적 턴 수(새 세션이면 1). */
+  sessionTurns: number;
 }

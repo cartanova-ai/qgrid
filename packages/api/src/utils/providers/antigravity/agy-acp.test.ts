@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
 import { AntigravityIsolationError } from "./agy-agent";
+import { AGY_HISTORY_HEADER } from "./agy-input";
 import { ANTIGRAVITY_ACP_AGENT_NAME } from "./antigravity-constants";
 
 type Message = Record<string, any>;
@@ -350,6 +351,204 @@ describe("runAgyAcpTurn", () => {
     // SAFETY: see poolWith.
     const pool = new AgyAcpPool({ spawn: spawn as never, cwd, command: "agy" });
     await expect(runAgyAcpTurn(req, () => {}, pool)).rejects.toThrow(/agy CLI not found/);
+  });
+});
+
+/** 세션마다 새 id(sess-1, sess-2, ...)를 주는 서버. */
+function pinServer(onPrompt: Handler = replyText("pong")): Handler {
+  let created = 0;
+
+  return acpServer(onPrompt, {
+    "session/new": (msg, server) => server.reply(msg, { sessionId: `sess-${++created}` }),
+  });
+}
+
+function replyText(text: string, stopReason = "end_turn"): Handler {
+  return (msg, server) => {
+    server.update(msg.params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    server.reply(msg, { stopReason, usage: { inputTokens: 10, outputTokens: 2 } });
+  };
+}
+
+const user = (text: string) => ({ type: "message", role: "user", content: [{ type: "input_text", text }] });
+const assistant = (text: string) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
+const noop = () => {};
+
+function turn(history: Message[], text: string, resumeSessionId?: string, inputInHistory = false) {
+  return {
+    ...req,
+    coldHistory: history,
+    input: [{ type: "text" as const, text, text_elements: [] }],
+    pin: { resumeSessionId, keep: true, inputInHistory },
+  };
+}
+
+/** [세션 id, 보낸 텍스트] */
+function prompts(server: FakeServer): Array<[string, string]> {
+  return server.received
+    .filter((m) => m.method === "session/prompt")
+    .map((m) => [m.params.sessionId, m.params.prompt[0].text]);
+}
+
+function closed(server: FakeServer): string[] {
+  return server.received.filter((m) => m.method === "session/close").map((m) => m.params.sessionId);
+}
+
+describe("runAgyAcpTurn 세션 고정", () => {
+  it("깨끗한 턴의 세션을 남겨 두고, 대화를 이어 가는 다음 턴에는 새 입력만 보낸다", async () => {
+    const pool = poolWith(pinServer());
+    await expect(runAgyAcpTurn(turn([], "U1"), noop, pool)).resolves.toMatchObject({
+      conversationId: "sess-1",
+      sessionTurns: 1,
+    });
+    await expect(
+      runAgyAcpTurn(turn([user("U1"), assistant("pong")], "U2", "sess-1"), noop, pool),
+    ).resolves.toMatchObject({ text: "pong", conversationId: "sess-1", sessionTurns: 2 });
+
+    const server = servers[0]!;
+    expect(prompts(server)).toEqual([
+      ["sess-1", "U1"],
+      ["sess-1", "U2"],
+    ]);
+    expect(server.methods().filter((m) => m === "session/new")).toHaveLength(1);
+    expect(server.methods().filter((m) => m === "session/set_config_option")).toHaveLength(3);
+    expect(closed(server)).toEqual([]);
+  });
+
+  it("tool 루프: tool_call envelope 뒤 tool 결과와, answer envelope 뒤 다음 질문을 같은 세션에 잇는다", async () => {
+    const replies = [
+      '{"result":{"action":"tool_call","answer":null,"toolCalls":[{"toolName":"search","args":"{}"}]}}',
+      '```json\n{"result":{"action":"answer","answer":"found it","toolCalls":null}}\n```',
+      "bye",
+    ];
+    const pool = poolWith(pinServer((msg, server) => replyText(replies.shift()!)(msg, server)));
+    const call = { type: "function_call", name: "search", arguments: "{}", call_id: "call_1" };
+    const output = { type: "function_call_output", call_id: "call_1", output: "42" };
+
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+    await runAgyAcpTurn(turn([user("U1"), call, output], "Tool result: 42", "sess-1", true), noop, pool);
+    const last = await runAgyAcpTurn(
+      turn([user("U1"), call, output, assistant("found it")], "U2", "sess-1"),
+      noop,
+      pool,
+    );
+
+    expect(last).toMatchObject({ text: "bye", conversationId: "sess-1", sessionTurns: 3 });
+    expect(prompts(servers[0]!).map(([, text]) => text)).toEqual(["U1", "Tool result: 42", "U2"]);
+  });
+
+  it("재시도·재생성처럼 이어 갈 수 없는 history 는 그 세션을 닫고 새 세션에 전체 history 를 재생한다", async () => {
+    const pool = poolWith(pinServer());
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+
+    // 같은 턴의 재시도: 세션은 이미 U1 을 봤다.
+    await expect(runAgyAcpTurn(turn([], "U1", "sess-1"), noop, pool)).resolves.toMatchObject({
+      conversationId: "sess-2",
+      sessionTurns: 1,
+    });
+    // 재생성: 클라이언트 history 의 응답이 세션이 낸 응답과 다르다.
+    await expect(
+      runAgyAcpTurn(turn([user("U1"), assistant("edited")], "U2", "sess-2"), noop, pool),
+    ).resolves.toMatchObject({ conversationId: "sess-3" });
+
+    const server = servers[0]!;
+    await vi.waitFor(() => expect(closed(server)).toEqual(["sess-1", "sess-2"]));
+    const replayed = prompts(server).at(-1)!;
+    expect(replayed[0]).toBe("sess-3");
+    expect(replayed[1]).toContain(AGY_HISTORY_HEADER);
+    expect(replayed[1]).toContain("Assistant: edited");
+  });
+
+  it("빌려 간 세션은 비어 있어 같은 좌표의 동시 요청은 새 세션으로 간다", async () => {
+    let held: (() => void) | undefined;
+    const pool = poolWith(
+      pinServer((msg, server) => {
+        // 이어 쓰는 첫 요청의 턴을 붙잡아 두 요청이 겹치게 한다.
+        if (msg.params.sessionId === "sess-1" && msg.params.prompt[0].text === "U2" && !held) {
+          held = () => replyText("pong")(msg, server);
+
+          return;
+        }
+
+        replyText("pong")(msg, server);
+      }),
+    );
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+    const next = turn([user("U1"), assistant("pong")], "U2", "sess-1");
+    const first = runAgyAcpTurn(next, noop, pool);
+    await vi.waitFor(() => expect(held).toBeDefined());
+    const second = await runAgyAcpTurn(next, noop, pool);
+    held!();
+
+    expect(second.conversationId).toBe("sess-2");
+    await expect(first).resolves.toMatchObject({ conversationId: "sess-1", sessionTurns: 2 });
+    expect(prompts(servers[0]!).filter(([id]) => id === "sess-1")).toHaveLength(2);
+  });
+
+  it("타임아웃·end_turn 이 아닌 종료로 끝난 세션은 닫고 남기지 않는다", async () => {
+    let behavior: Handler = replyText("pong");
+    const pool = poolWith(pinServer((msg, server) => behavior(msg, server)));
+    const next = turn([user("U1"), assistant("pong")], "U2", "sess-1");
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+
+    behavior = () => {};
+    await expect(runAgyAcpTurn({ ...next, timeoutMs: 20 }, noop, pool)).rejects.toThrow("agy session timeout");
+    const server = servers[0]!;
+    expect(server.methods()).toContain("session/cancel");
+    await vi.waitFor(() => expect(closed(server)).toEqual(["sess-1"]));
+    expect(pool.isPinned(req.home, "sess-1")).toBe(false);
+
+    behavior = replyText("partial", "max_tokens");
+    await expect(runAgyAcpTurn(turn([], "U1"), noop, pool)).resolves.toMatchObject({
+      conversationId: "sess-2",
+      isError: true,
+    });
+    await vi.waitFor(() => expect(closed(server)).toEqual(["sess-1", "sess-2"]));
+    expect(pool.isPinned(req.home, "sess-2")).toBe(false);
+  });
+
+  it("이어 쓰던 세션이 출력 없이 RPC 오류로 끝나면 새 세션에 전체 history 를 재생해 성공한다", async () => {
+    const pool = poolWith(
+      pinServer((msg, server) => {
+        if (msg.params.sessionId === "sess-1" && msg.params.prompt[0].text === "U2") {
+          return server.fail(msg, -32603, "session not found");
+        }
+
+        replyText("pong")(msg, server);
+      }),
+    );
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+    await expect(
+      runAgyAcpTurn(turn([user("U1"), assistant("pong")], "U2", "sess-1"), noop, pool),
+    ).resolves.toMatchObject({ text: "pong", isError: false, conversationId: "sess-2", sessionTurns: 1 });
+    expect(prompts(servers[0]!).at(-1)?.[1]).toContain(AGY_HISTORY_HEADER);
+  });
+
+  it("10분 쉰 세션과 연결당 64개를 넘는 오래된 세션은 닫고, 프로세스가 죽으면 기록을 버린다", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const pool = poolWith(pinServer());
+    await runAgyAcpTurn(turn([], "U1"), noop, pool);
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    await expect(
+      runAgyAcpTurn(turn([user("U1"), assistant("pong")], "U2", "sess-1"), noop, pool),
+    ).resolves.toMatchObject({ conversationId: "sess-2" });
+    const server = servers[0]!;
+    await vi.waitFor(() => expect(closed(server)).toEqual(["sess-1"]));
+
+    for (let i = 0; i < 64; i++) await runAgyAcpTurn(turn([], "U1"), noop, pool);
+
+    // sess-2..sess-66 중 가장 오래 쉰 sess-2 가 밀려난다.
+    await vi.waitFor(() => expect(closed(server)).toEqual(["sess-1", "sess-2"]));
+    expect(pool.isPinned(req.home, "sess-3")).toBe(true);
+
+    server.exit(1);
+    expect(pool.isPinned(req.home, "sess-3")).toBe(false);
+  });
+
+  it("돌아올 수단이 없는 요청(keep 없음)은 세션을 남기지 않는다", async () => {
+    const pool = poolWith(pinServer());
+    await runAgyAcpTurn({ ...turn([], "U1"), pin: { keep: false, inputInHistory: false } }, noop, pool);
+    await vi.waitFor(() => expect(closed(servers[0]!)).toEqual(["sess-1"]));
   });
 });
 

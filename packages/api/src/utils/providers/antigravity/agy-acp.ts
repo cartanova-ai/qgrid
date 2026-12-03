@@ -1,6 +1,9 @@
 /**
- * agy-acp — 계정(HOME)마다 상주하는 `agy acp` 프로세스와, 요청마다 여는 ACP 세션으로 한 턴을 실행한다.
+ * agy-acp — 계정(HOME)마다 상주하는 `agy acp` 프로세스의 ACP 세션으로 한 턴을 실행한다.
  *
+ *  - 기본은 요청마다 세션을 열어 전체 history 를 재생하고 닫는다. 호출자가 다음 턴으로 돌아올 수 있으면 깨끗한
+ *    턴의 세션을 남겨 두고, 그 대화를 정확히 이어 가는 다음 요청에는 새 입력만 보낸다(agy-session-pin.ts).
+ *    Gemini 캐시가 세션에 묶여 있어서다. 이어 갈 수 없으면 언제나 새 세션 재생으로 돌아간다.
  *  - 프로세스는 기본 도구를 뺀 qgrid base agent(`--agent`)로 뜬다. 요청별 system prompt 는
  *    `session/new` 의 `_meta.antigravity.systemPrompt.append` 로, 모델·effort·mode 는
  *    `session/set_config_option` 으로 세션마다 정한다.
@@ -17,6 +20,7 @@ import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
 import { getLogger } from "@logtape/logtape";
 
 import { stripFences } from "../anthropic/fence-strip";
+import { userInputToText } from "../anthropic/stream-json-adapter";
 import {
   type JsonObject,
   type JsonValue,
@@ -42,6 +46,14 @@ import {
 import { buildAgyUserMessage } from "./agy-input";
 import { AGY_QUOTA_EXHAUSTED_RE, toAgyUsageBreakdown } from "./agy-result";
 import {
+  digestHistory,
+  digestSystem,
+  type PinnedSession,
+  PinnedSessions,
+  type PinnedTurn,
+  resumeRejection,
+} from "./agy-session-pin";
+import {
   ANTIGRAVITY_ACP_AGENT_NAME,
   ANTIGRAVITY_AGY_COMMAND,
   ANTIGRAVITY_CWD,
@@ -52,6 +64,7 @@ const logger = getLogger(["qgrid", "antigravity-acp"]);
 
 const ACP_PROTOCOL_VERSION = 1;
 const ACP_STDERR_CAP = 4096;
+const PIN_SWEEP_INTERVAL_MS = 60_000;
 
 // ACP 가 인증 실패에 쓰는 JSON-RPC 코드. 메시지는 "Authentication required".
 const ACP_AUTH_REQUIRED_CODE = -32000;
@@ -103,7 +116,10 @@ function isAuthRequired(cause: unknown): boolean {
 /** 한 HOME 의 `agy acp` 프로세스. JSON-RPC 를 줄 단위 JSON 으로 주고받는다. */
 export class AgyAcpConnection {
   readonly ready: Promise<void>;
+  /** 이 프로세스에 남겨 둔 세션. 프로세스와 함께 사라진다. */
+  readonly pins = new PinnedSessions((sessionId) => closeSession(this, sessionId));
   private readonly child: ChildProcess | null;
+  private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private readonly pending = new Map<number, Pending>();
   private readonly sessions = new Map<string, SessionListener>();
   private readonly exitListeners: Array<() => void> = [];
@@ -172,6 +188,8 @@ export class AgyAcpConnection {
 
     this.ready = this.initialize();
     this.ready.catch(() => {});
+    this.sweepTimer = setInterval(() => this.pins.sweep(), PIN_SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref();
   }
 
   get closed(): boolean {
@@ -311,10 +329,12 @@ export class AgyAcpConnection {
   private shutdown(error: Error): void {
     if (this.closedError) return;
     this.closedError = error;
+    clearInterval(this.sweepTimer);
 
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.sessions.clear();
+    this.pins.clear();
 
     for (const listener of this.exitListeners) listener();
   }
@@ -348,6 +368,13 @@ export class AgyAcpPool {
     return connection;
   }
 
+  /** 그 HOME 의 살아 있는 프로세스에 이 세션이 쉬고 있는지. 빌리지는 않는다. */
+  isPinned(home: string, sessionId: string): boolean {
+    const connection = this.connections.get(home);
+
+    return connection !== undefined && !connection.closed && connection.pins.has(sessionId);
+  }
+
   /** 계정 제거·재연결·로그인 변경 시 그 HOME 의 프로세스를 내린다. */
   release(home: string): void {
     this.connections.get(home)?.close();
@@ -379,22 +406,125 @@ export async function runAgyAcpTurn(
 
   const startedAt = Date.now();
   const connection = await pool.acquire(req.home);
+
+  const turn: PinnedTurn = {
+    model: req.model,
+    effort: req.effort,
+    systemDigest: digestSystem(req.system ?? ""),
+    history: req.coldHistory ?? [],
+  };
+
+  const pinned = takeResumable(connection, req, turn);
+
+  if (pinned) {
+    try {
+      return await promptSession(connection, pool, req, onDelta, {
+        sessionId: pinned.sessionId,
+        previousTurns: pinned.turns,
+        resumed: true,
+        turn,
+        startedAt,
+      });
+    } catch (e) {
+      if (!(e instanceof PinnedSessionFailed)) throw e;
+      logger.info(
+        `pinned session ${pinned.sessionId} failed (${e.message}); replaying history on a fresh session`,
+      );
+    }
+  }
+
   const sessionId = await openSession(connection, pool, req.system ?? "");
+
+  return promptSession(connection, pool, req, onDelta, {
+    sessionId,
+    previousTurns: 0,
+    resumed: false,
+    turn,
+    startedAt,
+  });
+}
+
+/** 이어 쓰던 세션이 아무 출력 없이 RPC 오류로 끝났다. 고정 때문에 요청이 실패하면 안 되므로 새 세션으로 다시 한다. */
+class PinnedSessionFailed extends Error {}
+
+/** 회송된 세션을 빌려 이어 쓸 수 있는지 본다. 이어 쓸 수 없으면 그 세션을 닫는다. */
+function takeResumable(
+  connection: AgyAcpConnection,
+  req: AgyTurnRequest,
+  turn: PinnedTurn,
+): PinnedSession | undefined {
+  const sessionId = req.pin?.resumeSessionId;
+
+  if (!sessionId) return undefined;
+
+  const pinned = connection.pins.take(sessionId);
+
+  if (!pinned) {
+    logger.info(
+      `pinned session ${sessionId} is gone or busy; replaying history on a fresh session`,
+    );
+
+    return undefined;
+  }
+
+  const rejection = resumeRejection(pinned, turn);
+
+  if (rejection) {
+    logger.info(
+      `pinned session ${sessionId} rejected (${rejection}); replaying history on a fresh session`,
+    );
+    closeSession(connection, sessionId);
+
+    return undefined;
+  }
+
+  logger.info(`resuming pinned session ${sessionId} (turn ${pinned.turns + 1})`);
+
+  return pinned;
+}
+
+interface SessionTurn {
+  sessionId: string;
+  previousTurns: number;
+  /** 이어 쓰는 세션이면 설정을 건너뛰고 새 입력만 보낸다. */
+  resumed: boolean;
+  turn: PinnedTurn;
+  startedAt: number;
+}
+
+/**
+ * 세션 하나로 턴을 실행한다. 깨끗한 end_turn 이고 호출자가 남겨 두길 원하면 세션을 연결에 돌려놓고, 그 밖의
+ * 모든 끝(타임아웃·abort·격리 위반·RPC 오류·end_turn 이 아닌 종료)은 세션을 닫는다. 취소된 prompt 도 세션
+ * 문맥에 남기 때문이다.
+ */
+async function promptSession(
+  connection: AgyAcpConnection,
+  pool: AgyAcpPool,
+  req: AgyTurnRequest,
+  onDelta: (text: string) => void,
+  { sessionId, previousTurns, resumed, turn, startedAt }: SessionTurn,
+): Promise<AgyTurnResult> {
   const ttftTracker = createTtftTracker();
   const onTrackedDelta = ttftTracker.wrapDelta(onDelta);
   let text = "";
   let violation: AntigravityIsolationError | null = null;
   let cleanupAbort: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let keep: PinnedSession | null = null;
 
   const cancel = () => connection.notify("session/cancel", { sessionId });
 
   try {
-    await configureSession(connection, sessionId, {
-      model: req.model,
-      thought_level: req.effort,
-      mode: "default",
-    });
+    // 이어 쓰던 세션이 실패해 새 세션을 여는 동안 abort 됐을 수 있다.
+    if (req.abortSignal?.aborted) throw new Error("aborted");
+
+    if (!resumed) {
+      await configureSession(connection, sessionId, {
+        model: req.model,
+        thought_level: req.effort,
+        mode: "default",
+      });
+    }
 
     const interrupted = new Promise<never>((_, reject) => {
       const stop = (error: Error) => {
@@ -428,9 +558,10 @@ export async function runAgyAcpTurn(
         },
       });
 
+      // 새 세션으로 다시 시도해도 요청 전체의 마감은 그대로다.
       timer = setTimeout(
         () => stop(new Error(`agy session timeout after ${req.timeoutMs / 1000}s`)),
-        req.timeoutMs,
+        Math.max(0, startedAt + req.timeoutMs - Date.now()),
       );
       const onAbort = () => stop(new Error("aborted"));
       req.abortSignal?.addEventListener("abort", onAbort, { once: true });
@@ -442,16 +573,15 @@ export async function runAgyAcpTurn(
     ttftTracker.markStart();
     let result: JsonObject;
 
+    const prompt = resumed
+      ? userInputToText(req.input)
+      : buildAgyUserMessage({ coldHistory: req.coldHistory, input: req.input });
+
     try {
       result = await Promise.race([
         connection.request("session/prompt", {
           sessionId,
-          prompt: [
-            {
-              type: "text",
-              text: buildAgyUserMessage({ coldHistory: req.coldHistory, input: req.input }),
-            },
-          ],
+          prompt: [{ type: "text", text: prompt }],
         }),
         interrupted,
       ]);
@@ -464,7 +594,12 @@ export async function runAgyAcpTurn(
       }
 
       if (e instanceof AgyAcpRpcError) {
-        return errorResult(e.message, startedAt, sessionId, ttftTracker.value());
+        // 이어 쓰던 세션이 아직 아무것도 내보내지 않았으면 새 세션에 재생한다. quota 오류는 새 세션도 같다.
+        if (resumed && text === "" && !AGY_QUOTA_EXHAUSTED_RE.test(e.message)) {
+          throw new PinnedSessionFailed(e.message);
+        }
+
+        return errorResult(e.message, startedAt, sessionId, ttftTracker.value(), previousTurns + 1);
       }
 
       throw e;
@@ -475,6 +610,20 @@ export async function runAgyAcpTurn(
     const stopReason = jsonString(result.stopReason) ?? "unknown";
     const usage = asObject(result.usage) ?? {};
     const isError = stopReason !== "end_turn";
+
+    if (!isError && req.pin?.keep) {
+      keep = {
+        sessionId,
+        model: turn.model,
+        effort: turn.effort,
+        systemDigest: turn.systemDigest,
+        historyLength: turn.history.length,
+        historyDigest: digestHistory(turn.history),
+        lastUserText: req.pin.inputInHistory ? null : userInputToText(req.input),
+        lastReply: text,
+        turns: previousTurns + 1,
+      };
+    }
 
     return {
       text: stripFences(text),
@@ -492,12 +641,15 @@ export async function runAgyAcpTurn(
       conversationId: sessionId,
       agentName: ANTIGRAVITY_ACP_AGENT_NAME,
       ttftMs: ttftTracker.value(),
+      sessionTurns: previousTurns + 1,
     };
   } finally {
     clearTimeout(timer);
     cleanupAbort?.();
     connection.detachSession(sessionId);
-    closeSession(connection, sessionId);
+
+    if (keep && !connection.closed) connection.pins.put(keep);
+    else closeSession(connection, sessionId);
   }
 }
 
@@ -580,6 +732,7 @@ function errorResult(
   startedAt: number,
   sessionId: string,
   ttftMs: number | null,
+  sessionTurns: number,
 ): AgyTurnResult {
   return {
     text: "",
@@ -592,6 +745,7 @@ function errorResult(
     conversationId: sessionId,
     agentName: ANTIGRAVITY_ACP_AGENT_NAME,
     ttftMs,
+    sessionTurns,
   };
 }
 

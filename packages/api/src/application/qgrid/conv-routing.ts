@@ -9,7 +9,10 @@ import { createHash } from "node:crypto";
  */
 import { z } from "zod";
 
-import { type ReuseThreadCoord } from "../../utils/providers/common/provider-dispatcher";
+import {
+  type ReuseThreadCoord,
+  type SessionPinHint,
+} from "../../utils/providers/common/provider-dispatcher";
 import {
   jsonValueSchema,
   type JsonValue,
@@ -98,6 +101,18 @@ export function decideConvRouting(
     systemHash: sysHash,
     promptCacheKey: cacheKey,
     preferredTokenId: directCoordEligible ? coord.workerId : undefined,
+  };
+}
+
+// cold-spawn 세션 고정 힌트. 돌아올 수단(좌표·affinity 키·tool 루프)이 없는 요청은 세션을 남기지 않는다.
+export function decideSessionPin(input: QueryInput): SessionPinHint {
+  const coord = input.runContext?.threadCoord;
+
+  return {
+    coord,
+    keep:
+      coord !== undefined || input.cacheAffinityKey !== undefined || Boolean(input.tools?.length),
+    inputInHistory: Boolean(input.toolResults?.length),
   };
 }
 

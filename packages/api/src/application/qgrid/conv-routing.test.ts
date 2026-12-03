@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decideConvRouting, issueConvContext, systemHash } from "./conv-routing";
+import { decideConvRouting, decideSessionPin, issueConvContext, systemHash } from "./conv-routing";
 import { type QueryInput } from "./qgrid.types";
 
 function input(overrides: Partial<QueryInput> = {}): QueryInput {
@@ -219,5 +219,27 @@ describe("decideConvRouting", () => {
     });
 
     expect(decision.systemHash).toBe(systemHash("s", "grok/grok-4.7"));
+  });
+});
+
+describe("decideSessionPin", () => {
+  const coord = { workerId: 4, threadId: "sess-1", epoch: 2, systemHash: systemHash("sys") };
+
+  it("회송 좌표를 넘기고, tool 결과 턴은 입력이 history 에 있다고 표시한다", () => {
+    expect(
+      decideSessionPin(
+        input({ prompt: "", runContext: { threadCoord: coord }, toolResults: [{ toolCallId: "c1", output: "42" }] }),
+      ),
+    ).toEqual({ coord, keep: true, inputInHistory: true });
+  });
+
+  it("좌표·affinity 키·tools 중 하나라도 있으면 세션을 남기고, 아무것도 없으면 남기지 않는다", () => {
+    expect(decideSessionPin(input()).keep).toBe(false);
+    expect(decideSessionPin(input({ cacheAffinityKey: "a".repeat(64) }))).toEqual({
+      coord: undefined,
+      keep: true,
+      inputInHistory: false,
+    });
+    expect(decideSessionPin(input({ tools: [{ name: "search", description: "", inputSchema: "{}" }] })).keep).toBe(true);
   });
 });

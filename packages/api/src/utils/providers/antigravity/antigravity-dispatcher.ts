@@ -3,7 +3,8 @@
  *
  * 계정 풀을 가진 fresh-spawn dispatcher. 계정마다 `agy` 로그인 HOME 이 따로 있고(antigravity-home.ts),
  * 다른 provider 처럼 quota 임계치를 통과한 계정 중에서 smooth weighted round-robin 으로 고른다.
- * 계정마다 상주하는 `agy acp` 프로세스에 요청마다 새 세션을 열어 전체 history 를 재생한다(agy-acp.ts).
+ * 계정마다 상주하는 `agy acp` 프로세스에 새 세션을 열어 전체 history 를 재생한다(agy-acp.ts). 호출자가 회송한
+ * 좌표의 세션이 그 계정에 남아 있으면 weighted 선택을 건너뛰고 그 계정으로 보내 세션을 이어 쓰게 한다.
  * 프로세스는 계정이 풀에 들어올 때(부팅·추가·재연결) 미리 띄운다.
  *
  * - 생성 전 게이트: 모델/effort(모델별 표) → 계정 선택(계정 HOME 기준 CLI 존재·버전·settings.json,
@@ -229,7 +230,10 @@ export class AntigravityDispatcher implements ProviderDispatcher {
 
     const model = assertSupportedAntigravityModel(req.model);
     const effort = resolveAntigravityEffort(model, req.effort);
-    const account = await this.selectAccount(req.preferredTokenId);
+    const coord = req.sessionPin?.coord;
+
+    const account =
+      (await this.pinnedAccount(req)) ?? (await this.selectAccount(req.preferredTokenId));
 
     req.onProgress?.({ tokenName: account.name, model });
     logger.info(`→ ${account.name} (model: ${model}, effort: ${effort})`);
@@ -246,6 +250,11 @@ export class AntigravityDispatcher implements ProviderDispatcher {
           input: req.coldInput,
           abortSignal: req.abortSignal,
           home: account.home,
+          pin: req.sessionPin && {
+            resumeSessionId: coord?.workerId === account.id ? coord.threadId : undefined,
+            keep: req.sessionPin.keep,
+            inputInHistory: req.sessionPin.inputInHistory,
+          },
         },
         onDelta,
       );
@@ -280,13 +289,33 @@ export class AntigravityDispatcher implements ProviderDispatcher {
       // CLI 는 실제 serving 모델을 따로 증명하지 않는다. 요청한 base slug 를 그대로 기록한다.
       model,
       requestedModel: model,
-      // threadCoord 는 다른 provider 와 shape 를 맞추기 위한 진단값이며 라우팅에 쓰이지 않는다.
+      // 클라이언트가 이 좌표를 회송하면 다음 턴을 같은 계정의 같은 세션에 잇는다. epoch 는 세션의 턴 수다.
       threadCoord: {
         workerId: account.id,
         threadId: session.conversationId ?? session.agentName,
-        epoch: 0,
+        epoch: session.sessionTurns,
       },
     };
+  }
+
+  /**
+   * 회송된 좌표의 세션이 그 계정의 살아 있는 프로세스에 쉬고 있고 계정이 게이트를 통과하면 그 계정. 다른 계정을
+   * 지정한 요청이거나 하나라도 어긋나면 undefined 를 돌려 일반 선택(새 세션)으로 보낸다. 고정 때문에 실패하지 않는다.
+   */
+  private async pinnedAccount(req: GenerateRequest): Promise<PooledAccount | undefined> {
+    const coord = req.sessionPin?.coord;
+
+    if (!coord) return undefined;
+
+    if (req.preferredTokenId !== undefined && req.preferredTokenId !== coord.workerId)
+      return undefined;
+
+    const account = this.pool.get(coord.workerId);
+
+    if (!account || (await this.admit(account)).kind !== "eligible") return undefined;
+
+    // 게이트를 기다린 뒤에 확인해야 그사이 만료·축출된 세션 때문에 계정에 붙지 않는다.
+    return agyAcpPool.isPinned(account.home, coord.threadId) ? account : undefined;
   }
 
   /**
