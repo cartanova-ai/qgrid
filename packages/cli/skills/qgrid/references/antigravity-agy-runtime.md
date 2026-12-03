@@ -54,7 +54,8 @@ Source files: `packages/api/src/utils/providers/antigravity/`
   sweep, `AgyTurnRequest`/`AgyTurnResult`.
 - `agy-input.ts` / `agy-result.ts`: history flattening; usage mapping and the quota-error pattern.
 - `antigravity-home.ts`: per-account HOME slots under `QGRID_ANTIGRAVITY_HOME_DIR`.
-- `antigravity-quota.ts`: 60-second `/usage` cache per HOME with typed failure kinds.
+- `antigravity-quota.ts`: per-HOME `/usage` snapshot with typed failure kinds; a non-probing peek for
+  the request path and one shared in-flight probe per HOME.
 - `antigravity-dispatcher.ts`: account pool, per-account gates, weighted selection, generate/stream,
   status, process release on account removal and shutdown.
 
@@ -112,17 +113,24 @@ token table's credential preview shows `agy login slot` or `host agy login`.
 Dispatcher (`antigravity-dispatcher.ts`):
 
 - The pool holds active rows. Token subscriber INSERT/UPDATE/DELETE events and reconcile update it;
-  cold start loads active rows, sweeps stale agent directories, and runs only the server-HOME CLI
-  check in the background, with no `/usage` probe and no `agy acp` spawn. A row whose HOME cannot be
+  cold start sweeps stale agent directories, loads active rows, and runs the server-HOME CLI check in
+  the background. Every row entering the pool (boot, add, reconnect) is prewarmed: its `agy acp`
+  process starts and opens and closes one empty session (no model call), which also detects a lost
+  sign-in. Its CLI check and, when a threshold is set, its `/usage` snapshot refresh in the
+  background. A 60-second timer repeats that refresh for every pooled account. A row whose HOME cannot be
   resolved (a slot row while `QGRID_ANTIGRAVITY_HOME_DIR` is unset) is skipped with a warning.
   Antigravity rows never trigger the Anthropic keepalive reschedule.
 - When a row leaves the pool (delete or deactivation), the HOME's `agy acp` process is released
   unless another pooled account uses the same HOME. `stop()` releases every process.
-- Selection follows the Anthropic rules. Each candidate passes a per-account gate on every
-  admission: CLI version plus `settings.json` for that HOME (cached 60 seconds per HOME), then, only
-  when `quota_threshold` is set, the `/usage` quota for that HOME. `auth_required` marks the row
-  `reauth_required` and excludes it; `lookup_failed` fails open; an over-threshold account is
-  excluded. Eligible accounts are chosen by `SmoothWeightedRoundRobin` using `weight`.
+- Selection follows the Anthropic rules. Each candidate passes a per-account gate that reads only
+  the last background results and spawns nothing: CLI version plus `settings.json` for that HOME
+  (awaited only when that HOME has never been checked), then, only when `quota_threshold` is set,
+  the last `/usage` snapshot. A missing snapshot or `lookup_failed` fails open; an over-threshold
+  account is excluded. A sign-in failure found by the prewarm, the refresh, or a turn marks the row
+  `reauth_required`, whose deactivation removes it from the pool. Eligible accounts are chosen by
+  `SmoothWeightedRoundRobin` using `weight`.
+- `removeToken` takes the account out of the pool and releases its process before deleting the slot,
+  so a background refresh never spawns `agy` in a slot being deleted.
 - `preferredTokenId` (explicit `tokenName` targeting) admits only that account and does not touch
   the weighted state. A single blocked candidate rethrows its own error; when every candidate is over
   threshold the request fails with `QuotaThresholdExceededError`.
@@ -356,10 +364,12 @@ window kinds, and the most-used one drives `utilizationPct` and the gate. `Usage
 that value as `sevenDay` (`windowDurationMins = 10080`); `fiveHour` is always null. Each account's
 dashboard card shows one 7d row and no plan badge, because agy exposes no plan or tier in its official output.
 
-- Cache: 60 seconds per account HOME, invalidated for that HOME when a generation fails with a
-  quota-style error or the account is reconnected.
+- Snapshot: refreshed every 60 seconds per account HOME in the background; a failed probe keeps the
+  last good snapshot. A quota-style generation error drops that HOME's snapshot and re-probes at once,
+  so the account fails open for the few seconds the probe takes. A dashboard read probes only when
+  the snapshot is older than 60 seconds, sharing any in-flight probe.
 - `quota_threshold` gates generation when any Gemini window reaches `100 - remaining% >= threshold`.
-  Lookup failure is fail-open; a sign-in failure from the probe excludes that account and marks it
+  Lookup failure is fail-open; a sign-in failure from the background probe marks the account
   `reauth_required` because generation would fail anyway. CLI problems never reach the probe: the
   CLI check runs first and fails closed for that account. The probe runs only for accounts with a
   threshold.

@@ -45,7 +45,7 @@ system text, no coordinate replay) but runs on a resident process and differs in
 | Built-in tools | Removed by the base agent; any `tool_call`/`tool_call_update` update or `session/request_permission` aborts the request (permission requests are always cancelled) |
 | Structured output | Prompt contract only; `--json-schema` is not used (permission gate denies the result tool) |
 | Usage | ACP `inputTokens` and `cachedReadTokens` are disjoint: standard input = their sum, `cachedInputTokens = cachedReadTokens`, reasoning = `thoughtTokens`, no cache write |
-| Quota | Per-account `/usage` Gemini buckets (weekly on the tested account), most-used bucket gates and is shown as the single 7d row, 60-second cache per HOME |
+| Quota | Per-account `/usage` Gemini buckets (weekly on the tested account), most-used bucket gates and is shown as the single 7d row, refreshed in the background every 60 seconds per HOME; the request path only reads the snapshot |
 | Cost source | qgrid price table (public Gemini API prices), `pricing_table` |
 | Settings | `agy acp` has no `--settings`, so the account HOME's `~/.gemini/antigravity-cli/settings.json` gate is the only defense: `useG1Credits: true` or `toolPermission ≠ request-review` fails registration and generation for that account closed; `permissions.allow` warns |
 | Cancellation | Abort/timeout sends `session/cancel`; the process stays up for other sessions |

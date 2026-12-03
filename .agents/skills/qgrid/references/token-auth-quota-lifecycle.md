@@ -247,9 +247,10 @@ or DELETE; removal also stops the HOME's `agy acp` process when no other pooled 
 never reschedule the Anthropic keepalive.
 
 Quota threshold uses every Gemini bucket from that account's `/usage` (`100 - remaining%` of the
-most-used bucket; weekly on the tested account), cached 60 seconds per HOME. Lookup failure is
-fail-open; a sign-in failure from the probe excludes the account and marks it `reauth_required`, and
-CLI problems are rejected earlier by the per-HOME CLI check. See
+most-used bucket; weekly on the tested account). The dispatcher refreshes it in the background every
+60 seconds per HOME and the request path only reads the last snapshot. A missing snapshot or lookup
+failure is fail-open; a sign-in failure from the background probe marks the account
+`reauth_required`, and CLI problems are rejected by the per-HOME CLI check. See
 `antigravity-agy-runtime.md` for the full runtime contract.
 
 ## Token Sync And Reconcile
