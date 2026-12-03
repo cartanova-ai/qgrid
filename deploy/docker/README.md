@@ -49,18 +49,24 @@ container has no system keychain. Mount a persistent volume there, or every
 container replacement signs all accounts out. A named volume inherits the
 image directory's `node` ownership; a bind mount must be owned by UID 1000.
 
-To add an account, press **Add Antigravity account** in the dashboard. It
-creates the account and shows a login command for its HOME. `agy` reads the
-authorization code only from a terminal, so run the command with a TTY:
+To add an account, press **Add Antigravity account** in the dashboard, then
+**Google 로그인 열기**. The server starts `agy acp --login` for the account's
+HOME and the dashboard opens the Google sign-in in a new tab. After signing in,
+paste the authorization code, or the full URL of the `antigravity.google` page
+you land on, and press **연결**. Finish within 10 minutes. A card whose account
+needs to sign in again shows the same flow.
+
+The terminal login still works. The dashboard shows the command under
+**서버 터미널에서 로그인**:
 
 ```sh
 docker exec -it <container> env HOME=/home/node/.qgrid/antigravity/<slot> agy acp --login
 ```
 
 Open the printed URL, sign in, and paste the code back; there is no time
-limit. It prints which Google account signed in and exits. Then press **연결**
-on the account's card. Removing the account in the dashboard also
-deletes its login directory. Accounts are routed like other providers, by
+limit. It prints which Google account signed in and exits. Then press
+**로그인 확인**. Removing the account in the dashboard also deletes its login
+directory. Accounts are routed like other providers, by
 weight among those under their quota threshold.
 
 Each signed-in account runs one resident `agy acp` process under its HOME, and

@@ -216,10 +216,12 @@ only the location. Two credential shapes exist:
   sets it; macOS hosts leave it unset because a changed HOME bypasses the Keychain login). The
   dashboard's "Add Antigravity account" calls `QgridFrame.addAntigravityAccount(name)`, which creates
   a `0700` slot directory and an inactive row `antigravity/<name>` with `reauth_required = true`, and
-  returns `{ tokenId, loginCommand }`. The operator runs `env HOME=<slot home> agy acp --login` on the
-  server with a TTY (Docker: `docker exec -it <container> ...`), opens the URL, and pastes the code.
-  The command waits for the code without a time limit, prints `Logged in as <account>`, and exits.
-  The `연결` button then calls `registerAntigravity(tokenId)`.
+  returns `{ tokenId, loginCommand }`. The dashboard then signs the slot in:
+  `startAntigravityLogin(tokenId)` runs `agy acp --login` for that HOME and returns the Google URL, and
+  `completeAntigravityLogin(tokenId, code)` passes the pasted code or callback URL to it and, on
+  success, runs `registerAntigravity(tokenId)` (`antigravity-agy-runtime.md`). The terminal fallback
+  is `env HOME=<slot home> agy acp --login` on the server (Docker: `docker exec -it <container> ...`),
+  then `registerAntigravity(tokenId)` from the card's `로그인 확인` button.
 
 Both registration paths verify the target HOME before saving:
 
