@@ -299,9 +299,11 @@ Every ACP session persists `<HOME>/.gemini/antigravity-cli/conversations/<id>.db
 unref'd and cleared by `stop()`. Each pass runs `housekeepAgyAccount` once per distinct pool HOME:
 
 - `agy conversations clean --older-than 1h --yes` with `agyChildEnv(process.env, home)`. This is
-  the official cleaner. Age is the last-modified time (measured on 1.5.22 with copied conversations),
-  and a conversation in use is modified every turn. A pinned session closes after 10 minutes idle and
-  a turn lasts at most 30 minutes, so a live conversation is never an hour old.
+  the official cleaner. Age is the `.db` last-modified time (measured on 1.5.22 with copied
+  conversations). A pinned session closes after 10 minutes idle and a turn lasts at most 30 minutes;
+  that a conversation in use is modified every turn, and so is never an hour old, is inferred, not
+  measured. If a live pinned conversation were deleted anyway, its next turn should fail before any
+  delta and replay on a fresh session (Session Pinning).
 - `cli-*.log` and `acp-*.log` regular files in `log/` whose mtime is more than 24 hours old are
   deleted, except the `cli.log` link target. Contents are never read.
 - Failures are logged and never thrown.
@@ -535,7 +537,8 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
   Service and `agy` stores the login as a file under HOME.
 - Minimum version is 1.5.10: the ACP server arrived in 1.5.0, session fixes in 1.5.1, and
   `session/cancel`/`session/close` stopping subagent work in 1.5.10 (agy changelog). Per-session
-  system prompts are not in the changelog and are checked at `initialize`. Workspace agents need
+  system prompts and `promptCapabilities.embeddedContext` (resource prompt blocks, measured only on
+  1.5.22) are not in the changelog and are checked at `initialize`. Workspace agents need
   1.2.11 and `excludeDefaultComponents` 1.2.1. Verified on 1.5.22.
 - Provider policy: the Antigravity terms (as read on 2026-12-01) allow headless `agy` and calling it from
   another harness, but prohibit using the harness as a raw model proxy and sharing or pooling
