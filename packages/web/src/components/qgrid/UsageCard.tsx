@@ -237,10 +237,10 @@ function UsageRow({
 }
 
 /**
- * Antigravity 재연결. OAuth 재로그인 대신 서버 호스트의 현재 agy 로그인을 다시 확인해 같은 행을
- * 갱신한다(reauth_required 해제). 등록 버튼(AddTokenModal)과 같은 API 다.
+ * Antigravity 연결. OAuth 재로그인 대신 그 계정의 agy 로그인을 서버에서 다시 확인해 행을 켠다
+ * (reauth_required 해제). 계정 추가 직후의 첫 연결도 이 버튼이다.
  */
-function AntigravityReconnectButton({ label }: { label: string }) {
+function AntigravityReconnectButton({ token, label }: { token: Token; label: string }) {
   const queryClient = useQueryClient();
   const mutation = QgridService.useRegisterAntigravityMutation();
   const [error, setError] = useState<string | null>(null);
@@ -249,7 +249,7 @@ function AntigravityReconnectButton({ label }: { label: string }) {
     setError(null);
 
     try {
-      await mutation.mutateAsync();
+      await mutation.mutateAsync({ tokenId: token.id });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["Token"] }),
         queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
@@ -263,7 +263,7 @@ function AntigravityReconnectButton({ label }: { label: string }) {
     <span className="inline-flex flex-col items-start gap-1 min-w-0">
       <button
         type="button"
-        title="서버 호스트의 현재 agy 로그인으로 다시 연결"
+        title="이 계정의 agy 로그인을 확인해 연결"
         disabled={mutation.isPending}
         onClick={() => void reconnect()}
         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border border-google-300 text-google-600 hover:bg-google-50 disabled:opacity-50 transition-colors duration-150"
@@ -282,43 +282,46 @@ function AntigravityReconnectButton({ label }: { label: string }) {
   );
 }
 
-// 등록 행 + 서버 호스트 CLI/로그인/quota 라이브 상태 중 조치가 필요한 것 하나를 문장으로 고른다.
+// 서버 CLI 상태와 행 상태 중 조치가 필요한 것 하나를 문장으로 고른다.
 function antigravityProblem(
   token: Token,
   status: AntigravityStatusResponse | undefined,
 ): string | null {
   if (status?.cli && status.cli.kind === "missing") {
-    return "서버 호스트에 agy CLI 가 없습니다. Antigravity CLI 를 설치하고 로그인한 뒤 다시 연결하세요.";
+    return "서버에 agy CLI 가 없습니다. Antigravity CLI 를 설치하고 로그인한 뒤 다시 연결하세요.";
   }
 
   if (status?.cli && status.cli.kind === "outdated") {
-    return `agy ${status.cli.version} 는 최소 ${status.cli.minVersion} 보다 오래됐습니다. 호스트에서 agy update 후 다시 연결하세요.`;
+    return `agy ${status.cli.version} 는 최소 ${status.cli.minVersion} 보다 오래됐습니다. 서버에서 agy update 후 다시 연결하세요.`;
   }
 
   if (status?.cli && status.cli.kind === "unsafe_settings") {
-    return `서버 호스트의 ~/.gemini/antigravity-cli/settings.json 이 qgrid 계약을 깹니다: ${status.cli.reasons.join("; ")}. 고친 뒤 다시 연결하세요.`;
+    return `서버의 ~/.gemini/antigravity-cli/settings.json 이 qgrid 계약을 깹니다: ${status.cli.reasons.join("; ")}. 고친 뒤 다시 연결하세요.`;
   }
 
-  if (status?.invalidReason) {
-    return `Antigravity 등록이 유효하지 않아 요청이 거부되고 있습니다: ${status.invalidReason}`;
-  }
-
-  if (token.reauth_required || status?.quota?.kind === "auth_required") {
-    return "서버 호스트의 agy 로그인이 필요합니다. 호스트에서 agy 를 실행해 로그인한 뒤 다시 연결하세요.";
+  if (token.reauth_required) {
+    return loginCommandOf(token, status)
+      ? "이 계정의 agy 로그인이 필요합니다. 아래 명령으로 서버에서 로그인한 뒤 연결하세요."
+      : "서버 호스트의 agy 로그인이 필요합니다. 호스트에서 agy 를 실행해 로그인한 뒤 다시 연결하세요.";
   }
 
   return null;
 }
 
+function loginCommandOf(token: Token, status: AntigravityStatusResponse | undefined) {
+  return status?.loginCommands.find((entry) => entry.tokenId === token.id)?.command ?? null;
+}
+
 /**
- * Antigravity 카드 본문. 다른 provider 와 같은 quota 막대를 보여 주고, 호스트 CLI·로그인·등록에
- * 조치가 필요할 때만 안내와 재연결 버튼을 붙인다.
+ * Antigravity 카드 본문. 다른 provider 와 같은 quota 막대를 보여 주고, CLI·로그인에 조치가 필요할 때만
+ * 안내와 연결 버튼을 붙인다.
  */
 function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme }) {
   const status = QgridService.useAntigravityStatus();
   const usage = QgridService.useUsage(token.id, { enabled: token.active });
   const s = status.data;
   const problem = antigravityProblem(token, s);
+  const loginCommand = token.reauth_required ? loginCommandOf(token, s) : null;
 
   // 차단하지 않는 전역 설정 경고(permissions.allow 등). 문제 문장과 별개로 작게 노출한다.
   const settingsWarnings = s?.cli?.kind === "ok" ? s.cli.settingsWarnings : [];
@@ -326,7 +329,11 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
   return (
     <div className="space-y-1.5 py-1">
       {!token.active ? (
-        <p className="text-[11px] text-sand-400">Inactive — antigravity/* 요청이 거부됩니다.</p>
+        problem === null && (
+          <p className="text-[11px] text-sand-400">
+            Inactive — 이 계정으로 요청을 보내지 않습니다.
+          </p>
+        )
       ) : usage.isLoading ? (
         <div className="animate-pulse h-2 w-full bg-sand-200 rounded-full" />
       ) : usage.data?.sevenDay ? (
@@ -346,7 +353,12 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
       {problem && (
         <div className="space-y-1">
           <p className="text-[11px] text-amber-600 leading-snug">{problem}</p>
-          <AntigravityReconnectButton label="다시 연결" />
+          {loginCommand && (
+            <pre className="text-[10px] font-mono bg-sand-100 text-sand-800 rounded px-1.5 py-1 whitespace-pre-wrap break-all select-all">
+              {loginCommand}
+            </pre>
+          )}
+          <AntigravityReconnectButton token={token} label="연결" />
         </div>
       )}
       {settingsWarnings.map((warning) => (
@@ -894,8 +906,7 @@ function SortableTokenCard({ token }: { token: Token }) {
             <ReloginButton token={token} />
           )}
           <div className="flex-1" />
-          {/* 싱글턴 등록엔 라우팅 가중치가 뜻이 없다(DB 기본값 유지). */}
-          {token.provider !== "antigravity" && <WeightControl token={token} />}
+          <WeightControl token={token} />
           {token.provider !== "grok" && <ThresholdControl token={token} />}
         </div>
       </div>

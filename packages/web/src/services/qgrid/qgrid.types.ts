@@ -1054,14 +1054,14 @@ export type HealthResponse = z.infer<typeof HealthResponse>;
 
 // ─── Antigravity ───
 //
-// 대시보드 Antigravity 카드가 읽는 서버 호스트 `agy` CLI 의 라이브 상태. secret 도 호스트 경로도 없다 —
-// CLI 존재/버전/전역 settings 게이트, 로그인 여부(/usage 프로브 결과), 싱글턴 불변식 위반만.
+// 대시보드 Antigravity 카드가 읽는 서버 `agy` CLI 상태와 계정 로그인 안내. secret 은 없다. 로그인 명령에는
+// 계정 슬롯 경로가 들어가지만 운영자가 서버에서 그대로 실행해야 하는 값이다.
 
 export const AntigravityCliStatus = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ok"), version: z.string(), settingsWarnings: z.array(z.string()) }),
   z.object({ kind: z.literal("missing"), reason: z.string() }),
   z.object({ kind: z.literal("outdated"), version: z.string(), minVersion: z.string() }),
-  // 전역 settings.json 이 qgrid 격리·비용 계약을 깬다(useG1Credits / toolPermission). 등록·생성 거부.
+  // settings.json 이 qgrid 격리·비용 계약을 깬다(useG1Credits / toolPermission). 등록·생성 거부.
   z.object({
     kind: z.literal("unsafe_settings"),
     version: z.string(),
@@ -1071,35 +1071,31 @@ export const AntigravityCliStatus = z.discriminatedUnion("kind", [
 
 export type AntigravityCliStatus = z.infer<typeof AntigravityCliStatus>;
 
-export const AntigravityQuotaStatus = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("ok"),
-    // 가장 소진된 Gemini 창의 사용률(게이트 기준).
-    utilizationPct: z.number(),
-    resetsAt: z.string().nullable(),
-    cacheAgeMs: z.number(),
-  }),
-  z.object({ kind: z.literal("lookup_failed"), reason: z.string() }),
-  z.object({ kind: z.literal("auth_required"), reason: z.string() }),
-]);
-
-export type AntigravityQuotaStatus = z.infer<typeof AntigravityQuotaStatus>;
-
 export const AntigravityStatusResponse = z.object({
+  // 서버 프로세스 HOME 기준. 계정 슬롯의 settings 문제는 그 계정 요청·연결에서 드러난다.
   cli: AntigravityCliStatus.nullable(),
-  quota: AntigravityQuotaStatus.nullable(),
-  // 싱글턴 불변식 위반(active 행 둘 이상 / 고정 이름 아님). null 이 아니면 요청이 거부되고 있다.
-  invalidReason: z.string().nullable(),
+  // QGRID_ANTIGRAVITY_HOME_DIR 이 설정돼 계정을 여러 개 추가할 수 있는지.
+  accountsEnabled: z.boolean(),
+  // 계정 슬롯 행마다 서버에서 실행할 로그인 명령(TTY 필요).
+  loginCommands: z.array(z.object({ tokenId: z.number(), command: z.string() })),
 });
 
 export type AntigravityStatusResponse = z.infer<typeof AntigravityStatusResponse>;
 
 export const AntigravityRegisterResult = z.object({
-  // true 면 기존 행을 재연결(갱신)한 것이다. 두 번째 등록은 새 로그인이 아니라 같은 행의 재연결이다.
+  // true 면 기존 행을 재연결(갱신)한 것이다.
   reconnected: z.boolean(),
 });
 
 export type AntigravityRegisterResult = z.infer<typeof AntigravityRegisterResult>;
+
+export const AntigravityAccountCreated = z.object({
+  tokenId: z.number(),
+  // 서버(컨테이너 안)에서 실행할 로그인 명령. 로그인 뒤 연결하면 계정이 켜진다.
+  loginCommand: z.string(),
+});
+
+export type AntigravityAccountCreated = z.infer<typeof AntigravityAccountCreated>;
 
 // ─── Model catalog (GET /api/qgrid/models) ───
 
