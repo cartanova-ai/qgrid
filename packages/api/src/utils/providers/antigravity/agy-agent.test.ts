@@ -4,12 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  ANTIGRAVITY_NO_TOOLS_PREAMBLE,
-  buildAgentDefinition,
-  sweepStaleAgentDirs,
-  writeAgentFile,
-} from "./agy-agent";
+import { buildAgentDefinition, sweepStaleAgentDirs, writeAgentFile } from "./agy-agent";
 import { ANTIGRAVITY_ACP_AGENT_NAME, antigravityAgentsDir } from "./antigravity-constants";
 
 let agentsDir: string;
@@ -22,8 +17,8 @@ afterEach(() => {
 });
 
 describe("buildAgentDefinition (base agent.md)", () => {
-  it("격리 프론트매터 + Core Instructions 아래 서문과 호출자 system", () => {
-    const md = buildAgentDefinition("qgrid-abc", "You are X.");
+  it("격리 프론트매터에 빈 도구 목록만 두고 본문은 비운다", () => {
+    const md = buildAgentDefinition("qgrid-abc");
     const [, frontmatter, body] = md.split("---");
     expect(frontmatter).toContain("name: qgrid-abc");
     expect(frontmatter).toContain("hidden: true");
@@ -31,21 +26,14 @@ describe("buildAgentDefinition (base agent.md)", () => {
     expect(frontmatter).toContain("subagent: false");
     expect(frontmatter).toContain("inheritCustomizations: false");
     expect(frontmatter).toContain("excludeDefaultComponents: true");
-    expect(frontmatter).toMatch(/tools:\n  - finish\n/);
-    expect(frontmatter).not.toContain("tools: []");
-    expect(body).toContain("# Core Instructions");
-    expect(body).toContain(ANTIGRAVITY_NO_TOOLS_PREAMBLE);
-    expect(body?.indexOf(ANTIGRAVITY_NO_TOOLS_PREAMBLE)).toBeLessThan(body!.indexOf("You are X."));
-  });
-
-  it("system 이 없어도 도구 없음 서문은 항상 들어간다", () => {
-    expect(buildAgentDefinition("qgrid-x")).toContain(ANTIGRAVITY_NO_TOOLS_PREAMBLE);
+    expect(frontmatter).toContain("\ntools: []\n");
+    expect(body?.trim()).toBe("");
   });
 });
 
 describe("writeAgentFile", () => {
   it.skipIf(process.platform === "win32")(
-    "system 프롬프트 전문이 들어가므로 0700 디렉토리 / 0600 파일로 쓴다(umask 무관)",
+    "0700 디렉토리 / 0600 파일로 쓴다(umask 무관)",
     () => {
       const dir = writeAgentFile(agentsDir, "qgrid-perm", "---\nname: qgrid-perm\n---\nsecret system\n");
       expect(statSync(dir).mode & 0o777).toBe(0o700);

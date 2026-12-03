@@ -11,7 +11,6 @@ import { type AgyResult } from "./agy-result";
 import {
   ANTIGRAVITY_ACP_AGENT_NAME,
   ANTIGRAVITY_AGENT_NAME_PREFIX,
-  ANTIGRAVITY_AGENT_TOOLS,
   antigravityAgentsDir,
   type AntigravityEffort,
   type AntigravityModel,
@@ -28,17 +27,12 @@ export class AntigravityIsolationError extends Error {
 }
 
 /**
- * 호출자 system 앞에 항상 붙는 서문. 도구 스키마는 `finish` 만 남지만 모델이 도구 사용을 시도하지 않게
- * 명시한다. 서문 없이 스키마 계약만 주면 모델이 run_command/list_dir 를 시도한다.
+ * 상주 ACP 프로세스의 base agent. 기본 프롬프트 섹션과 내장 도구를 빼고 도구 목록도 비운다. ACP 턴은 도구 없이도
+ * end_turn 으로 끝나고(측정 agy 1.5.22), 도구 없음 서문 없이도 도구를 부추기는 프롬프트에서 도구 호출이
+ * 없었다. 호출자 system 은 세션마다 `_meta` 로 붙으므로 본문은 비운다.
  */
-export const ANTIGRAVITY_NO_TOOLS_PREAMBLE = [
-  "You are answering through the qgrid proxy on behalf of an API caller.",
-  "You have no tools available: never call any tool, never read or write files, never run commands,",
-  "and never ask the user a question. Answer the request directly in a single response.",
-].join("\n");
-
-export function buildAgentDefinition(agentName: string, system?: string): string {
-  const frontmatter = [
+export function buildAgentDefinition(agentName: string): string {
+  return [
     "---",
     `name: ${agentName}`,
     "description: qgrid proxy model calls (system prompt is appended per ACP session)",
@@ -46,19 +40,11 @@ export function buildAgentDefinition(agentName: string, system?: string): string
     "mainAgent: true",
     "subagent: false",
     "inheritCustomizations: false",
-    // 기본 프롬프트 섹션과 내장 도구를 뺀다.
     "excludeDefaultComponents: true",
-    "tools:",
-    ...ANTIGRAVITY_AGENT_TOOLS.map((tool) => `  - ${tool}`),
+    "tools: []",
     "---",
+    "",
   ].join("\n");
-
-  const body =
-    system && system.trim().length > 0
-      ? `${ANTIGRAVITY_NO_TOOLS_PREAMBLE}\n\n${system}`
-      : ANTIGRAVITY_NO_TOOLS_PREAMBLE;
-
-  return `${frontmatter}\n\n# Core Instructions\n\n${body}\n`;
 }
 
 export function agentDirFor(agentsDir: string, agentName: string): string {
@@ -68,7 +54,7 @@ export function agentDirFor(agentsDir: string, agentName: string): string {
 export const AGENT_DIR_MODE = 0o700;
 export const AGENT_FILE_MODE = 0o600;
 
-/** 호출자 system 프롬프트 전문이 들어가므로 소유자 전용 권한으로 쓴다. umask 에 좌우되지 않게 chmod 로 고정한다. */
+/** agy 가 이 파일로 도구·프롬프트 구성을 정하므로 소유자만 읽고 쓰게 한다. umask 에 좌우되지 않게 chmod 로 고정한다. */
 export function writeAgentFile(agentsDir: string, agentName: string, content: string): string {
   const dir = agentDirFor(agentsDir, agentName);
   mkdirSync(dir, { recursive: true, mode: AGENT_DIR_MODE });

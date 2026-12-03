@@ -42,11 +42,6 @@ export type AntigravityModel = (typeof ANTIGRAVITY_SUPPORTED_MODELS)[number];
  */
 export const ANTIGRAVITY_CWD = "/tmp/qgrid-antigravity";
 
-/**
- * agent 프론트매터 `tools`. 내장 도구는 `excludeDefaultComponents` 가 빼고, `finish` 는 턴을 끝내는 데
- * 필요해 남긴다. 모델이 도구를 부르면 ACP 턴(agy-acp.ts)이 격리 위반으로 요청을 중단한다.
- */
-export const ANTIGRAVITY_AGENT_TOOLS = ["finish"] as const;
 export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";
 
 export const ANTIGRAVITY_ACP_AGENT_NAME = "qgrid-acp";
