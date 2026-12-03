@@ -7,8 +7,9 @@
  * 프로세스는 계정이 풀에 들어올 때(부팅·추가·재연결) 미리 띄운다.
  *
  * - 생성 전 게이트: 모델/effort(모델별 표) → 계정 선택(계정 HOME 기준 CLI 존재·버전·settings.json,
- *   임계치가 있으면 quota) → 생성. `/usage` 프로브가 인증 확인을 겸해 미인증 계정은 행에
- *   reauth_required 를 기록하고 후보에서 뺀다.
+ *   임계치가 있으면 quota) → 생성. 게이트는 프로세스를 띄우지 않고 마지막 확인 결과만 읽는다.
+ * - CLI 확인과 `/usage` 프로브는 계정이 풀에 들어올 때와 60초 갱신 루프에서 돈다. `/usage` 가 인증
+ *   확인을 겸해 미인증 계정은 행에 reauth_required 를 기록하고, 행이 꺼지면 풀에서 빠진다.
  * - CLI 가 계정 식별자를 노출하지 않아 계정 HOME 에 실제로 어느 계정이 로그인했는지는 검증할 수 없다.
  */
 import { getLogger } from "@logtape/logtape";
@@ -40,16 +41,17 @@ import {
 } from "./antigravity-constants";
 import { resolveAntigravityHome } from "./antigravity-home";
 import {
-  type AntigravityQuotaResult,
   invalidateAntigravityQuota,
-  readAntigravityQuota,
+  peekAntigravityQuota,
+  refreshAntigravityQuota,
 } from "./antigravity-quota";
 
 const logger = getLogger(["qgrid", "antigravity-dispatcher"]);
 
-// `agy --version` 과 settings.json 게이트 결과의 재확인 간격. 바이너리 교체·설정 변경은 드물어 60초면
-// 충분하다. settings.json 이 계정 HOME 마다 달라 HOME 별로 캐시한다.
-const CLI_CHECK_TTL_MS = 60_000;
+// 계정별 CLI 확인(`agy --version`·settings.json)과 quota 스냅샷의 갱신 간격. 바이너리 교체·설정 변경은
+// 드물어 60초면 충분하고, quota 는 다른 provider 와 같은 60초 창이다. 대시보드 status 카드의 서버 HOME
+// CLI 확인도 같은 간격으로 캐시한다.
+const REFRESH_INTERVAL_MS = 60_000;
 
 export interface AntigravityRegistration {
   id: number;
@@ -72,7 +74,9 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   private readonly pool = new Map<number, PooledAccount>();
   private readonly weightedSelector = new SmoothWeightedRoundRobin();
   private readonly cliChecks = new Map<string, { result: AgyCliCheck; checkedAt: number }>();
+  private readonly cliCheckRuns = new Map<string, Promise<AgyCliCheck>>();
   private readonly warming = new Set<string>();
+  private refreshTimer: NodeJS.Timeout | null = null;
 
   async start(): Promise<void> {
     const swept = sweepStaleAgentDirs();
@@ -80,7 +84,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     if (swept.length > 0) logger.info(`removed ${swept.length} stale qgrid agent definition(s)`);
 
     // 서버 재시작 시 NOTIFY 가 오지 않으므로 DB 에서 self-bootstrap 한다(다른 dispatcher 와 동일).
-    // 적재된 계정마다 onTokenUpserted 가 상주 프로세스를 백그라운드로 미리 띄운다.
+    // 적재된 계정마다 onTokenUpserted 가 상주 프로세스를 미리 띄우고 CLI·quota 를 백그라운드로 확인한다.
     const rows = await TokenModel.findActiveByProvider("A", ANTIGRAVITY_PROVIDER);
     this.replaceTokens(
       rows.flatMap((row) => {
@@ -112,10 +116,19 @@ export class AntigravityDispatcher implements ProviderDispatcher {
         logger.warn(`agy settings: ${status.cli.settingsWarnings.join("; ")}`);
       }
     });
+
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    this.refreshTimer = setInterval(() => {
+      for (const account of this.pool.values()) void this.refreshAccount(account);
+    }, REFRESH_INTERVAL_MS);
+    this.refreshTimer.unref();
     logger.info(`antigravity accounts loaded: ${this.pool.size}`);
   }
 
   async stop(): Promise<void> {
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    this.refreshTimer = null;
+
     for (const id of this.pool.keys()) this.weightedSelector.removeToken(id);
     this.pool.clear();
     this.weightedSelector.resetScores();
@@ -132,7 +145,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
 
   /** 서버 프로세스 HOME 기준 CLI 상태를 (캐시 범위에서) 다시 확인한다. 대시보드 카드가 호출한다. */
   async refreshStatus(): Promise<AntigravityDispatcherStatus> {
-    await this.ensureCliCheck(processHome());
+    await this.cliCheck(processHome(), REFRESH_INTERVAL_MS);
 
     return this.status();
   }
@@ -152,7 +165,8 @@ export class AntigravityDispatcher implements ProviderDispatcher {
 
   /**
    * active 행의 INSERT/UPDATE. HOME 을 풀 수 없는 행(슬롯 기준 디렉토리 미설정)은 풀에 넣지 않는다.
-   * 풀에 넣은 계정은 상주 프로세스를 미리 띄운다. 이미 떠 있으면 빈 세션 하나를 열었다 닫는 비용뿐이다.
+   * 풀에 넣은 계정은 상주 프로세스를 미리 띄우고(이미 떠 있으면 빈 세션 하나를 열었다 닫는 비용뿐이다)
+   * 첫 요청이 기다리지 않도록 CLI·quota 를 바로 확인한다.
    */
   onTokenUpserted(row: AntigravityRegistration): void {
     let home: string;
@@ -170,6 +184,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     this.pool.set(row.id, account);
     this.weightedSelector.setToken(row.id, row.weight);
     this.warmAccount(account);
+    void this.refreshAccount(account);
   }
 
   /** 행 삭제·비활성화. 그 HOME 을 쓰는 다른 계정이 없으면 상주 프로세스도 내린다. */
@@ -240,7 +255,10 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     }
 
     if (session.quotaExhausted) {
+      // 새 스냅샷이 올 때까지(프로브 몇 초) 이 계정은 게이트를 fail-open 으로 통과한다. 소진된 동안의
+      // 요청은 생성에서 같은 quota 오류로 끝나므로, 낡은 사용률로 막는 것보다 이쪽을 택한다.
       invalidateAntigravityQuota(account.home);
+      void this.refreshQuota(account);
       throw new Error(
         `quota exhausted (${account.name}): ${session.errorMessage ?? session.status}`,
       );
@@ -325,32 +343,27 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   }
 
   /**
-   * 계정 하나의 게이트. CLI/settings 실패와 미인증은 그 계정을 막고, quota 임계치가 없으면 프로브를
-   * 건너뛴다(지연·호출 절약). 미인증 외 quota 조회 실패는 기존 규칙대로 fail-open 이다.
+   * 계정 하나의 게이트. 갱신 루프가 남긴 결과만 읽고 프로세스를 띄우지 않는다. 단, 그 HOME 의 CLI
+   * 확인이 아직 한 번도 없으면 settings.json 정책을 지키기 위해 기다린다. CLI/settings 실패는 그 계정을
+   * 막고, quota 스냅샷이 없거나 조회에 실패했으면 기존 규칙대로 fail-open 이다.
    */
   private async admit(account: PooledAccount): Promise<AdmissionVerdict> {
-    const cliError = agyCliCheckToError(await this.ensureCliCheck(account.home));
+    const cliError = agyCliCheckToError(await this.cliCheck(account.home, Infinity));
 
     if (cliError) return { kind: "blocked", error: cliError };
 
     if (account.quotaThreshold === null) return { kind: "eligible" };
 
-    const quota: AntigravityQuotaResult = await readAntigravityQuota(account.home);
+    const quota = peekAntigravityQuota(account.home);
 
-    if (quota.kind === "auth_required") {
-      await this.markAuthRequired(account);
-
-      return { kind: "blocked", error: new AntigravityAuthRequiredError() };
-    }
-
-    if (quota.kind === "lookup_failed") {
+    if (quota === null || quota.kind === "lookup_failed") {
       logger.warn("quota_threshold gate: lookup_fail_open", {
         tokenId: account.id,
         tokenName: account.name,
         provider: ANTIGRAVITY_PROVIDER,
         threshold: account.quotaThreshold,
         reason: "lookup_fail_open",
-        lookupReason: quota.reason,
+        lookupReason: quota?.reason ?? "not_refreshed_yet",
       });
 
       return { kind: "eligible" };
@@ -376,15 +389,47 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     return { kind: "eligible" };
   }
 
-  private async ensureCliCheck(home: string): Promise<AgyCliCheck> {
+  /** `maxAgeMs` 보다 오래된 결과만 다시 확인한다. 같은 HOME 의 확인이 진행 중이면 그 결과를 기다린다. */
+  private cliCheck(home: string, maxAgeMs: number): Promise<AgyCliCheck> {
     const cached = this.cliChecks.get(home);
 
-    if (cached && Date.now() - cached.checkedAt < CLI_CHECK_TTL_MS) return cached.result;
+    if (cached && Date.now() - cached.checkedAt < maxAgeMs) return Promise.resolve(cached.result);
 
-    const result = await checkAgyCli({ home });
-    this.cliChecks.set(home, { result, checkedAt: Date.now() });
+    const running = this.cliCheckRuns.get(home);
 
-    return result;
+    if (running) return running;
+
+    const checking = checkAgyCli({ home })
+      .then((result) => {
+        this.cliChecks.set(home, { result, checkedAt: Date.now() });
+
+        return result;
+      })
+      .finally(() => this.cliCheckRuns.delete(home));
+
+    this.cliCheckRuns.set(home, checking);
+
+    return checking;
+  }
+
+  /** 계정의 CLI 확인과 quota 스냅샷을 새로 받는다. 실패는 기록만 한다. */
+  private async refreshAccount(account: PooledAccount): Promise<void> {
+    try {
+      await Promise.all([this.cliCheck(account.home, 0), this.refreshQuota(account)]);
+    } catch (cause: unknown) {
+      logger.warn(
+        `failed to refresh ${account.name}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+  }
+
+  /** 임계치가 있는 계정만 `/usage` 를 프로브한다. 미인증이면 행에 reauth_required 를 남긴다. */
+  private async refreshQuota(account: PooledAccount): Promise<void> {
+    if (account.quotaThreshold === null) return;
+
+    const quota = await refreshAntigravityQuota(account.home);
+
+    if (quota.kind === "auth_required") await this.markAuthRequired(account);
   }
 
   /** HOME 별로 동시에 하나만 돈다. 실패는 기록만 하고, 미인증이면 행에 reauth_required 를 남긴다. */

@@ -9,7 +9,8 @@ const {
   runAgySessionMock,
   sweepMock,
   checkAgyCliMock,
-  readQuotaMock,
+  peekQuotaMock,
+  refreshQuotaMock,
   invalidateQuotaMock,
   deactivateMock,
   findActiveByProviderMock,
@@ -25,7 +26,8 @@ const {
     runAgySessionMock: vi.fn(),
     sweepMock: vi.fn(() => []),
     checkAgyCliMock: vi.fn(),
-    readQuotaMock: vi.fn(),
+    peekQuotaMock: vi.fn(),
+    refreshQuotaMock: vi.fn(),
     invalidateQuotaMock: vi.fn(),
     deactivateMock: vi.fn(async () => true),
     findActiveByProviderMock: vi.fn(),
@@ -52,7 +54,8 @@ vi.mock("./agy-cli", async (importActual) => {
   return { ...actual, checkAgyCli: checkAgyCliMock };
 });
 vi.mock("./antigravity-quota", () => ({
-  readAntigravityQuota: readQuotaMock,
+  peekAntigravityQuota: peekQuotaMock,
+  refreshAntigravityQuota: refreshQuotaMock,
   invalidateAntigravityQuota: invalidateQuotaMock,
 }));
 vi.mock("../../../application/qgrid/token-death", () => ({
@@ -65,6 +68,10 @@ vi.mock("../../../application/token/token.model", () => ({
 }));
 
 const flush = () => new Promise((r) => setImmediate(r));
+
+function okQuota(utilizationPct: number) {
+  return { kind: "ok", utilizationPct, resetsAt: null, cacheAgeMs: 0 };
+}
 
 const registration = {
   id: 3,
@@ -130,7 +137,8 @@ describe("AntigravityDispatcher", () => {
   beforeEach(() => {
     runAgySessionMock.mockReset().mockResolvedValue(sessionResult());
     checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
-    readQuotaMock.mockReset();
+    peekQuotaMock.mockReset().mockReturnValue(null);
+    refreshQuotaMock.mockReset().mockResolvedValue(okQuota(10));
     invalidateQuotaMock.mockReset();
     deactivateMock.mockClear();
     findActiveByProviderMock.mockReset().mockResolvedValue([]);
@@ -197,12 +205,13 @@ describe("AntigravityDispatcher", () => {
   });
 
   it("전역 settings.json 이 unsafe 면(useG1Credits/toolPermission) spawn 전에 fail-closed", async () => {
-    const d = ready();
+    // CLI 확인은 계정이 풀에 들어올 때 돈다.
     checkAgyCliMock.mockResolvedValueOnce({
       kind: "unsafe_settings",
       version: "1.5.22",
       reasons: ["useG1Credits is true"],
     });
+    const d = ready();
     const error = await d.generate(baseReq()).catch((e) => e);
     expect(error).toBeInstanceOf(AgyCliUnavailableError);
     expect(error.kind).toBe("unsafe_settings");
@@ -211,20 +220,20 @@ describe("AntigravityDispatcher", () => {
   });
 
   it("CLI 없음/구버전은 각각 설치·업데이트 안내와 함께 실패한다", async () => {
-    const d = ready();
     checkAgyCliMock.mockResolvedValueOnce({ kind: "missing", reason: "not found" });
+    const d = ready();
     const missing = await d.generate(baseReq()).catch((e) => e);
     expect(missing).toBeInstanceOf(AgyCliUnavailableError);
     expect(missing.message).toMatch(/agy CLI not found/);
 
-    const d2 = ready();
     checkAgyCliMock.mockResolvedValueOnce({ kind: "outdated", version: "1.0.3", minVersion: "1.5.8" });
+    const d2 = ready();
     const outdated = await d2.generate(baseReq()).catch((e) => e);
     expect(outdated.message).toMatch(/1\.0\.3 is older than the minimum supported 1\.5\.8; run `agy update`/);
     expect(runAgySessionMock).not.toHaveBeenCalled();
   });
 
-  it("CLI 확인 결과는 60초 캐시한다", async () => {
+  it("CLI 확인은 계정이 들어올 때 하고, 요청은 진행 중이거나 남은 결과를 읽는다", async () => {
     const d = ready();
     await d.generate(baseReq());
     await d.generate(baseReq());
@@ -264,13 +273,28 @@ describe("AntigravityDispatcher", () => {
 
   it("quota 임계치가 없으면 /usage 를 조회하지 않는다", async () => {
     await ready().generate(baseReq());
-    expect(readQuotaMock).not.toHaveBeenCalled();
+    expect(refreshQuotaMock).not.toHaveBeenCalled();
+    expect(peekQuotaMock).not.toHaveBeenCalled();
+  });
+
+  it("요청 경로는 남은 스냅샷만 읽고 /usage 를 프로브하지 않는다", async () => {
+    const d = new AntigravityDispatcher();
+    d.onTokenUpserted({ ...registration, quotaThreshold: 80 });
+    await flush();
+    expect(refreshQuotaMock).toHaveBeenCalledTimes(1);
+    peekQuotaMock.mockReturnValue(okQuota(10));
+
+    await d.generate(baseReq());
+    await d.generate(baseReq());
+    expect(peekQuotaMock).toHaveBeenCalledWith("/home/qgrid");
+    expect(refreshQuotaMock).toHaveBeenCalledTimes(1);
+    expect(checkAgyCliMock).toHaveBeenCalledTimes(1);
   });
 
   it("임계치 이상이면 QuotaThresholdExceededError, 미만이면 진행", async () => {
     const d = new AntigravityDispatcher();
     d.onTokenUpserted({ ...registration, quotaThreshold: 80 });
-    readQuotaMock.mockResolvedValueOnce({ kind: "ok", utilizationPct: 80, resetsAt: null, cacheAgeMs: 0 });
+    peekQuotaMock.mockReturnValueOnce(okQuota(80));
     const error = await d.generate(baseReq()).catch((e) => e);
     expect(error).toBeInstanceOf(QuotaThresholdExceededError);
     expect(error.message).toBe(
@@ -278,24 +302,60 @@ describe("AntigravityDispatcher", () => {
     );
     expect(runAgySessionMock).not.toHaveBeenCalled();
 
-    readQuotaMock.mockResolvedValueOnce({ kind: "ok", utilizationPct: 79.9, resetsAt: null, cacheAgeMs: 0 });
+    peekQuotaMock.mockReturnValueOnce(okQuota(79.9));
     await expect(d.generate(baseReq())).resolves.toMatchObject({ text: "pong" });
   });
 
-  it("quota 조회 실패는 fail-open, 미인증은 fail-closed + reauth_required 기록", async () => {
+  it("스냅샷이 아직 없거나 조회에 실패했으면 fail-open 이다", async () => {
     const d = new AntigravityDispatcher();
     d.onTokenUpserted({ ...registration, quotaThreshold: 80 });
-    readQuotaMock.mockResolvedValueOnce({ kind: "lookup_failed", reason: "network" });
+    peekQuotaMock.mockReturnValueOnce(null);
     await expect(d.generate(baseReq())).resolves.toMatchObject({ text: "pong" });
+    peekQuotaMock.mockReturnValueOnce({ kind: "lookup_failed", reason: "network" });
+    await expect(d.generate(baseReq())).resolves.toMatchObject({ text: "pong" });
+    expect(runAgySessionMock).toHaveBeenCalledTimes(2);
+  });
 
-    readQuotaMock.mockResolvedValueOnce({ kind: "auth_required", reason: "agy is not signed in" });
-    const error = await d.generate(baseReq()).catch((e) => e);
-    expect(error).toBeInstanceOf(AntigravityAuthRequiredError);
+  it("계정이 들어올 때 /usage 가 미인증이면 reauth_required 를 기록한다", async () => {
+    refreshQuotaMock.mockResolvedValueOnce({ kind: "auth_required", reason: "agy is not signed in" });
+    const d = new AntigravityDispatcher();
+    d.onTokenUpserted({ ...registration, quotaThreshold: 80 });
+    await flush();
     expect(deactivateMock).toHaveBeenCalledWith(
       { id: 3, name: "antigravity/local", provider: "antigravity", credentials: registration.credentials },
       "antigravity:auth_required",
     );
-    expect(runAgySessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("60초 갱신 루프가 CLI·quota 를 새로 받고 미인증을 기록하며, stop 은 루프를 멈춘다", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+    try {
+      findActiveByProviderMock.mockResolvedValueOnce([
+        { id: 4, name: "antigravity/acc4", credentials: { authSource: "agy-home", slot: SLOT_A }, quota_threshold: 80, weight: 1 },
+      ]);
+      const d = new AntigravityDispatcher();
+      await d.start();
+      await flush();
+      const cliChecks = checkAgyCliMock.mock.calls.length;
+      expect(refreshQuotaMock).toHaveBeenCalledTimes(1);
+      expect(deactivateMock).not.toHaveBeenCalled();
+
+      refreshQuotaMock.mockResolvedValueOnce({ kind: "auth_required", reason: "agy is not signed in" });
+      vi.advanceTimersByTime(60_000);
+      await flush();
+      expect(refreshQuotaMock).toHaveBeenCalledTimes(2);
+      expect(checkAgyCliMock.mock.calls.length).toBe(cliChecks + 1);
+      expect(deactivateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 4, name: "antigravity/acc4" }),
+        "antigravity:auth_required",
+      );
+
+      await d.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("생성 중 미인증도 reauth_required 를 기록하고 그대로 전파한다", async () => {
@@ -305,8 +365,11 @@ describe("AntigravityDispatcher", () => {
     expect(deactivateMock).toHaveBeenCalledTimes(1);
   });
 
-  it("quota 소진 결과는 캐시를 비우고 quota 오류로 바꾼다", async () => {
-    const d = ready();
+  it("quota 소진 결과는 캐시를 비우고 바로 다시 프로브하며 quota 오류로 바꾼다", async () => {
+    const d = new AntigravityDispatcher();
+    d.onTokenUpserted({ ...registration, quotaThreshold: 80 });
+    await flush();
+    peekQuotaMock.mockReturnValue(okQuota(10));
     runAgySessionMock.mockResolvedValueOnce(
       sessionResult({ isError: true, quotaExhausted: true, status: "ERROR", errorMessage: "weekly quota exceeded" }),
     );
@@ -314,6 +377,7 @@ describe("AntigravityDispatcher", () => {
       "quota exhausted (antigravity/local): weekly quota exceeded",
     );
     expect(invalidateQuotaMock).toHaveBeenCalledWith("/home/qgrid");
+    expect(refreshQuotaMock).toHaveBeenCalledTimes(2);
   });
 
   it("비성공 status 는 status 와 오류 문구를 드러내며 실패한다", async () => {
@@ -375,9 +439,11 @@ describe("AntigravityDispatcher", () => {
     expect(findActiveByProviderMock).toHaveBeenCalledWith("A", "antigravity");
     expect(sweepMock).toHaveBeenCalledTimes(1);
     expect(d.tokenCount).toBe(1);
-    // 부팅 시에는 서버 HOME 기준 CLI 만 백그라운드로 확인한다.
+    // 부팅을 막지 않고 백그라운드로 CLI·quota 를 확인한다.
     await flush();
     expect(checkAgyCliMock).toHaveBeenCalledWith({ home: "/home/qgrid" });
+    expect(refreshQuotaMock).toHaveBeenCalledWith("/home/qgrid");
+    await d.stop();
   });
 
   it("start()·계정 추가는 HOME 마다 상주 프로세스를 한 번씩 미리 띄운다(진행 중이면 다시 띄우지 않는다)", async () => {
@@ -443,36 +509,18 @@ describe("AntigravityDispatcher", () => {
     expect(checkAgyCliMock).toHaveBeenCalledWith({ home: `${HOME_BASE}/${SLOT_B}` });
   });
 
-  it("임계치를 넘은 계정과 미인증 계정은 빼고 나머지로 보낸다", async () => {
+  it("임계치를 넘은 계정은 빼고 나머지로 보낸다", async () => {
     const d = new AntigravityDispatcher();
     d.replaceTokens([
       slotAccount(4, SLOT_A, { quotaThreshold: 80 }),
       slotAccount(5, SLOT_B, { quotaThreshold: 80 }),
     ]);
-    readQuotaMock.mockImplementation(async (home: string) =>
-      home.endsWith(SLOT_A)
-        ? { kind: "ok", utilizationPct: 95, resetsAt: null, cacheAgeMs: 0 }
-        : { kind: "ok", utilizationPct: 10, resetsAt: null, cacheAgeMs: 0 },
+    peekQuotaMock.mockImplementation((home: string) =>
+      home.endsWith(SLOT_A) ? okQuota(95) : okQuota(10),
     );
     await expect(d.generate(baseReq())).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
 
-    readQuotaMock.mockImplementation(async (home: string) =>
-      home.endsWith(SLOT_A)
-        ? { kind: "auth_required", reason: "not signed in" }
-        : { kind: "ok", utilizationPct: 10, resetsAt: null, cacheAgeMs: 0 },
-    );
-    await expect(d.generate(baseReq())).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
-    expect(deactivateMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 4, name: "antigravity/acc4" }),
-      "antigravity:auth_required",
-    );
-
-    readQuotaMock.mockImplementation(async () => ({
-      kind: "ok",
-      utilizationPct: 90,
-      resetsAt: null,
-      cacheAgeMs: 0,
-    }));
+    peekQuotaMock.mockImplementation(() => okQuota(90));
     await expect(d.generate(baseReq())).rejects.toThrow(
       "All antigravity tokens exceeded quota threshold: antigravity/acc4 (threshold 80%), antigravity/acc5 (threshold 80%)",
     );

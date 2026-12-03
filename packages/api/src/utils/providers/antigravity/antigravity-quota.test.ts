@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type AgyUsageSnapshot, AntigravityAuthRequiredError } from "./agy-cli";
-import { invalidateAntigravityQuota, readAntigravityQuota } from "./antigravity-quota";
+import {
+  invalidateAntigravityQuota,
+  peekAntigravityQuota,
+  readAntigravityQuota,
+  refreshAntigravityQuota,
+} from "./antigravity-quota";
 
 function snapshot(remaining: number): AgyUsageSnapshot {
   return {
@@ -139,5 +144,58 @@ describe("readAntigravityQuota (60초 캐시)", () => {
     invalidateAntigravityQuota("/home/qgrid/agy/b");
     await readAntigravityQuota(HOME, { probe: probeA });
     expect(probeA).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("peekAntigravityQuota / refreshAntigravityQuota (요청 경로 밖 갱신)", () => {
+  beforeEach(() => invalidateAntigravityQuota(HOME));
+
+  it("peek 은 프로브하지 않고, 스냅샷이 없으면 null, 있으면 나이와 상관없이 돌려준다", async () => {
+    expect(peekAntigravityQuota(HOME)).toBeNull();
+    await refreshAntigravityQuota(HOME, { probe: async () => snapshot(0.75), now: () => 1_000 });
+    expect(peekAntigravityQuota(HOME, () => 1_000 + 600_000)).toMatchObject({
+      kind: "ok",
+      utilizationPct: 25,
+      cacheAgeMs: 600_000,
+    });
+  });
+
+  it("refresh 는 TTL 과 상관없이 프로브하고, 같은 HOME 의 동시 호출은 프로브 하나를 같이 기다린다", async () => {
+    let finish: (value: AgyUsageSnapshot) => void = () => {};
+    const probe = vi.fn(() => new Promise<AgyUsageSnapshot>((resolve) => (finish = resolve)));
+    const first = refreshAntigravityQuota(HOME, { probe });
+    const dashboard = readAntigravityQuota(HOME, { probe });
+    finish(snapshot(0.5));
+    await expect(Promise.all([first, dashboard])).resolves.toEqual([
+      expect.objectContaining({ utilizationPct: 50 }),
+      expect.objectContaining({ utilizationPct: 50 }),
+    ]);
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    await refreshAntigravityQuota(HOME, { probe: async () => snapshot(0.25) });
+    expect(peekAntigravityQuota(HOME)).toMatchObject({ utilizationPct: 75 });
+  });
+
+  it("실패한 갱신은 마지막 스냅샷을 지우지 않는다", async () => {
+    await refreshAntigravityQuota(HOME, { probe: async () => snapshot(0.5) });
+    await refreshAntigravityQuota(HOME, {
+      probe: async () => {
+        throw new Error("network down");
+      },
+    });
+    expect(peekAntigravityQuota(HOME)).toMatchObject({ kind: "ok", utilizationPct: 50 });
+  });
+
+  it("프로브 중 무효화가 연달아 와도 프로브는 하나만 돈다", async () => {
+    let finish: (value: AgyUsageSnapshot) => void = () => {};
+    const probe = vi.fn(() => new Promise<AgyUsageSnapshot>((resolve) => (finish = resolve)));
+    const first = refreshAntigravityQuota(HOME, { probe });
+    invalidateAntigravityQuota(HOME);
+    const second = refreshAntigravityQuota(HOME, { probe });
+    finish(snapshot(0));
+    await Promise.all([first, second]);
+
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(peekAntigravityQuota(HOME)).toMatchObject({ utilizationPct: 100 });
   });
 });
