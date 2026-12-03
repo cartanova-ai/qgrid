@@ -44,8 +44,10 @@ History in brief:
 
 `antigravity/*` routes Gemini models through Google's Antigravity CLI (`agy`), driven over the Agent
 Client Protocol (`agy acp`, JSON-RPC over stdio). The prefix names the runtime, not the model vendor.
-Login is the operator's interactive `agy` sign-in on the qgrid server host; qgrid never stores, reads,
-copies, or forwards the OAuth token. `agy` keeps its login under `$HOME/.gemini` (a file on Linux, the
+Login is an `agy` Google sign-in on the qgrid server host, started from the dashboard for account
+slots or from a server terminal. In the dashboard flow qgrid passes the pasted authorization code to
+the waiting `agy` process and nothing else; it never stores, reads, copies, or forwards the OAuth
+token. `agy` keeps its login under `$HOME/.gemini` (a file on Linux, the
 Keychain on macOS), so qgrid separates accounts by giving each one its own HOME and stores only that
 location.
 
@@ -63,6 +65,8 @@ Source files: `packages/api/src/utils/providers/antigravity/`
 - `agy-agent.ts`: base agent file, `AntigravityIsolationError`, stale agent sweep,
   `AgyTurnRequest`/`AgyTurnResult`.
 - `agy-housekeeping.ts`: per-slot-HOME cleanup of saved conversations and log files.
+- `agy-login.ts`: dashboard sign-in sessions (`AgyLoginSessions`, one waiting `agy acp --login` per
+  token), login URL and callback parsing.
 - `agy-input.ts` / `agy-result.ts`: history flattening; usage mapping and the quota-error pattern.
 - `antigravity-home.ts`: per-account HOME slots under `QGRID_ANTIGRAVITY_HOME_DIR`.
 - `antigravity-quota.ts`: per-HOME `/usage` snapshot with typed failure kinds; a non-probing peek for
@@ -94,11 +98,28 @@ Write paths:
   rejects `antigravity/local` and existing names, creates a `0700` slot directory, and inserts
   `antigravity/<name>` with `active = false` and `reauth_required = true`. It returns
   `{ tokenId, loginCommand }`; the command is `env HOME=<slot home> agy acp --login`.
-- The operator runs that command on the server with a TTY (in Docker, prefix
-  `docker exec -it <container>`). `agy` reads the authorization code only from a terminal; piped
-  stdin fails immediately. `agy acp --login` waits for the code with no time limit (verified for more
-  than 75 seconds), prints `Logged in as <account>`, and exits. The older `-p /usage` login gave up
-  after 60 seconds.
+- `QgridFrame.startAntigravityLogin(tokenId)` signs a slot in from the dashboard. It accepts only
+  `agy-home` rows (400 for `antigravity/local`, which signs in on the host with `agy`), spawns
+  `agy acp --login` with that HOME, the narrow child env, and the isolated cwd over plain pipes, and
+  returns `{ loginUrl, expiresAt }`. The URL is the first newline-terminated `https://accounts.google.com`
+  line with a `state` parameter; none within 20 seconds, or an exit first, is a 400 and the process is
+  killed. The process keeps waiting for the code. Each token has at most one waiting login: a new
+  start kills the old one, the session expires after 10 minutes, `removeToken` cancels it before
+  deleting the slot, and server shutdown cancels them all.
+- `QgridFrame.completeAntigravityLogin(tokenId, code)` takes a bare code or the full callback URL. A
+  URL must be `https://antigravity.google/oauth-callback` with a `code` and the same `state` as the
+  issued login URL; anything else is rejected before writing and the session stays open. A value with
+  whitespace is rejected. The trimmed value plus a newline goes to `agy` stdin, and qgrid waits up to
+  60 seconds for exit. Exit 0 runs `registerAntigravity(tokenId)` below and returns its result; any
+  other exit (an invalid code ends with `invalid_grant` and exit 1) or the timeout discards the session
+  with `Google sign-in failed: invalid or expired code; start again`. `cancelAntigravityLogin(tokenId)`
+  kills a waiting login and returns `{ cancelled }`. The URL, the pasted value, and `agy` output are
+  never logged; success logs `Logged in as <redacted>`.
+- The terminal fallback is the same command on the server (in Docker, prefix
+  `docker exec -it <container>`), then `registerAntigravity(tokenId)`. `agy acp --login` waits for the
+  code with no time limit, prints `Logged in as <account>`, and exits. It reads the code from plain
+  piped stdin as well as a terminal (agy 1.5.22 on Linux, 2026-12-03). ACP `authenticate` is not an
+  option because it rejects headless use with "No browser is available".
 - `QgridFrame.registerAntigravity(tokenId)` verifies that HOME (`agy --version`, the settings gate
   below, then the read-only `/usage` probe) and saves the row with `reauth_required = false`. A row
   that was waiting for login or was deactivated by an auth failure becomes active; a manually
@@ -108,18 +129,22 @@ Write paths:
   starts one under the new login.
 - `addToken` rejects `provider = antigravity` (400, points at `addAntigravityAccount` or
   `registerAntigravity`). `updateToken` rejects renaming `antigravity/local`; slot rows can be
-  renamed. `removeToken` on a slot row first releases that HOME's `agy acp` process (a live process
-  could otherwise rewrite login files into the deleted slot), then deletes the slot directory, login
-  included; the host login is never touched.
+  renamed. `removeToken` on a slot row first releases that HOME's `agy acp` process and cancels its
+  waiting dashboard login (a live process could otherwise rewrite login files into the deleted slot),
+  then deletes the slot directory, login included; the host login is never touched.
 
 Row fields keep their normal meaning: `active`, `quota_threshold`, `reauth_required`, `ord`, and
 `weight` (the routing share, editable in the dashboard).
 
 Dashboard: the add modal shows "Add Antigravity account" (takes a name) when `accountsEnabled`,
-otherwise "Register Antigravity (this host)"; after creating an account it shows the login command.
-Each account card has its own 7d quota bar, the weight and threshold controls, and, while the row
-needs login, the login command and a `연결` button that calls `registerAntigravity(tokenId)`. The
-token table's credential preview shows `agy login slot` or `host agy login`.
+otherwise "Register Antigravity (this host)". After creating an account, and on a slot card that needs
+login, it shows the sign-in flow (`AntigravityLogin.tsx`): `Google 로그인 열기` starts a login and opens
+the URL in a new tab, then a code input and `연결` call `completeAntigravityLogin`. Errors show inline.
+A collapsed `서버 터미널에서 로그인` section keeps the login command and a `로그인 확인` button that calls
+`registerAntigravity(tokenId)`. Leaving the flow cancels its waiting login. Each account card has its
+own 7d quota bar and the weight and threshold controls; `antigravity/local` keeps a `연결` button that
+calls `registerAntigravity()` for its row. The token table's credential preview shows
+`agy login slot` or `host agy login`.
 
 Dispatcher (`antigravity-dispatcher.ts`):
 
@@ -439,6 +464,11 @@ Each condition fails with a distinct message:
 | Generic add / edit | `antigravity accounts are added through addAntigravityAccount or registerAntigravity, not addToken` / `antigravity/local cannot be renamed` |
 | Slots not enabled (add account) | `this server cannot hold multiple antigravity accounts: set QGRID_ANTIGRAVITY_HOME_DIR to a persistent directory` |
 | Slot row without the slot base | `antigravity accounts need QGRID_ANTIGRAVITY_HOME_DIR (a persistent directory for per-account agy logins)` |
+| Dashboard sign-in on `antigravity/local` | `antigravity/local uses the server host's own agy login; sign in with \`agy\` on the host, then reconnect` |
+| No login URL from `agy` | `agy did not print a Google sign-in link within 20s` / `agy acp --login exited (code N) before printing a Google sign-in link` |
+| Code submitted with no waiting login | `no Google sign-in is waiting for this account; start the sign-in again` |
+| Callback URL from another sign-in | `the pasted URL belongs to a different sign-in; paste the URL from the latest Google sign-in link` |
+| Code rejected or exchange timeout | `Google sign-in failed: invalid or expired code; start again` / `Google sign-in did not finish within 60s; start again` |
 | Options the route cannot carry (400) | `Antigravity route does not support option(s): verbosity, serviceTier` |
 
 For the `/usage` probe, which still runs `agy -p`, an unauthenticated HOME prints
@@ -504,6 +534,8 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
   and the dashboard shows a single weekly row.
 - Account metadata → none available; credentials hold the login location only.
 - One host login (`antigravity/local`) → account pool with a HOME slot per account (2026-12-03).
+- Terminal-only slot login ("agy reads the code only from a terminal") → dashboard sign-in over piped
+  `agy acp --login`; agy 1.5.22 on Linux reads the code from piped stdin (2026-12-03).
 - Fresh `agy -p` per request with a per-request agent file, `--settings`, and an
   `init.permission_mode` gate → one resident `agy acp` process per HOME with a fixed base agent,
   per-session system prompt via `_meta`, per-session config checks, and the settings-file gate as

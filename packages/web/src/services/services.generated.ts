@@ -27,6 +27,7 @@ import {
   TokenStats,
   AntigravityRegisterResult,
   AntigravityAccountCreated,
+  AntigravityLoginStart,
   AntigravityStatusResponse,
   OAuthStartResult,
   GrokDeviceCodeStart,
@@ -1100,6 +1101,51 @@ export namespace QgridService {
   export const useAddAntigravityAccountMutation = () =>
     useMutation({
       mutationFn: (params: { name: string }) => QgridService.addAntigravityAccount(params.name),
+    });
+
+  export async function startAntigravityLogin(tokenId: number): Promise<AntigravityLoginStart> {
+    return fetch({
+      method: "POST",
+      url: `/api/qgrid/startAntigravityLogin`,
+      data: { tokenId },
+    });
+  }
+
+  export const useStartAntigravityLoginMutation = () =>
+    useMutation({
+      mutationFn: (params: { tokenId: number }) =>
+        QgridService.startAntigravityLogin(params.tokenId),
+    });
+
+  export async function completeAntigravityLogin(
+    tokenId: number,
+    code: string,
+  ): Promise<AntigravityRegisterResult> {
+    return fetch({
+      method: "POST",
+      url: `/api/qgrid/completeAntigravityLogin`,
+      data: { tokenId, code },
+    });
+  }
+
+  export const useCompleteAntigravityLoginMutation = () =>
+    useMutation({
+      mutationFn: (params: { tokenId: number; code: string }) =>
+        QgridService.completeAntigravityLogin(params.tokenId, params.code),
+    });
+
+  export async function cancelAntigravityLogin(tokenId: number): Promise<{ cancelled: boolean }> {
+    return fetch({
+      method: "POST",
+      url: `/api/qgrid/cancelAntigravityLogin`,
+      data: { tokenId },
+    });
+  }
+
+  export const useCancelAntigravityLoginMutation = () =>
+    useMutation({
+      mutationFn: (params: { tokenId: number }) =>
+        QgridService.cancelAntigravityLogin(params.tokenId),
     });
 
   export async function antigravityStatus(): Promise<AntigravityStatusResponse> {

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SD } from "../../i18n/sd.generated";
 import { handleServerError } from "../../server-error-handler";
 import { AntigravityAuthRequiredError } from "../../utils/providers/antigravity/agy-cli";
+import { AgyLoginError } from "../../utils/providers/antigravity/agy-login";
 import { mapRequestBodyTooLarge, QgridFrame } from "./qgrid.frame";
 import { QgridDispatcher, QgridDispatcherClass } from "./qgrid.dispatcher";
 import {
@@ -120,6 +121,18 @@ vi.mock("../../utils/providers/antigravity/agy-cli", async (importOriginal) => (
   ...(await importOriginal<typeof import("../../utils/providers/antigravity/agy-cli")>()),
   checkAgyCli: checkAgyCliMock,
   probeAgyUsage: probeAgyUsageMock,
+}));
+
+// 대기 중인 agy 로그인 프로세스는 agy-login.test.ts 가 다룬다. 여기서는 frame 의 연결만 본다.
+const agyLoginsMock = vi.hoisted(() => ({
+  start: vi.fn(),
+  complete: vi.fn(),
+  cancel: vi.fn(),
+}));
+
+vi.mock("../../utils/providers/antigravity/agy-login", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../utils/providers/antigravity/agy-login")>()),
+  agyLogins: agyLoginsMock,
 }));
 
 vi.mock("../../utils/providers/antigravity/antigravity-quota", () => ({
@@ -3226,6 +3239,68 @@ describe("QgridFrame antigravity accounts", () => {
     expect(saveMock).not.toHaveBeenCalled();
   });
 
+  const slotRow = {
+    ...tokenEntry,
+    id: 12,
+    provider: "antigravity",
+    name: "antigravity/team",
+    active: false,
+    reauth_required: true,
+    credentials: { authSource: "agy-home", slot: ANTIGRAVITY_TEST_SLOT },
+  };
+
+  it("대시보드 로그인 시작은 그 슬롯 HOME 으로 agy 로그인을 띄우고 URL 을 돌려준다", async () => {
+    findOneMock.mockResolvedValueOnce(slotRow);
+    agyLoginsMock.start.mockResolvedValueOnce({ loginUrl: "https://accounts.google.com/x", expiresAt: 5 });
+    await expect(QgridFrame.startAntigravityLogin(12)).resolves.toEqual({
+      loginUrl: "https://accounts.google.com/x",
+      expiresAt: 5,
+    });
+    expect(agyLoginsMock.start).toHaveBeenCalledWith(12, path.join(base, ANTIGRAVITY_TEST_SLOT));
+  });
+
+  it("호스트 로그인 행(antigravity/local)은 대시보드 로그인을 거부한다", async () => {
+    findOneMock.mockResolvedValue({
+      ...tokenEntry,
+      id: 4,
+      provider: "antigravity",
+      name: "antigravity/local",
+      credentials: { authSource: "system-keychain" },
+    });
+    await expect(QgridFrame.startAntigravityLogin(4)).rejects.toThrow(/server host's own agy login/);
+    await expect(QgridFrame.completeAntigravityLogin(4, "4/code")).rejects.toThrow(
+      /server host's own agy login/,
+    );
+    expect(agyLoginsMock.start).not.toHaveBeenCalled();
+    expect(agyLoginsMock.complete).not.toHaveBeenCalled();
+  });
+
+  it("로그인을 마치면 registerAntigravity 와 같은 확인을 거쳐 행을 켠다", async () => {
+    findOneMock.mockResolvedValue(slotRow);
+    agyLoginsMock.complete.mockResolvedValueOnce(undefined);
+    await expect(QgridFrame.completeAntigravityLogin(12, "4/code")).resolves.toEqual({
+      reconnected: true,
+    });
+    const home = path.join(base, ANTIGRAVITY_TEST_SLOT);
+    expect(agyLoginsMock.complete).toHaveBeenCalledWith(12, "4/code");
+    expect(probeAgyUsageMock).toHaveBeenCalledWith({ home });
+    expect(saveMock).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 12, reauth_required: false, active: true }),
+    ]);
+  });
+
+  it("코드 교환이 실패하면 그 오류를 돌려주고 행을 건드리지 않는다", async () => {
+    findOneMock.mockResolvedValue(slotRow);
+    agyLoginsMock.complete.mockRejectedValueOnce(
+      new AgyLoginError("exchange_failed", "Google sign-in failed: invalid or expired code; start again"),
+    );
+    await expect(QgridFrame.completeAntigravityLogin(12, "bogus")).rejects.toThrow(
+      /invalid or expired code/,
+    );
+    expect(probeAgyUsageMock).not.toHaveBeenCalled();
+    expect(saveMock).not.toHaveBeenCalled();
+  });
+
   it("계정 행을 지우면 슬롯도 지우고, 계정 행 이름은 바꿀 수 있다", async () => {
     const { slot } = await QgridFrame.addAntigravityAccount("team").then(
       () => saveMock.mock.calls[0]?.[0]?.[0].credentials,
@@ -3245,6 +3320,8 @@ describe("QgridFrame antigravity accounts", () => {
     findOneMock.mockResolvedValueOnce(row);
     await expect(QgridFrame.removeToken(12)).resolves.toEqual({ removed: true });
     expect(antigravityTokenRemovedMock).toHaveBeenCalledWith(12);
+    // 대기 중인 로그인이 지운 슬롯에 로그인 파일을 쓰지 않게 한다.
+    expect(agyLoginsMock.cancel).toHaveBeenCalledWith(12);
     expect(antigravityReleaseHomeMock).toHaveBeenCalledWith(home);
     expect(existsSync(home)).toBe(false);
   });

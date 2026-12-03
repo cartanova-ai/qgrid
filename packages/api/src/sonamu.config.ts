@@ -32,6 +32,7 @@ import {
 import { loadSettings, setSettingChangeHandler } from "./application/setting/setting.store";
 import { handleServerError } from "./server-error-handler";
 import { AnthropicDispatcher } from "./utils/providers/anthropic/anthropic-dispatcher";
+import { agyLogins } from "./utils/providers/antigravity/agy-login";
 import { AntigravityDispatcher } from "./utils/providers/antigravity/antigravity-dispatcher";
 import { GrokDispatcher, GrokRefreshCoordinator } from "./utils/providers/grok";
 import { GrokMediaClient } from "./utils/providers/grok/grok-media-client";
@@ -306,6 +307,9 @@ export default defineConfig({
         if (QgridDispatcher.antigravityDispatcher) {
           await QgridDispatcher.antigravityDispatcher.stop();
         }
+
+        // 대시보드 로그인은 dispatcher 없이도 시작할 수 있어 따로 정리한다.
+        agyLogins.cancelAll();
 
         if (QgridDispatcher.subscriber) {
           await QgridDispatcher.subscriber.stop();

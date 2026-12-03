@@ -6,6 +6,7 @@ import PlusIcon from "~icons/lucide/plus";
 
 import { QgridService } from "@/services/services.generated";
 
+import { AntigravityGoogleLogin } from "./AntigravityLogin";
 import { DeviceCodeEntry } from "./DeviceCodeEntry";
 import { OAuthCodeEntry } from "./OAuthCodeEntry";
 import { type Provider, useOAuthLoginFlow } from "./use-oauth-login-flow";
@@ -98,21 +99,6 @@ export function AddTokenProviderOptions({
   );
 }
 
-export function AntigravityLoginInstructions({ command }: { command: string }) {
-  return (
-    <div className="space-y-1.5">
-      <p className="text-[11px] text-sand-600 leading-snug">
-        Run this in a terminal on the server (in Docker, prefix it with{" "}
-        <code className="font-mono">docker exec -it &lt;container&gt;</code>). Open the printed URL,
-        sign in, and paste the code back. Then press <b>연결</b> on the account card.
-      </p>
-      <pre className="text-[11px] font-mono bg-sand-100 text-sand-800 rounded-md px-2 py-1.5 whitespace-pre-wrap break-all select-all">
-        {command}
-      </pre>
-    </div>
-  );
-}
-
 export function AddTokenModal() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -125,13 +111,17 @@ export function AddTokenModal() {
   const registerHost = useMutation({ mutationFn: () => QgridService.registerAntigravity() });
   const addAccount = QgridService.useAddAntigravityAccountMutation();
   const [antigravityError, setAntigravityError] = useState<string | null>(null);
-  const [loginCommand, setLoginCommand] = useState<string | null>(null);
+
+  const [createdAccount, setCreatedAccount] = useState<{
+    tokenId: number;
+    loginCommand: string;
+  } | null>(null);
 
   const close = () => {
     setOpen(false);
     setName("");
     setAntigravityError(null);
-    setLoginCommand(null);
+    setCreatedAccount(null);
     oauth.reset();
   };
 
@@ -148,7 +138,7 @@ export function AddTokenModal() {
       if (accountsEnabled) {
         const created = await addAccount.mutateAsync({ name });
         await refreshTokens();
-        setLoginCommand(created.loginCommand);
+        setCreatedAccount(created);
 
         return;
       }
@@ -230,8 +220,15 @@ export function AddTokenModal() {
 
                   <OrDivider />
 
-                  {loginCommand ? (
-                    <AntigravityLoginInstructions command={loginCommand} />
+                  {createdAccount ? (
+                    <AntigravityGoogleLogin
+                      tokenId={createdAccount.tokenId}
+                      loginCommand={createdAccount.loginCommand}
+                      onConnected={async () => {
+                        await refreshTokens();
+                        close();
+                      }}
+                    />
                   ) : (
                     <>
                       <button
@@ -264,9 +261,8 @@ export function AddTokenModal() {
                         {accountsEnabled ? (
                           <>
                             Creates <code className="font-mono">antigravity/&lt;name&gt;</code> with
-                            its own <code className="font-mono">agy</code> login on the server. You
-                            sign in with the command shown next, then connect the account on its
-                            card.
+                            its own <code className="font-mono">agy</code> login on the server, then
+                            signs it in with Google here.
                           </>
                         ) : (
                           <>
@@ -292,7 +288,7 @@ export function AddTokenModal() {
                 className="px-3 py-1 text-xs font-medium rounded-md border border-sand-200 text-sand-600 hover:bg-sand-100 transition-colors duration-150"
                 onClick={close}
               >
-                {loginCommand ? "Done" : "Cancel"}
+                {createdAccount ? "Done" : "Cancel"}
               </button>
             </div>
           </div>

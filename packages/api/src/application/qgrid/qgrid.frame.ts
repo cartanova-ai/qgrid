@@ -26,6 +26,7 @@ import {
   checkAgyCli,
   probeAgyUsage,
 } from "../../utils/providers/antigravity/agy-cli";
+import { agyLogins } from "../../utils/providers/antigravity/agy-login";
 import {
   ANTIGRAVITY_PROVIDER,
   ANTIGRAVITY_TOKEN_NAME,
@@ -180,6 +181,7 @@ import {
 import {
   type QueryInput,
   type AntigravityAccountCreated,
+  type AntigravityLoginStart,
   type AntigravityRegisterResult,
   type AntigravityStatusResponse,
   type AppendStepInput,
@@ -2172,6 +2174,7 @@ class QgridFrameClass extends BaseFrameClass {
           // 살아 있는 agy acp 가 지운 슬롯에 로그인 파일을 다시 쓰지 않도록 먼저 내린다. 행 삭제 NOTIFY 를
           // 기다리지 않고 풀에서 바로 빼서, 그 사이 갱신 루프가 지우는 슬롯에 agy 를 띄우지 않게 한다.
           QgridDispatcher.antigravityDispatcher?.onTokenRemoved(entry.id);
+          agyLogins.cancel(entry.id);
           QgridDispatcher.antigravityDispatcher?.releaseHome(
             resolveAntigravityHome(credentials.data),
           );
@@ -2280,8 +2283,8 @@ class QgridFrameClass extends BaseFrameClass {
   }
 
   /**
-   * 계정 슬롯을 만들고 로그인 대기 행을 추가한다. 로그인은 TTY 가 필요해 운영자가 서버에서 돌려준 명령을
-   * 실행하고, 그 뒤 registerAntigravity(tokenId) 로 연결하면 행이 켜진다.
+   * 계정 슬롯을 만들고 로그인 대기 행을 추가한다. 대시보드는 이어서 startAntigravityLogin 으로 Google 로그인을
+   * 시작한다. 서버 터미널에서 돌려준 명령으로 로그인한 뒤 registerAntigravity(tokenId) 로 연결해도 된다.
    */
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async addAntigravityAccount(name: string): Promise<AntigravityAccountCreated> {
@@ -2331,6 +2334,35 @@ class QgridFrameClass extends BaseFrameClass {
     logger.info(`antigravity account created (id=${tokenId}), waiting for login`);
 
     return { tokenId, loginCommand: antigravityLoginCommand(home) };
+  }
+
+  /**
+   * 계정 슬롯의 Google 로그인을 시작한다. 서버에서 `agy acp --login` 을 띄워 로그인 URL 을 돌려주고 코드를
+   * 기다리게 둔다. 토큰마다 하나이며 다시 시작하면 이전 것을 버린다. 10분 뒤 만료된다.
+   */
+  @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
+  async startAntigravityLogin(tokenId: number): Promise<AntigravityLoginStart> {
+    return agyLogins.start(tokenId, await antigravitySlotHome(tokenId));
+  }
+
+  /**
+   * Google 로그인 뒤 받은 인증 코드나 콜백 URL 을 대기 중인 agy 에 넘긴다. agy 가 로그인을 마치면
+   * registerAntigravity(tokenId) 와 같은 확인을 거쳐 행을 켠다. 붙여넣은 값은 저장하거나 기록하지 않는다.
+   */
+  @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
+  async completeAntigravityLogin(
+    tokenId: number,
+    code: string,
+  ): Promise<AntigravityRegisterResult> {
+    await antigravitySlotHome(tokenId);
+    await agyLogins.complete(tokenId, code);
+
+    return this.registerAntigravity(tokenId);
+  }
+
+  @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
+  async cancelAntigravityLogin(tokenId: number): Promise<{ cancelled: boolean }> {
+    return { cancelled: agyLogins.cancel(tokenId) };
   }
 
   /** 대시보드 Antigravity 카드용 — 서버 CLI 상태(60초 캐시)와 계정별 로그인 명령. */
@@ -3655,6 +3687,28 @@ async function verifyAntigravityLogin(home: string): Promise<void> {
   QgridDispatcher.antigravityDispatcher?.releaseHome(home);
 }
 
+/** 대시보드 로그인은 계정 슬롯만 받는다. antigravity/local 은 운영자 HOME 의 로그인이라 서버에서 직접 한다. */
+async function antigravitySlotHome(tokenId: number): Promise<string> {
+  const row = await TokenModel.findOne("A", { id: tokenId });
+  const credentials = AntigravityCredentials.safeParse(row?.credentials);
+
+  if (!row || row.provider !== ANTIGRAVITY_PROVIDER || !credentials.success) {
+    throw new BadRequestException(
+      SD("error.detail")(`antigravity token ${tokenId} does not exist`),
+    );
+  }
+
+  if (credentials.data.authSource !== "agy-home") {
+    throw new BadRequestException(
+      SD("error.detail")(
+        `${row.name} uses the server host's own agy login; sign in with \`agy\` on the host, then reconnect`,
+      ),
+    );
+  }
+
+  return antigravityHomeOrBadRequest(credentials.data);
+}
+
 function antigravityHomeOrBadRequest(credentials: AntigravityCredentials): string {
   try {
     return resolveAntigravityHome(credentials);
@@ -3664,8 +3718,8 @@ function antigravityHomeOrBadRequest(credentials: AntigravityCredentials): strin
 }
 
 /**
- * 로그인은 인증 코드를 TTY 로만 받는다. 컨테이너라면 `docker exec -it <container>` 를 앞에 붙인다.
- * `agy acp --login` 은 코드 입력 시간 제한이 없고(`-p` 는 60초), 로그인한 계정을 출력한 뒤 끝난다.
+ * 대시보드 로그인(startAntigravityLogin)을 쓸 수 없을 때 서버 터미널에서 돌리는 명령. 컨테이너라면
+ * `docker exec -it <container>` 를 앞에 붙인다. 코드 입력 시간 제한이 없고 로그인한 계정을 출력한 뒤 끝난다.
  */
 function antigravityLoginCommand(home: string): string {
   return `env HOME=${home} agy acp --login`;

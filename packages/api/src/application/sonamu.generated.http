@@ -600,6 +600,34 @@ Content-Type: application/json
 
 ###
 
+POST {{baseUrl}}/api/qgrid/startAntigravityLogin
+Content-Type: application/json
+
+{
+  "tokenId": 0
+}
+
+###
+
+POST {{baseUrl}}/api/qgrid/completeAntigravityLogin
+Content-Type: application/json
+
+{
+  "tokenId": 0,
+  "code": "CODE"
+}
+
+###
+
+POST {{baseUrl}}/api/qgrid/cancelAntigravityLogin
+Content-Type: application/json
+
+{
+  "tokenId": 0
+}
+
+###
+
 GET {{baseUrl}}/api/qgrid/antigravityStatus
 	?
 Content-Type: application/json

@@ -1071,7 +1071,7 @@ export const AntigravityStatusResponse = z.object({
   cli: AntigravityCliStatus.nullable(),
   // QGRID_ANTIGRAVITY_HOME_DIR 이 설정돼 계정을 여러 개 추가할 수 있는지.
   accountsEnabled: z.boolean(),
-  // 계정 슬롯 행마다 서버에서 실행할 로그인 명령(TTY 필요).
+  // 계정 슬롯 행마다 서버 터미널에서 실행할 로그인 명령. 대시보드 로그인의 대안이다.
   loginCommands: z.array(z.object({ tokenId: z.number(), command: z.string() })),
 });
 
@@ -1086,11 +1086,20 @@ export type AntigravityRegisterResult = z.infer<typeof AntigravityRegisterResult
 
 export const AntigravityAccountCreated = z.object({
   tokenId: z.number(),
-  // 서버(컨테이너 안)에서 실행할 로그인 명령. 로그인 뒤 연결하면 계정이 켜진다.
+  // 서버(컨테이너 안)에서 실행할 로그인 명령. 대시보드 로그인의 대안이다.
   loginCommand: z.string(),
 });
 
 export type AntigravityAccountCreated = z.infer<typeof AntigravityAccountCreated>;
+
+export const AntigravityLoginStart = z.object({
+  // 새 탭에서 열 Google 로그인 URL. 로그인 뒤 받은 코드나 콜백 URL 을 completeAntigravityLogin 에 넘긴다.
+  loginUrl: z.string(),
+  // 대기 중인 로그인이 버려지는 시각(epoch ms).
+  expiresAt: z.number(),
+});
+
+export type AntigravityLoginStart = z.infer<typeof AntigravityLoginStart>;
 
 // ─── Model catalog (GET /api/qgrid/models) ───
 

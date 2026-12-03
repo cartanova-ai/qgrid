@@ -276,7 +276,7 @@ Antigravity:
 
 `agy is not signed in for this account`:
 
-- The read-only `/usage` probe saw the CLI's authentication prompt, or a request's `session/new` or `session/prompt` failed with JSON-RPC `-32000` "Authentication required", in that account's HOME. The row is now `reauth_required` and the HOME's `agy acp` process was released. For a slot account, run the login command shown on its dashboard card on the server with a TTY (`docker exec -it <container> env HOME=<slot home> agy acp --login`); it waits for the code without a time limit and prints `Logged in as <account>`. For `antigravity/local`, sign in with `agy` as the qgrid process user. Then press `연결`; `reauth_required` clears on success and the next request starts a fresh process. Piped stdin cannot answer the login prompt.
+- The read-only `/usage` probe saw the CLI's authentication prompt, or a request's `session/new` or `session/prompt` failed with JSON-RPC `-32000` "Authentication required", in that account's HOME. The row is now `reauth_required` and the HOME's `agy acp` process was released. For a slot account, press `Google 로그인 열기` on its dashboard card, sign in, paste the code or callback URL, and press `연결`; the terminal fallback is the card's login command (`docker exec -it <container> env HOME=<slot home> agy acp --login`), then `로그인 확인`. For `antigravity/local`, sign in with `agy` as the qgrid process user, then press `연결`. `reauth_required` clears on success and the next request starts a fresh process. If the dashboard sign-in reports `invalid or expired code`, start it again; each start issues a new URL and only the latest one is accepted.
 
 `agy CLI not found on PATH` / `agy X is older than the minimum supported ...`:
 
