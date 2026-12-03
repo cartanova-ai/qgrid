@@ -21,7 +21,6 @@ import { mapXaiProviderOptions, type QgridGrokEffort } from "./grok-options";
 import {
   closeQgridRequestTransport,
   createQgridRequestTransport,
-  isCliSpawnModel,
   qgridFetch,
   type QgridRequestInit,
 } from "./http-transport";

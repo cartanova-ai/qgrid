@@ -129,7 +129,7 @@ function isColdSpawnProvider(provider?: string): provider is "anthropic" | "anti
   return provider === "anthropic" || provider === "antigravity";
 }
 
-// Antigravity(agy -p) 경로가 전달할 곳이 없는 옵션. 조용히 버리면 호출자는 적용된 줄 알고 성공을
+// Antigravity(agy acp) 경로가 전달할 곳이 없는 옵션. 조용히 버리면 호출자는 적용된 줄 알고 성공을
 // 받으므로 400 으로 거부한다. thinking:false 는 agy 에 끄는 수단이 없다.
 function rejectUnsupportedAntigravityOptions(input: InternalQueryInput): void {
   const present: string[] = (["verbosity", "reasoningSummary", "serviceTier"] as const).filter(

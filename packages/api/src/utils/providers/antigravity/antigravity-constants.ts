@@ -13,7 +13,7 @@ import { SD } from "../../../i18n/sd.generated";
 
 export const ANTIGRAVITY_PROVIDER = "antigravity";
 
-/** 유일한 등록 행 이름. (provider, name) unique index 가 싱글턴을 강제한다. */
+/** 서버 프로세스 HOME 의 호스트 로그인을 쓰는 고정 행 이름. 계정 슬롯 행은 `antigravity/<name>` 이다. */
 export const ANTIGRAVITY_TOKEN_NAME = "antigravity/local";
 
 /**
@@ -44,7 +44,7 @@ export const ANTIGRAVITY_CWD = "/tmp/qgrid-antigravity";
 
 /**
  * agent 프론트매터 `tools`. 내장 도구는 `excludeDefaultComponents` 가 빼고, `finish` 는 턴을 끝내는 데
- * 필요해 남긴다. 모델이 도구를 부르면 세션 러너가 격리 위반으로 요청을 중단한다.
+ * 필요해 남긴다. 모델이 도구를 부르면 ACP 턴(agy-acp.ts)이 격리 위반으로 요청을 중단한다.
  */
 export const ANTIGRAVITY_AGENT_TOOLS = ["finish"] as const;
 export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";

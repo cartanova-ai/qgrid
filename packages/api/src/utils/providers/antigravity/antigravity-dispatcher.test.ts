@@ -6,7 +6,7 @@ import { AgyCliUnavailableError, AntigravityAuthRequiredError } from "./agy-cli"
 import { AntigravityDispatcher } from "./antigravity-dispatcher";
 
 const {
-  runAgySessionMock,
+  runAgyAcpTurnMock,
   sweepMock,
   checkAgyCliMock,
   peekQuotaMock,
@@ -24,7 +24,7 @@ const {
   // 이 실행된다. import 전에 레지스트리를 비워 이 파일은 항상 mock 그래프로 시작한다.
   vi.resetModules();
   return {
-    runAgySessionMock: vi.fn(),
+    runAgyAcpTurnMock: vi.fn(),
     sweepMock: vi.fn(() => []),
     checkAgyCliMock: vi.fn(),
     peekQuotaMock: vi.fn(),
@@ -47,7 +47,7 @@ vi.mock("./agy-agent", async (importActual) => {
   return { ...actual, sweepStaleAgentDirs: sweepMock };
 });
 vi.mock("./agy-acp", () => ({
-  runAgyAcpTurn: runAgySessionMock,
+  runAgyAcpTurn: runAgyAcpTurnMock,
   warmAgyAcp: warmMock,
   agyAcpPool: { release: acpReleaseMock, releaseAll: acpReleaseAllMock, isPinned: acpIsPinnedMock },
 }));
@@ -138,7 +138,7 @@ function ready(): AntigravityDispatcher {
 
 describe("AntigravityDispatcher", () => {
   beforeEach(() => {
-    runAgySessionMock.mockReset().mockResolvedValue(sessionResult());
+    runAgyAcpTurnMock.mockReset().mockResolvedValue(sessionResult());
     checkAgyCliMock.mockReset().mockResolvedValue({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
     peekQuotaMock.mockReset().mockReturnValue(null);
     refreshQuotaMock.mockReset().mockResolvedValue(okQuota(10));
@@ -161,7 +161,7 @@ describe("AntigravityDispatcher", () => {
     const removed = ready();
     removed.onTokenRemoved(3);
     await expect(removed.generate(baseReq())).rejects.toThrow(/No active antigravity account/);
-    expect(runAgySessionMock).not.toHaveBeenCalled();
+    expect(runAgyAcpTurnMock).not.toHaveBeenCalled();
   });
 
   it("지정 토큰이 등록 id 와 다르면 대체하지 않고 실패한다", async () => {
@@ -182,7 +182,7 @@ describe("AntigravityDispatcher", () => {
     await expect(d.generate(baseReq({ model: "antigravity/gemini-4-hydrogen-low" }))).rejects.toThrow(
       /Unsupported antigravity model/,
     );
-    expect(runAgySessionMock).not.toHaveBeenCalled();
+    expect(runAgyAcpTurnMock).not.toHaveBeenCalled();
   });
 
   it("지원하지 않는 모델·effort 는 호출자 오류(400)로 거부한다", async () => {
@@ -200,12 +200,12 @@ describe("AntigravityDispatcher", () => {
         `effort "${effort}" is not supported for antigravity/gemini-4-hydrogen (supported: low, medium, high, xhigh)`,
       );
     }
-    expect(runAgySessionMock).not.toHaveBeenCalled();
+    expect(runAgyAcpTurnMock).not.toHaveBeenCalled();
 
     await d.generate(baseReq({ effort: "high" }));
-    expect(runAgySessionMock.mock.calls[0]?.[0]).toMatchObject({ effort: "high", model: "gemini-4-hydrogen" });
+    expect(runAgyAcpTurnMock.mock.calls[0]?.[0]).toMatchObject({ effort: "high", model: "gemini-4-hydrogen" });
     await d.generate(baseReq());
-    expect(runAgySessionMock.mock.calls[1]?.[0]).toMatchObject({ effort: "low" });
+    expect(runAgyAcpTurnMock.mock.calls[1]?.[0]).toMatchObject({ effort: "low" });
   });
 
   it("전역 settings.json 이 unsafe 면(useG1Credits/toolPermission) spawn 전에 fail-closed", async () => {
@@ -220,7 +220,7 @@ describe("AntigravityDispatcher", () => {
     expect(error).toBeInstanceOf(AgyCliUnavailableError);
     expect(error.kind).toBe("unsafe_settings");
     expect(error.message).toMatch(/settings\.json is unsafe for qgrid: useG1Credits is true/);
-    expect(runAgySessionMock).not.toHaveBeenCalled();
+    expect(runAgyAcpTurnMock).not.toHaveBeenCalled();
   });
 
   it("CLI 없음/구버전은 각각 설치·업데이트 안내와 함께 실패한다", async () => {
@@ -234,7 +234,7 @@ describe("AntigravityDispatcher", () => {
     const d2 = ready();
     const outdated = await d2.generate(baseReq()).catch((e) => e);
     expect(outdated.message).toMatch(/1\.0\.3 is older than the minimum supported 1\.5\.8; run `agy update`/);
-    expect(runAgySessionMock).not.toHaveBeenCalled();
+    expect(runAgyAcpTurnMock).not.toHaveBeenCalled();
   });
 
   it("CLI 확인은 계정이 들어올 때 하고, 요청은 진행 중이거나 남은 결과를 읽는다", async () => {
@@ -257,7 +257,7 @@ describe("AntigravityDispatcher", () => {
       requestedModel: "gemini-4-hydrogen",
       threadCoord: { workerId: 3, threadId: "conv-1", epoch: 1 },
     });
-    const call = runAgySessionMock.mock.calls[0]?.[0];
+    const call = runAgyAcpTurnMock.mock.calls[0]?.[0];
     expect(call).toMatchObject({
       model: "gemini-4-hydrogen",
       effort: "low",
@@ -272,7 +272,7 @@ describe("AntigravityDispatcher", () => {
 
   it("timeoutMs 미지정 시 240초 기본값", async () => {
     await ready().generate(baseReq());
-    expect(runAgySessionMock.mock.calls[0]?.[0].timeoutMs).toBe(240_000);
+    expect(runAgyAcpTurnMock.mock.calls[0]?.[0].timeoutMs).toBe(240_000);
   });
 
   it("quota 임계치가 없으면 /usage 를 조회하지 않는다", async () => {
@@ -304,7 +304,7 @@ describe("AntigravityDispatcher", () => {
     expect(error.message).toBe(
       "All antigravity tokens exceeded quota threshold: antigravity/local (threshold 80%)",
     );
-    expect(runAgySessionMock).not.toHaveBeenCalled();
+    expect(runAgyAcpTurnMock).not.toHaveBeenCalled();
 
     peekQuotaMock.mockReturnValueOnce(okQuota(79.9));
     await expect(d.generate(baseReq())).resolves.toMatchObject({ text: "pong" });
@@ -317,7 +317,7 @@ describe("AntigravityDispatcher", () => {
     await expect(d.generate(baseReq())).resolves.toMatchObject({ text: "pong" });
     peekQuotaMock.mockReturnValueOnce({ kind: "lookup_failed", reason: "network" });
     await expect(d.generate(baseReq())).resolves.toMatchObject({ text: "pong" });
-    expect(runAgySessionMock).toHaveBeenCalledTimes(2);
+    expect(runAgyAcpTurnMock).toHaveBeenCalledTimes(2);
   });
 
   it("계정이 들어올 때 /usage 가 미인증이면 reauth_required 를 기록한다", async () => {
@@ -364,7 +364,7 @@ describe("AntigravityDispatcher", () => {
 
   it("생성 중 미인증도 reauth_required 를 기록하고 그대로 전파한다", async () => {
     const d = ready();
-    runAgySessionMock.mockRejectedValueOnce(new AntigravityAuthRequiredError());
+    runAgyAcpTurnMock.mockRejectedValueOnce(new AntigravityAuthRequiredError());
     await expect(d.generate(baseReq())).rejects.toBeInstanceOf(AntigravityAuthRequiredError);
     expect(deactivateMock).toHaveBeenCalledTimes(1);
   });
@@ -374,7 +374,7 @@ describe("AntigravityDispatcher", () => {
     d.onTokenUpserted({ ...registration, quotaThreshold: 80 });
     await flush();
     peekQuotaMock.mockReturnValue(okQuota(10));
-    runAgySessionMock.mockResolvedValueOnce(
+    runAgyAcpTurnMock.mockResolvedValueOnce(
       sessionResult({ isError: true, quotaExhausted: true, status: "ERROR", errorMessage: "weekly quota exceeded" }),
     );
     await expect(d.generate(baseReq())).rejects.toThrow(
@@ -386,13 +386,13 @@ describe("AntigravityDispatcher", () => {
 
   it("비성공 status 는 status 와 오류 문구를 드러내며 실패한다", async () => {
     const d = ready();
-    runAgySessionMock.mockResolvedValueOnce(
+    runAgyAcpTurnMock.mockResolvedValueOnce(
       sessionResult({ isError: true, status: "ERROR", errorMessage: "timeout waiting for response" }),
     );
     await expect(d.generate(baseReq())).rejects.toThrow(
       "antigravity error (antigravity/local) [ERROR]: timeout waiting for response",
     );
-    runAgySessionMock.mockResolvedValueOnce(sessionResult({ isError: true, status: "CANCELED", text: "" }));
+    runAgyAcpTurnMock.mockResolvedValueOnce(sessionResult({ isError: true, status: "CANCELED", text: "" }));
     await expect(d.generate(baseReq())).rejects.toThrow("[CANCELED]: empty response");
   });
 
@@ -404,7 +404,7 @@ describe("AntigravityDispatcher", () => {
 
   it("generateStream: 델타·threadId·complete 를 전달하고 오류는 onError 로 보낸다", async () => {
     const d = ready();
-    runAgySessionMock.mockImplementationOnce(async (_req, onDelta: (t: string) => void) => {
+    runAgyAcpTurnMock.mockImplementationOnce(async (_req, onDelta: (t: string) => void) => {
       onDelta("po");
       onDelta("ng");
       return sessionResult();
@@ -423,7 +423,7 @@ describe("AntigravityDispatcher", () => {
     expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ text: "pong" }));
 
     const onError = vi.fn();
-    runAgySessionMock.mockRejectedValueOnce(new Error("boom"));
+    runAgyAcpTurnMock.mockRejectedValueOnce(new Error("boom"));
     await d.generateStream(baseReq(), { onDelta: vi.fn(), onComplete: vi.fn(), onError });
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "boom" }));
   });
@@ -506,7 +506,7 @@ describe("AntigravityDispatcher", () => {
     for (let i = 0; i < 3; i++) picked.push((await d.generate(baseReq())).tokenName);
 
     expect(picked.sort()).toEqual(["antigravity/acc4", "antigravity/acc4", "antigravity/acc5"]);
-    const homes = runAgySessionMock.mock.calls.map((call) => call[0].home);
+    const homes = runAgyAcpTurnMock.mock.calls.map((call) => call[0].home);
     expect(new Set(homes)).toEqual(new Set([`${HOME_BASE}/${SLOT_A}`, `${HOME_BASE}/${SLOT_B}`]));
     // settings.json 게이트가 계정 HOME 마다 다르므로 CLI 확인도 HOME 별로 한다.
     expect(checkAgyCliMock).toHaveBeenCalledWith({ home: `${HOME_BASE}/${SLOT_A}` });
@@ -517,7 +517,7 @@ describe("AntigravityDispatcher", () => {
     const d = new AntigravityDispatcher();
     d.replaceTokens([slotAccount(4, SLOT_A), slotAccount(5, SLOT_B, { weight: 100 })]);
     acpIsPinnedMock.mockImplementation((home: string, sessionId: string) => home.endsWith(SLOT_A) && sessionId === "sess-a");
-    runAgySessionMock.mockResolvedValue(sessionResult({ conversationId: "sess-a", sessionTurns: 3 }));
+    runAgyAcpTurnMock.mockResolvedValue(sessionResult({ conversationId: "sess-a", sessionTurns: 3 }));
     const sessionPin = { coord: { workerId: 4, threadId: "sess-a", epoch: 2 }, keep: true, inputInHistory: true };
 
     for (let i = 0; i < 3; i++) {
@@ -527,7 +527,7 @@ describe("AntigravityDispatcher", () => {
       });
     }
 
-    expect(runAgySessionMock.mock.calls[0]?.[0]).toMatchObject({
+    expect(runAgyAcpTurnMock.mock.calls[0]?.[0]).toMatchObject({
       home: `${HOME_BASE}/${SLOT_A}`,
       pin: { resumeSessionId: "sess-a", keep: true, inputInHistory: true },
     });
@@ -541,7 +541,7 @@ describe("AntigravityDispatcher", () => {
 
     peekQuotaMock.mockImplementation((home: string) => (home.endsWith(SLOT_A) ? okQuota(95) : okQuota(10)));
     await expect(d.generate(baseReq({ sessionPin }))).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
-    expect(runAgySessionMock.mock.calls.at(-1)?.[0].pin).toEqual({ resumeSessionId: undefined, keep: true, inputInHistory: false });
+    expect(runAgyAcpTurnMock.mock.calls.at(-1)?.[0].pin).toEqual({ resumeSessionId: undefined, keep: true, inputInHistory: false });
 
     peekQuotaMock.mockReturnValue(okQuota(10));
     await expect(d.generate(baseReq({ sessionPin, preferredTokenId: 5 }))).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
