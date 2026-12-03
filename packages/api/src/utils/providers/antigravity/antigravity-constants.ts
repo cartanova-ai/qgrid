@@ -1,11 +1,10 @@
 /**
  * Antigravity(`agy` CLI) provider 상수.
  *
- *  - 요청마다 fresh spawn. 시스템 프롬프트는 격리 cwd 의 `.agents/agents/` 에 쓰는 요청별 agent
- *    파일로 전달한다. `--agent` 는 경로가 아니라 이름만 받는다.
- *  - 구조화 출력은 `--json-schema` 대신 프롬프트 계약으로 전달한다. headless 권한 게이트
- *    (toolPermission=request-review)가 결과 전달 도구 `finish` 를 거부해 `structured_output` 이
- *    null 로 남는다.
+ *  - 계정 HOME 마다 상주하는 `agy acp` 가 격리 cwd 의 `.agents/agents/` 에 있는 base agent 로 뜨고,
+ *    요청별 시스템 프롬프트는 ACP 세션 `_meta` 로 덧붙인다. `--agent` 는 경로가 아니라 이름만 받는다.
+ *  - 구조화 출력은 `--json-schema` 대신 프롬프트 계약으로 전달한다. 권한 게이트가 결과 전달 도구
+ *    `finish` 를 거부해 `structured_output` 이 null 로 남기 때문이다(2026-09 `-p` 실측).
  */
 import path from "node:path";
 
@@ -39,7 +38,7 @@ export const ANTIGRAVITY_SUPPORTED_MODELS = ["gemini-4-hydrogen"] as const;
 export type AntigravityModel = (typeof ANTIGRAVITY_SUPPORTED_MODELS)[number];
 
 /**
- * 격리 cwd. 요청별 agent 파일(`.agents/agents/`)만 여기에 두고, 서버 프로세스의 작업 폴더(저장소)를
+ * 격리 cwd. base agent 파일(`.agents/agents/`)만 여기에 두고, 서버 프로세스의 작업 폴더(저장소)를
  * agy 워크스페이스로 노출하지 않는다.
  */
 export const ANTIGRAVITY_CWD = "/tmp/qgrid-antigravity";
@@ -94,8 +93,8 @@ export function resolveAntigravityEffort(
 }
 
 /**
- * 요청별 agent 를 쓰는 워크스페이스 디렉토리. headless(`-p`)도 워크스페이스 `.agents/agents/` 의
- * agent 를 `--agent <name>` 으로 찾으므로 격리 cwd 안에 두어 운영자 HOME 을 건드리지 않는다.
+ * agent 파일을 두는 워크스페이스 디렉토리. `agy` 는 워크스페이스 `.agents/agents/` 의 agent 를
+ * `--agent <name>` 으로 찾으므로 격리 cwd 안에 두어 운영자 HOME 을 건드리지 않는다.
  */
 export function antigravityAgentsDir(cwd: string = ANTIGRAVITY_CWD): string {
   return path.join(cwd, ".agents", "agents");

@@ -216,9 +216,10 @@ only the location. Two credential shapes exist:
   sets it; macOS hosts leave it unset because a changed HOME bypasses the Keychain login). The
   dashboard's "Add Antigravity account" calls `QgridFrame.addAntigravityAccount(name)`, which creates
   a `0700` slot directory and an inactive row `antigravity/<name>` with `reauth_required = true`, and
-  returns `{ tokenId, loginCommand }`. The operator runs `env HOME=<slot home> agy -p /usage` on the
-  server with a TTY (Docker: `docker exec -it <container> ...`), opens the URL, and pastes the code
-  within 60 seconds. The `연결` button then calls `registerAntigravity(tokenId)`.
+  returns `{ tokenId, loginCommand }`. The operator runs `env HOME=<slot home> agy acp --login` on the
+  server with a TTY (Docker: `docker exec -it <container> ...`), opens the URL, and pastes the code.
+  The command waits for the code without a time limit, prints `Logged in as <account>`, and exits.
+  The `연결` button then calls `registerAntigravity(tokenId)`.
 
 Both registration paths verify the target HOME before saving:
 
@@ -228,19 +229,20 @@ Both registration paths verify the target HOME before saving:
 2. The read-only `agy -p "/usage" --output-format json` probe must succeed in that HOME; an
    "Authentication required" marker fails the call with sign-in guidance.
 3. The row is saved with `reauth_required = false`. A row waiting for login or deactivated by an auth
-   failure becomes active; a manually deactivated row stays inactive.
+   failure becomes active; a manually deactivated row stays inactive. The HOME's resident `agy acp`
+   process is released so the next request starts under the new login.
 
-The generic `addToken` rejects `provider = antigravity`. `removeToken` on a slot row deletes the slot
-directory with its login.
+The generic `addToken` rejects `provider = antigravity`. `removeToken` on a slot row releases that
+HOME's `agy acp` process, then deletes the slot directory with its login.
 
 Row semantics: `active`, `quota_threshold`, and `weight` behave as for other providers; the
 dispatcher routes across active accounts with smooth weighted round-robin. A proven sign-in failure
-during a probe or request records `reauth_required = true` through the shared auth-death path;
+during a probe or request (ACP `-32000` "Authentication required") records `reauth_required = true` through the shared auth-death path;
 reconnecting clears it. `QgridFrame.antigravityStatus()` returns the server-HOME CLI check, whether
 slots are enabled (`accountsEnabled`), and the login command for each slot row (`loginCommands`);
 row state comes from the token list and per-account quota from the usage API. The subscriber
 adds an account to the dispatcher pool on active INSERT/UPDATE and removes it on an inactive UPDATE
-or DELETE. With no active account requests fail with
+or DELETE; removal also stops the HOME's `agy acp` process when no other pooled account uses it. With no active account requests fail with
 `No active antigravity account; add or reconnect one in the dashboard (Tokens)`. Antigravity changes
 never reschedule the Anthropic keepalive.
 

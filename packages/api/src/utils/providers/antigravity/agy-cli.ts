@@ -9,8 +9,8 @@
  *  - HOME 을 넘기는 이상 자식은 운영자의 `~/.gemini/antigravity-cli/settings.json` 도 읽는다. 유료
  *    크레딧 폴백(useG1Credits)과 request-review 가 아닌 toolPermission 은 등록·생성 모두에서
  *    fail-closed 로 거부하고, permissions.allow 규칙은 경고로만 노출한다.
- *  - 미인증 상태의 `agy -p` 는 인증 URL 을 출력하고 대기한다(즉시 실패하지 않는다). 첫 출력에서
- *    "Authentication required" 를 보면 자식을 죽이고 재로그인 오류로 바꾼다.
+ *  - 미인증 상태의 `/usage` 프로브(`agy -p`)는 인증 URL 을 출력하고 대기한다(즉시 실패하지 않는다).
+ *    첫 출력에서 "Authentication required" 를 보면 자식을 죽이고 재로그인 오류로 바꾼다.
  */
 import {
   type ChildProcess,
@@ -265,7 +265,7 @@ export function checkAgySettings(settings: JsonObject | null): AgySettingsCheck 
 
   if (allowCount > 0) {
     warnings.push(
-      `permissions.allow has ${allowCount} rule(s); headless agy honors them — qgrid relies on the finish-only tool list and the tool-step abort`,
+      `permissions.allow has ${allowCount} rule(s); agy honors them — qgrid relies on the finish-only tool list and aborts the turn on any tool call`,
     );
   }
 

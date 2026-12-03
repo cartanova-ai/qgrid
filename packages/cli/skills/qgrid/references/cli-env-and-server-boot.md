@@ -13,7 +13,7 @@ When npm reports a newer `@cartanova/qgrid-cli`, including patch releases, the C
 The CLI checks runtime CLIs at startup and only warns when one is missing (it does not install them):
 
 - `claude` (Claude Code), required for Anthropic tokens. OpenAI and Grok tokens need no local CLI: qgrid calls their backends directly.
-- `agy` (Antigravity CLI), optional, for Antigravity accounts (`antigravity/local` or per-account slots). The server boots without it; the Antigravity dispatcher itself rejects a missing or older-than-minimum `agy` with an install or `agy update` hint.
+- `agy` (Antigravity CLI) 1.5.10 or newer, optional, for Antigravity accounts (`antigravity/local` or per-account slots). Generation uses its `agy acp` server. The server boots without it; the Antigravity dispatcher itself rejects a missing or older-than-minimum `agy` with an install or `agy update` hint.
 
 ## CLI database env vars
 
@@ -87,7 +87,7 @@ When helping a user set up qgrid locally, check for `QGRID_PROJECT_NAME` or conf
    2. Starts `TokenSubscriber` for LISTEN/NOTIFY plus periodic reconcile.
    3. Starts `OpenAIDispatcher` and `AnthropicDispatcher`.
    4. Constructs `GrokRefreshCoordinator`, `GrokMediaClient`, and `GrokVoiceClient`, injects them into `GrokDispatcher`, starts it, then reconciles Grok tokens (`packages/api/src/sonamu.config.ts`).
-   5. Starts `AntigravityDispatcher`, which loads the active antigravity rows into its account pool, sweeps stale `qgrid-*` agent files, and checks `agy` for the server process HOME in the background (no `/usage` probe at startup).
+   5. Starts `AntigravityDispatcher`, which loads the active antigravity rows into its account pool, sweeps stale `qgrid-*` agent directories (keeping the `qgrid-acp` base agent), and checks `agy` for the server process HOME in the background (no `/usage` probe and no `agy acp` spawn at startup; each account's resident `agy acp` process starts on its first request and stops with the server).
    6. Logs server URL and provider readiness counts.
 
 On shutdown, it stops provider dispatchers and the token subscriber.

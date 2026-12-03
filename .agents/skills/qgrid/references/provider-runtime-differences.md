@@ -29,26 +29,26 @@ Use this reference when comparing OpenAI, Anthropic, Grok, and Antigravity behav
 
 ## Antigravity via agy
 
-The fourth route shares the Anthropic cold-only shape (fresh spawn, full-history replay, schema
-contract as system text, no coordinate replay) but differs in these ways. Details live in
+The fourth route shares the Anthropic cold-only shape (full-history replay, schema contract as
+system text, no coordinate replay) but runs on a resident process and differs in these ways. Details live in
 `antigravity-agy-runtime.md`.
 
 | Topic | Antigravity via agy |
 |---|---|
-| Process lifetime | Fresh `agy --print= --input-format stream-json` process per request |
+| Process lifetime | One resident `agy acp --agent qgrid-acp` process per account HOME (lazy spawn, respawned on the next request after exit); one ACP session per request, closed afterwards |
 | Registration | One row per account; each is an `agy` login in its own HOME (`antigravity/local` = server process HOME, `antigravity/<name>` = slot under `QGRID_ANTIGRAVITY_HOME_DIR`); no secret in qgrid |
 | Token selection | Smooth weighted round-robin over active accounts that pass the per-account CLI/settings and quota gates, as on Anthropic; `tokenName` targets one account without touching weighted state |
-| Model routing | `antigravity/<base slug>`; qgrid sends base slug + `--effort` (never the `-low/-medium/-high` slug) |
+| Model routing | `antigravity/<base slug>`; qgrid sets the session `model` to the base slug and `thought_level` to the effort (never the `-low/-medium/-high` slug), and checks both echoed values |
 | Effort vocabulary | Per-model table (`gemini-4-hydrogen`: `low`, `medium`, `high`, `xhigh`); anything else is rejected, not dropped |
 | Unsupported options | `verbosity`, `reasoningSummary`, `serviceTier`, image generation, `webSearch`, `thinking: false` fail with 400 |
-| System prompt | Per-request agent file in the isolated cwd's `.agents/agents/qgrid-<uuid>/agent.md` (`tools: [finish]`, `inheritCustomizations: false`, `excludeDefaultComponents: true`) |
-| Built-in tools | Not disableable; prompt is sent only after `init.permission_mode = request-review`, and any `step_type: "tool"` event aborts the request |
+| System prompt | Caller system appended per session through `session/new` `_meta.antigravity.systemPrompt.append`; the fixed base agent `.agents/agents/qgrid-acp/agent.md` in the isolated cwd holds only the no-tools preamble (`tools: [finish]`, `inheritCustomizations: false`, `excludeDefaultComponents: true`) |
+| Built-in tools | Removed by the base agent; any `tool_call`/`tool_call_update` update or `session/request_permission` aborts the request (permission requests are always cancelled) |
 | Structured output | Prompt contract only; `--json-schema` is not used (permission gate denies the result tool) |
-| Usage | `inputTokens = input_tokens + cache_read_tokens`, `cachedInputTokens = cache_read_tokens`, reasoning = `thinking_tokens`, no cache write |
+| Usage | ACP `inputTokens` and `cachedReadTokens` are disjoint: standard input = their sum, `cachedInputTokens = cachedReadTokens`, reasoning = `thoughtTokens`, no cache write |
 | Quota | Per-account `/usage` Gemini buckets (weekly on the tested account), most-used bucket gates and is shown as the single 7d row, 60-second cache per HOME |
 | Cost source | qgrid price table (public Gemini API prices), `pricing_table` |
-| Settings | `useG1Credits: true` or `toolPermission ≠ request-review` in the account HOME's `~/.gemini/antigravity-cli/settings.json` fails registration and generation for that account closed; `permissions.allow` warns |
-| Cancellation | Abort/timeout kills the child and deletes the agent file |
+| Settings | `agy acp` has no `--settings`, so the account HOME's `~/.gemini/antigravity-cli/settings.json` gate is the only defense: `useG1Credits: true` or `toolPermission ≠ request-review` fails registration and generation for that account closed; `permissions.allow` warns |
+| Cancellation | Abort/timeout sends `session/cancel`; the process stays up for other sessions |
 | Image input/output | Text only; the SDK drops user images with a warning and image generation is rejected |
 
 ## Routing contract

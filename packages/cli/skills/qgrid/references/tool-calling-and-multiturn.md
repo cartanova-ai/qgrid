@@ -276,8 +276,8 @@ Anthropic/Claude Code:
 
 Antigravity/agy:
 
-- Same text contract as Anthropic: the envelope is appended to the agent body (system channel), the reply is fence-stripped and decoded by `parseEnvelope`.
-- `--json-schema` is not used and Antigravity's own tools are never exposed; a tool step from the CLI aborts the request.
+- Same text contract as Anthropic: the envelope is appended to the caller system prompt, which reaches agy through the ACP session `_meta` system-prompt append; the reply is fence-stripped and decoded by `parseEnvelope`.
+- `--json-schema` is not used and Antigravity's own tools are never exposed; an ACP `tool_call` or permission request aborts the request.
 
 In every provider, native provider tools are not the public abstraction. The public abstraction is AI SDK tools plus qgrid structured-output emulation.
 
