@@ -74,7 +74,8 @@ Language-model `providerOptions.qgrid` supports:
   match it to the model (`anthropic/yds` with `anthropic/*`, for example). Missing, inactive, or
   over-threshold targets fail without falling back to another token. An explicitly empty value is
   rejected by the SDK before transport; omission keeps weighted round-robin routing. On
-  `antigravity/*` the only valid value is `antigravity/local`.
+  `antigravity/*` any active Antigravity account name is valid (`antigravity/local`,
+  `antigravity/<name>`).
 - `logger`: request-log switch. Omitted or `true` is the default and enables qgrid logging; `false` guarantees that generation creates zero qgrid request-log rows.
 - `sessionKey`: source for model-scoped opaque OpenAI prompt-cache affinity. Disabled for Anthropic and Antigravity models (both are fresh-spawn, cold-only routes).
 - `thinking`: optional boolean for both providers. Omission preserves existing model behavior. True enables thinking with the normal request effort → config `defaultEffort` → default resolution; it does not guarantee thinking tokens on every response. False ignores both efforts, including in request logging, and rejects unsupported or unverified model/runtime combinations. Generate, stream, tool continuation, and structured output carry the same boolean. Update SDK and server together: older servers can ignore the field. No `defaultThinking` or public `effort: "none"` is exposed. Haiku/Sonnet 5.5 off requires Claude Code >=2.1.295; Sonnet uses `between_tools` and may retain thinking blocks between tools.

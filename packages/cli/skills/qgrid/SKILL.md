@@ -21,7 +21,7 @@ Before changing code, identify the affected path:
 - OpenAI direct transport, permits, routing, cache affinity, OAuth, or quota behavior: read `references/openai-codex-runtime.md`.
 - Adding an OpenAI model, its pricing, or reasoning levels: follow the model-addition checklist in `references/openai-codex-runtime.md`.
 - Anthropic models or Claude Code spawn/stream-json behavior: read `references/anthropic-claude-code-runtime.md`.
-- Antigravity (`antigravity/*`) models, `agy` spawn/agent-file/stream-json behavior, or the singleton registration: read `references/antigravity-agy-runtime.md`.
+- Antigravity (`antigravity/*`) models, `agy` spawn/agent-file/stream-json behavior, or account registration and HOME slots: read `references/antigravity-agy-runtime.md`.
 - Grok fingerprinting, OAuth, quota routing, media, voice, or retry behavior: read `references/grok-runtime.md`.
 - Token registration, OAuth, token sync, active/inactive behavior, quota thresholds, or weighted token routing: read `references/token-auth-quota-lifecycle.md`.
 - Provider comparisons, routing, or cross-provider bugs: read `references/provider-runtime-differences.md`.
@@ -51,7 +51,7 @@ Request logging is enabled by default. Use `providerOptions.qgrid.logger: false`
 - The old v1 SDK package (`packages/sdk`, `@cartanova/qgrid-sdk`) has been removed from the repository. It survives only as a deprecated npm artifact (1.9.0); do not resurrect it or write new code against it.
 - Let the server infer single-turn versus tool-run request-log lifecycle. Do not recreate caller-selected logging modes in the SDK or API examples.
 - Route provider models by prefix: `openai/*` goes to the OpenAI Codex runtime, `anthropic/*` goes to the Anthropic Claude Code runtime, `antigravity/*` goes to the Antigravity agy runtime. Prefix-less model fallback is not implemented.
-- Antigravity is a single host-local registration (`antigravity/local`) backed by the server host's `agy` Keychain sign-in. Never store, scrape, or forward Antigravity OAuth tokens, never pass `--dangerously-skip-permissions` or `--json-schema` to `agy`, and never auto-install or upgrade `agy`.
+- Antigravity accounts are `agy` logins in separate HOMEs on the server host: `antigravity/local` uses the server process HOME, and `antigravity/<name>` uses a slot under `QGRID_ANTIGRAVITY_HOME_DIR`. qgrid stores only the slot path. Never store, read, copy, or forward Antigravity OAuth tokens or login files, never pass `--dangerously-skip-permissions` or `--json-schema` to `agy`, and never auto-install or upgrade `agy`.
 - Treat Fable (5 and 5.1) safety fallback as upstream Claude Code behavior, not qgrid routing: a classifier refusal can retry on Opus 5 or Opus 4.8 depending on refusal category. Do not add a second qgrid retry. Preserve requested Fable versus actual serving Opus, fallback history, and provider-reported cost; a fresh Claude Code process means the fallback is not sticky across qgrid requests.
 - Treat dashboard work as Sonamu API/model/generated-client/web work, not isolated frontend work.
 - Prefer `getPuri()` for Sonamu model queries. Treat `getDB()` as a legacy escape hatch only when Puri cannot express the required query. Inside `@transactional` methods, all participating queries must use `getPuri()`; `getDB()` does not reuse Sonamu's ambient transaction connection.

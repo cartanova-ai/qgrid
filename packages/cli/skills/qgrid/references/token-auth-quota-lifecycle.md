@@ -10,7 +10,7 @@ Use this reference before changing token storage, OAuth flows, token activation,
 - Anthropic OAuth flow
 - OpenAI OAuth and refresh flow
 - Grok OAuth, refresh, and quota flow
-- Antigravity singleton registration
+- Antigravity account registration
 - Token sync and reconcile
 - Provider runtime consequences
 - Quota threshold semantics
@@ -47,7 +47,7 @@ On creation, the database defaults `reauth_required = false`; `TokenModel.save` 
 
 Account re-login reads, deletes, and replaces matching token rows in one explicit Puri transaction. A failed insert rolls back deletion. The oldest matching row supplies quota threshold (including null), weight, and dashboard order unless the caller explicitly supplies them; keepalive stays enabled if any replaced row enabled it. The new login still receives a new ID and resets active/reauth state. Internal full-pool reads use unlimited list mode rather than a 100-row page.
 
-Dashboard credential previews must tolerate legacy credentials without `accessToken`. System-keychain credentials, including a remaining Antigravity row, display `System Keychain` rather than crashing on `.length`. This 2.9.8 display fix neither deletes legacy rows nor enables Antigravity provider execution.
+Dashboard credential previews must tolerate credentials without `accessToken` rather than crashing on `.length`. Antigravity rows have none: `agy-home` rows display `agy login slot` and `system-keychain` rows display `host agy login` (`packages/web/src/lib/token-label.ts`).
 
 OpenAI credentials:
 
@@ -92,12 +92,11 @@ Grok credentials (`packages/api/src/utils/providers/grok/grok-types.ts`):
 }
 ```
 
-Antigravity credentials (no secret; the login lives in the server host's `agy` Keychain):
+Antigravity credentials (no secret; the login lives in the `agy` HOME the row points at):
 
 ```ts
-{
-  authSource: "system-keychain";
-}
+| { authSource: "system-keychain" } // server process HOME, fixed row antigravity/local
+| { authSource: "agy-home"; slot: string } // UUID slot under QGRID_ANTIGRAVITY_HOME_DIR
 ```
 
 Duplicate account replacement is account-identifier based (`packages/api/src/application/token/token.model.ts`):
@@ -105,6 +104,7 @@ Duplicate account replacement is account-identifier based (`packages/api/src/app
 - OpenAI: `credentials.accountId`.
 - Anthropic: `credentials.accountUuid`.
 - Grok: `credentials.userId`.
+- Antigravity: `credentials.slot` (agy exposes no account identifier; the host-login row has no slot).
 
 ## Token APIs
 
@@ -203,39 +203,51 @@ Quota and spending controls use two proxy reads (`grok-quota.ts`, `grok-dispatch
 
 The observed weekly billing window begins at subscription start, not a calendar boundary (`docs/diagnosis/2026-10-16-grok-live-probe.md`). Quota exhaustion blocks only the affected request class until period end (one-hour fallback); a fresh below-threshold billing read clears blocks (`grok-dispatcher.ts`).
 
-## Antigravity Singleton Registration
+## Antigravity Account Registration
 
-Antigravity has no OAuth flow in qgrid. The operator signs into `agy` on the server host, then the
-dashboard's "Register Antigravity" calls `QgridFrame.registerAntigravity()`:
+Antigravity has no OAuth flow in qgrid. Each account is an `agy` login in its own HOME; qgrid stores
+only the location. Two credential shapes exist:
+
+- The host login (`system-keychain`): the server process HOME, kept as the fixed row
+  `antigravity/local`. The operator signs into `agy` on the host, then the dashboard's "Register
+  Antigravity (this host)" calls `QgridFrame.registerAntigravity()` with no arguments, which creates
+  or reconnects that row. It cannot be renamed.
+- Account slots (`agy-home`): enabled only when `QGRID_ANTIGRAVITY_HOME_DIR` is set (the release image
+  sets it; macOS hosts leave it unset because a changed HOME bypasses the Keychain login). The
+  dashboard's "Add Antigravity account" calls `QgridFrame.addAntigravityAccount(name)`, which creates
+  a `0700` slot directory and an inactive row `antigravity/<name>` with `reauth_required = true`, and
+  returns `{ tokenId, loginCommand }`. The operator runs `env HOME=<slot home> agy -p /usage` on the
+  server with a TTY (Docker: `docker exec -it <container> ...`), opens the URL, and pastes the code
+  within 60 seconds. The `연결` button then calls `registerAntigravity(tokenId)`.
+
+Both registration paths verify the target HOME before saving:
 
 1. `agy --version` must be present and at least the minimum version (no auto-install or upgrade), and
-   the host's `~/.gemini/antigravity-cli/settings.json` must not set `useG1Credits: true` or a
+   that HOME's `~/.gemini/antigravity-cli/settings.json` must not set `useG1Credits: true` or a
    `toolPermission` other than `request-review` (fail-closed; `permissions.allow` only warns).
-2. The read-only `agy -p "/usage" --output-format json` probe must succeed; an "Authentication
-   required" marker means the host is not signed in and the call fails with re-login guidance.
-3. No stray active `antigravity/*` row may exist (400 naming the rows) — registration never papers
-   over an invariant violation.
-4. The fixed row `(antigravity, antigravity/local)` is created, or updated in place with
-   `reauth_required = false` when it already exists ("reconnect"). The `(provider, name)` unique
-   index makes a second row with that name impossible; the generic `addToken` rejects
-   `provider = antigravity` and `updateToken` rejects renaming the row, so the singleton holds on
-   every write path.
+2. The read-only `agy -p "/usage" --output-format json` probe must succeed in that HOME; an
+   "Authentication required" marker fails the call with sign-in guidance.
+3. The row is saved with `reauth_required = false`. A row waiting for login or deactivated by an auth
+   failure becomes active; a manually deactivated row stays inactive.
 
-Row semantics: `active` and `quota_threshold` behave as for other providers; `weight` has no
-routing meaning; the name is not editable. The account-identity key for this provider is
-`authSource`, which every row shares, so the singleton is also the dedup key. A proven sign-in
-failure during a probe or request records `reauth_required = true` through the shared auth-death
-path; reconnecting clears it. `QgridFrame.antigravityStatus()` exposes live CLI/settings, sign-in,
-and quota state plus any `invalidReason` for the dashboard card; row state comes from the token
-list. The subscriber replaces the dispatcher's single registration on active INSERT/UPDATE and
-clears it on an inactive UPDATE or DELETE, so a missing and an inactive row produce the same
-`No active antigravity/local registration` error; more than one active row or a non-canonical
-active name makes the dispatcher fail closed until reconcile sees a valid set. Antigravity changes
+The generic `addToken` rejects `provider = antigravity`. `removeToken` on a slot row deletes the slot
+directory with its login.
+
+Row semantics: `active`, `quota_threshold`, and `weight` behave as for other providers; the
+dispatcher routes across active accounts with smooth weighted round-robin. A proven sign-in failure
+during a probe or request records `reauth_required = true` through the shared auth-death path;
+reconnecting clears it. `QgridFrame.antigravityStatus()` returns the server-HOME CLI check, whether
+slots are enabled (`accountsEnabled`), and the login command for each slot row (`loginCommands`);
+row state comes from the token list and per-account quota from the usage API. The subscriber
+adds an account to the dispatcher pool on active INSERT/UPDATE and removes it on an inactive UPDATE
+or DELETE. With no active account requests fail with
+`No active antigravity account; add or reconnect one in the dashboard (Tokens)`. Antigravity changes
 never reschedule the Anthropic keepalive.
 
-Quota threshold uses every Gemini bucket from `/usage` (`100 - remaining%` of the most-used
-bucket; weekly on the tested account), cached 60 seconds. Lookup failure is fail-open; a sign-in
-failure from the probe is fail-closed, and CLI problems are rejected earlier by the CLI check. See
+Quota threshold uses every Gemini bucket from that account's `/usage` (`100 - remaining%` of the
+most-used bucket; weekly on the tested account), cached 60 seconds per HOME. Lookup failure is
+fail-open; a sign-in failure from the probe excludes the account and marks it `reauth_required`, and
+CLI problems are rejected earlier by the per-HOME CLI check. See
 `antigravity-agy-runtime.md` for the full runtime contract.
 
 ## Token Sync And Reconcile
@@ -342,7 +354,7 @@ When a refresh fails in a way that only re-login can fix, qgrid removes the toke
 
 `tokenName` addresses one exact token instead of letting the router choose. It is resolved at the qgrid frame boundary into the dispatcher's existing `preferredTokenId`, so dispatchers stay provider-neutral and no second targeting contract exists.
 
-- Resolution requires an active token matching both provider and name. The provider is read from the name prefix (`anthropic/yds`), and `tokens` carries a `(provider, name)` unique index so the address is unambiguous. For Antigravity only `antigravity/local` is a valid address; any other `antigravity/...` name is rejected instead of ignored.
+- Resolution requires an active token matching both provider and name. The provider is read from the name prefix (`anthropic/yds`), and `tokens` carries a `(provider, name)` unique index so the address is unambiguous. For Antigravity any active account name is valid (`antigravity/local` or `antigravity/<name>`).
 - A targeted request never falls back. Missing, inactive, or over-threshold targets fail rather than silently serving from another account — the whole point of addressing a token is that the answer comes from that account.
 - Targeted selection does not consume weighted round-robin state. Without that guarantee, background targeting such as keepalive would skew the token distribution of ordinary traffic.
 - Targeting is distinct from cache affinity. Affinity sets `preferredTokenId` as a preference and still falls back when the token is ineligible; explicit targeting adds `requirePreferredToken` so the same field becomes strict. The Anthropic path only ever receives explicit targeting — affinity coordinates are not forwarded there, so making it strict cannot break affinity behavior.

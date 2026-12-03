@@ -13,7 +13,7 @@ When npm reports a newer `@cartanova/qgrid-cli`, including patch releases, the C
 The CLI checks runtime CLIs at startup and only warns when one is missing (it does not install them):
 
 - `claude` (Claude Code), required for Anthropic tokens. OpenAI and Grok tokens need no local CLI: qgrid calls their backends directly.
-- `agy` (Antigravity CLI), optional, for the `antigravity/local` registration. The server boots without it; the Antigravity dispatcher itself rejects a missing or older-than-minimum `agy` with an install or `agy update` hint.
+- `agy` (Antigravity CLI), optional, for Antigravity accounts (`antigravity/local` or per-account slots). The server boots without it; the Antigravity dispatcher itself rejects a missing or older-than-minimum `agy` with an install or `agy update` hint.
 
 ## CLI database env vars
 
@@ -70,6 +70,7 @@ When helping a user set up qgrid locally, check for `QGRID_PROJECT_NAME` or conf
 | `QGRID_OPENAI_AUTOSCALE` / `QGRID_OPENAI_MIN_WORKERS_PER_TOKEN` / `QGRID_OPENAI_MAX_WORKERS_PER_TOKEN` / `QGRID_OPENAI_PERMITS_PER_TOKEN` | ignored | Removed. OpenAI requests run uncapped like Anthropic (stateless per-request execution); setting these has no effect. |
 | `QGRID_GROK_MAX_INFLIGHT_PER_TOKEN` | unset (uncapped) | Optional positive-integer per-account Grok cap. Accounts at the cap are excluded from selection rather than queued. Invalid values are ignored with a warning (`packages/api/src/utils/providers/grok/grok-dispatcher.ts`). |
 | `QGRID_GROK_LIVE_TOKEN_ID` | unset | Reserved token-row selector for opt-in Grok live tests. Keep it unset in CI and ordinary server runs. The live-test gate is specified in `docs/plans/2026-10-16-grok-provider-integration-plan.md` §7; no current server runtime behavior reads it. |
+| `QGRID_ANTIGRAVITY_HOME_DIR` | unset; the release Docker image sets `/home/node/.qgrid/antigravity` | Base directory for per-account Antigravity HOME slots (`<dir>/<slot>`, each `0700`, holding that account's `agy` login). Unset disables `addAntigravityAccount` and skips slot rows; only the host login `antigravity/local` works. Must be a persistent volume in containers. Leave unset on macOS, where a changed HOME bypasses the Keychain login (`antigravity-agy-runtime.md`). |
 | `QGRID_TOKEN_WINDOW_KEEPALIVE_ENABLED` | off | Marks this instance as the Anthropic 5-hour window keepalive runner (2.8.0, `ea7feb3`). Only the literal `true` enables it; set it on exactly one instance per shared DB so developer instances do not fire duplicates. Two more gates apply: the global setting `qgrid.tokenWindowKeepaliveEnabled` (`false` turns everything off; changing it reschedules immediately) and the per-token `tokens.keepalive_enabled` flag (default `false`, dashboard settings-panel toggle). In 2.7.6 this env was a default-on global switch with no per-token opt-in. |
 | `MAX_STRUCTURED_OUTPUT_RETRIES` | `1` for structured Anthropic streaming calls | Claude Code structured-output retry count for streaming only, clamped to at least 1 by qgrid. Non-streaming `generate` leaves the variable unset and uses Claude Code's default retry budget. |
 
@@ -86,7 +87,7 @@ When helping a user set up qgrid locally, check for `QGRID_PROJECT_NAME` or conf
    2. Starts `TokenSubscriber` for LISTEN/NOTIFY plus periodic reconcile.
    3. Starts `OpenAIDispatcher` and `AnthropicDispatcher`.
    4. Constructs `GrokRefreshCoordinator`, `GrokMediaClient`, and `GrokVoiceClient`, injects them into `GrokDispatcher`, starts it, then reconciles Grok tokens (`packages/api/src/sonamu.config.ts`).
-   5. Starts `AntigravityDispatcher`, which loads the `antigravity/local` row, sweeps stale `qgrid-*` agent files, and checks `agy` in the background.
+   5. Starts `AntigravityDispatcher`, which loads the active antigravity rows into its account pool, sweeps stale `qgrid-*` agent files, and checks `agy` for the server process HOME in the background (no `/usage` probe at startup).
    6. Logs server URL and provider readiness counts.
 
 On shutdown, it stops provider dispatchers and the token subscriber.
