@@ -108,8 +108,9 @@ export class AgyLoginSessions {
       if (output.length < OUTPUT_CAP) output += chunk.toString();
     };
 
+    // agy 는 안내와 결과를 stdout 에 쓴다. stderr 는 비우기만 해서 URL 줄에 섞이지 않게 한다.
     child.stdout?.on("data", append);
-    child.stderr?.on("data", append);
+    child.stderr?.resume();
     this.starting.set(tokenId, child);
 
     const exited = new Promise<number | null>((resolve) => {
@@ -332,7 +333,6 @@ function waitForLoginUrl(
       settled = true;
       clearTimeout(timer);
       child.stdout?.off("data", check);
-      child.stderr?.off("data", check);
       fn();
     };
 
@@ -355,7 +355,6 @@ function waitForLoginUrl(
 
     child.once("error", (e) => settle(() => reject(startError(e))));
     child.stdout?.on("data", check);
-    child.stderr?.on("data", check);
     void exited.then((code) =>
       settle(() =>
         reject(
