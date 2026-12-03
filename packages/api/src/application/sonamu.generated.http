@@ -585,7 +585,18 @@ Content-Type: application/json
 POST {{baseUrl}}/api/qgrid/registerAntigravity
 Content-Type: application/json
 
-{}
+{
+  "tokenId": 0
+}
+
+###
+
+POST {{baseUrl}}/api/qgrid/addAntigravityAccount
+Content-Type: application/json
+
+{
+  "name": "NAME"
+}
 
 ###
 

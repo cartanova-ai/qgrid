@@ -29,11 +29,12 @@ import {
   ANTIGRAVITY_CWD,
   ANTIGRAVITY_MIN_AGY_VERSION,
   ANTIGRAVITY_REQUIRED_PERMISSION_MODE,
-  ANTIGRAVITY_TOKEN_NAME,
 } from "./antigravity-constants";
 
 export const AGY_AUTH_REQUIRED_MARKER = "Authentication required";
-export const ANTIGRAVITY_AUTH_REQUIRED_MESSAGE = `agy is not signed in on this host; run \`agy\` interactively to sign in, then reconnect ${ANTIGRAVITY_TOKEN_NAME}`;
+
+export const ANTIGRAVITY_AUTH_REQUIRED_MESSAGE =
+  "agy is not signed in for this account; sign in with `agy` on the server host (see the dashboard's login command), then reconnect";
 
 export const ANTIGRAVITY_CLI_INSTALL_HINT =
   "install the Antigravity CLI (https://antigravity.google/docs/cli) so `agy` is on PATH";
@@ -76,7 +77,11 @@ const CHILD_ENV_KEYS = [
   "XDG_RUNTIME_DIR",
 ] as const;
 
-export function agyChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+/** `home` 을 주면 그 계정 슬롯의 로그인·settings.json 을 쓰도록 HOME 을 바꾼다. */
+export function agyChildEnv(
+  base: NodeJS.ProcessEnv = process.env,
+  home?: string,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
 
   for (const key of CHILD_ENV_KEYS) {
@@ -84,6 +89,8 @@ export function agyChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
 
     if (value !== undefined) env[key] = value;
   }
+
+  if (home !== undefined) env.HOME = home;
 
   return env;
 }
@@ -271,7 +278,9 @@ export interface CheckAgyCliDeps {
   command?: string;
   timeoutMs?: number;
   minVersion?: string;
-  /** 테스트용. 기본은 운영자 HOME 의 settings.json. */
+  /** 계정 슬롯 HOME. 없으면 서버 프로세스 HOME. settings.json 게이트도 이 HOME 기준이다. */
+  home?: string;
+  /** 테스트용. 기본은 `home` 의 settings.json. */
   settingsPath?: string;
 }
 
@@ -286,7 +295,9 @@ export function checkAgyCli(deps: CheckAgyCliDeps = {}): Promise<AgyCliCheck> {
 
   const settingsGate = (): AgySettingsCheck => {
     try {
-      return checkAgySettings(readAgySettings(deps.settingsPath));
+      return checkAgySettings(
+        readAgySettings(deps.settingsPath ?? agySettingsPath(deps.home ?? homedir())),
+      );
     } catch (e) {
       return {
         unsafe: [`${ANTIGRAVITY_SETTINGS_DISPLAY_PATH} could not be parsed: ${errorMessage(e)}`],
@@ -299,7 +310,11 @@ export function checkAgyCli(deps: CheckAgyCliDeps = {}): Promise<AgyCliCheck> {
     execFile(
       command,
       ["--version"],
-      { env: deps.env ?? agyChildEnv(), timeout: deps.timeoutMs ?? 10_000, encoding: "utf8" },
+      {
+        env: deps.env ?? agyChildEnv(process.env, deps.home),
+        timeout: deps.timeoutMs ?? 10_000,
+        encoding: "utf8",
+      },
       (error, stdout) => {
         if (error) {
           const reason = isSpawnMissingError(error)
@@ -461,6 +476,8 @@ export function utilizationPctFromBucket(bucket: AgyUsageBucket): number {
 
 export interface ProbeAgyUsageDeps {
   spawn?: typeof nodeSpawn;
+  /** 계정 슬롯 HOME. 없으면 서버 프로세스 HOME. */
+  home?: string;
   env?: NodeJS.ProcessEnv;
   command?: string;
   cwd?: string;
@@ -479,7 +496,7 @@ export function probeAgyUsage(deps: ProbeAgyUsageDeps = {}): Promise<AgyUsageSna
   const command = deps.command ?? ANTIGRAVITY_AGY_COMMAND;
   const timeoutMs = deps.timeoutMs ?? 30_000;
   const cwd = ensureAntigravityCwd(deps.cwd);
-  const env = deps.env ?? agyChildEnv();
+  const env = deps.env ?? agyChildEnv(process.env, deps.home);
 
   return new Promise((resolve, reject) => {
     let child: ChildProcess;

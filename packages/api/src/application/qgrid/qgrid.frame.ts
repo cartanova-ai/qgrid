@@ -32,6 +32,12 @@ import {
   ANTIGRAVITY_WEEKLY_WINDOW_MINS,
 } from "../../utils/providers/antigravity/antigravity-constants";
 import {
+  antigravityHomeBase,
+  createAntigravitySlot,
+  removeAntigravitySlot,
+  resolveAntigravityHome,
+} from "../../utils/providers/antigravity/antigravity-home";
+import {
   invalidateAntigravityQuota,
   readAntigravityQuota,
 } from "../../utils/providers/antigravity/antigravity-quota";
@@ -140,7 +146,7 @@ type RefreshableToken = Pick<TokenSubsetA, "id" | "name" | "provider" | "credent
 
 import { TokenModel, type TokenUpdateFields } from "../token/token.model";
 import {
-  type AntigravityCredentials,
+  AntigravityCredentials,
   GrokCredentials as StoredGrokCredentials,
   TokenCredentials,
   type TokenSaveParams,
@@ -173,6 +179,7 @@ import {
 } from "./qgrid.dispatcher";
 import {
   type QueryInput,
+  type AntigravityAccountCreated,
   type AntigravityRegisterResult,
   type AntigravityStatusResponse,
   type AppendStepInput,
@@ -2079,7 +2086,7 @@ class QgridFrameClass extends BaseFrameClass {
     if (provider === ANTIGRAVITY_PROVIDER) {
       throw new BadRequestException(
         SD("error.detail")(
-          "antigravity is registered through registerAntigravity (host agy sign-in), not addToken",
+          "antigravity accounts are added through addAntigravityAccount or registerAntigravity, not addToken",
         ),
       );
     }
@@ -2131,11 +2138,12 @@ class QgridFrameClass extends BaseFrameClass {
 
     if (Object.keys(patch).length === 0) return { updated: false };
 
-    // antigravity/local 은 이름이 싱글턴 키라 바꿀 수 없다.
+    // 호스트 로그인 행(antigravity/local)은 registerAntigravity 가 이름으로 찾으므로 바꿀 수 없다.
     const existing = await TokenModel.findOne("A", { id });
 
     if (
       existing?.provider === ANTIGRAVITY_PROVIDER &&
+      existing.name === ANTIGRAVITY_TOKEN_NAME &&
       name !== undefined &&
       name !== ANTIGRAVITY_TOKEN_NAME
     ) {
@@ -2155,6 +2163,21 @@ class QgridFrameClass extends BaseFrameClass {
 
     if (!entry) return { removed: false };
     await TokenModel.del([entry.id]);
+
+    // 계정 슬롯의 agy 로그인도 함께 지운다. 남겨 두면 행 없이 로그인 파일만 남는다.
+    if (entry.provider === ANTIGRAVITY_PROVIDER) {
+      const credentials = AntigravityCredentials.safeParse(entry.credentials);
+
+      if (credentials.success) {
+        try {
+          removeAntigravitySlot(credentials.data);
+        } catch (e) {
+          logger.warn(
+            `failed to remove antigravity login slot of ${entry.name}: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      }
+    }
 
     return { removed: true };
   }
@@ -2176,47 +2199,45 @@ class QgridFrameClass extends BaseFrameClass {
   }
 
   /**
-   * 서버 호스트의 현재 `agy` 로그인을 qgrid 등록 행으로 저장한다. addToken 을 쓰지 않는 전용 경로:
-   * CLI 존재/버전 → 읽기 전용 `/usage` 로 로그인 확인 → 고정 행 `antigravity/local` upsert.
-   * 두 번째 호출은 재연결(같은 행 갱신, reauth_required 해제)이며 새 로그인이 아니다.
+   * `agy` 로그인을 확인해 행을 켠다. addToken 을 쓰지 않는 전용 경로: CLI 존재/버전 → 읽기 전용
+   * `/usage` 로 로그인 확인 → 행 갱신.
+   *  - tokenId 가 있으면 그 행(계정 슬롯 또는 호스트 로그인)을 재연결한다.
+   *  - 없으면 서버 프로세스 HOME 의 로그인을 고정 행 `antigravity/local` 로 등록·재연결한다.
    */
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
-  async registerAntigravity(): Promise<AntigravityRegisterResult> {
-    const cli = await checkAgyCli();
+  async registerAntigravity(tokenId?: number): Promise<AntigravityRegisterResult> {
+    if (tokenId !== undefined) {
+      const row = await TokenModel.findOne("A", { id: tokenId });
+      const credentials = AntigravityCredentials.safeParse(row?.credentials);
 
-    if (cli.kind !== "ok") {
-      throw new BadRequestException(
-        SD("error.detail")(agyCliCheckToError(cli)?.message ?? "agy CLI unavailable"),
-      );
-    }
+      if (!row || row.provider !== ANTIGRAVITY_PROVIDER || !credentials.success) {
+        throw new BadRequestException(
+          SD("error.detail")(`antigravity token ${tokenId} does not exist`),
+        );
+      }
 
-    try {
-      await probeAgyUsage();
-    } catch (e) {
-      const message =
-        e instanceof AntigravityAuthRequiredError
-          ? e.message
-          : `agy account verification failed: ${e instanceof Error ? e.message : String(e)}`;
+      await verifyAntigravityLogin(antigravityHomeOrBadRequest(credentials.data));
 
-      throw new BadRequestException(SD("error.detail")(message));
-    }
+      const reconnect: TokenSaveParams = {
+        id: row.id,
+        provider: ANTIGRAVITY_PROVIDER,
+        credentials: credentials.data,
+        name: row.name,
+        reauth_required: false,
+      };
 
-    invalidateAntigravityQuota();
+      // 로그인 대기·인증 만료로 꺼진 행은 다시 켠다. 수동 비활성 행은 그대로 둔다.
+      if (row.reauth_required) reconnect.active = true;
 
-    // 고정 이름이 아닌 active antigravity 행이 있으면 dispatcher 가 fail-closed 상태다. 등록으로 덮지 않고 알린다.
-    const strays = (await TokenModel.findActiveByProvider("A", ANTIGRAVITY_PROVIDER)).filter(
-      (row) => row.name !== ANTIGRAVITY_TOKEN_NAME,
-    );
+      await TokenModel.save([reconnect]);
+      logger.info(`antigravity account reconnected (id=${row.id})`);
+      notifyTokenAdded(row.name, ANTIGRAVITY_PROVIDER);
 
-    if (strays.length > 0) {
-      throw new BadRequestException(
-        SD("error.detail")(
-          `remove stray active antigravity token row(s) first: ${strays.map((r) => r.name).join(", ")} (only ${ANTIGRAVITY_TOKEN_NAME} may exist)`,
-        ),
-      );
+      return { reconnected: true };
     }
 
     const credentials: AntigravityCredentials = { authSource: "system-keychain" };
+    await verifyAntigravityLogin(resolveAntigravityHome(credentials));
 
     const existing = await TokenModel.findByProviderAndName(
       "A",
@@ -2238,31 +2259,101 @@ class QgridFrameClass extends BaseFrameClass {
       if (existing.reauth_required) reconnect.active = true;
 
       await TokenModel.save([reconnect]);
-      logger.info(`antigravity registration reconnected (id=${existing.id}, agy ${cli.version})`);
+      logger.info(`antigravity host login reconnected (id=${existing.id})`);
       notifyTokenAdded(ANTIGRAVITY_TOKEN_NAME, ANTIGRAVITY_PROVIDER);
 
       return { reconnected: true };
     }
 
-    const [tokenId] = await TokenModel.save([
+    const [newId] = await TokenModel.save([
       { provider: ANTIGRAVITY_PROVIDER, credentials, name: ANTIGRAVITY_TOKEN_NAME },
     ]);
 
-    logger.info(`antigravity registration created (id=${tokenId}, agy ${cli.version})`);
+    logger.info(`antigravity host login registered (id=${newId})`);
     notifyTokenAdded(ANTIGRAVITY_TOKEN_NAME, ANTIGRAVITY_PROVIDER);
 
     return { reconnected: false };
   }
 
-  /** 대시보드 Antigravity 카드용 — 서버 호스트 CLI/로그인/quota 라이브 상태(60초 캐시). */
+  /**
+   * 계정 슬롯을 만들고 로그인 대기 행을 추가한다. 로그인은 TTY 가 필요해 운영자가 서버에서 돌려준 명령을
+   * 실행하고, 그 뒤 registerAntigravity(tokenId) 로 연결하면 행이 켜진다.
+   */
+  @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
+  async addAntigravityAccount(name: string): Promise<AntigravityAccountCreated> {
+    if (!antigravityHomeBase()) {
+      throw new BadRequestException(
+        SD("error.detail")(
+          "this server cannot hold multiple antigravity accounts: set QGRID_ANTIGRAVITY_HOME_DIR to a persistent directory",
+        ),
+      );
+    }
+
+    const trimmed = name.trim();
+
+    const tokenName = trimmed.startsWith(`${ANTIGRAVITY_PROVIDER}/`)
+      ? trimmed
+      : `${ANTIGRAVITY_PROVIDER}/${trimmed}`;
+
+    if (
+      trimmed.length === 0 ||
+      tokenName === `${ANTIGRAVITY_PROVIDER}/` ||
+      tokenName === ANTIGRAVITY_TOKEN_NAME
+    ) {
+      throw new BadRequestException(
+        SD("error.detail")(`choose an account name other than ${ANTIGRAVITY_TOKEN_NAME}`),
+      );
+    }
+
+    if (await TokenModel.findByProviderAndName("A", ANTIGRAVITY_PROVIDER, tokenName)) {
+      throw new BadRequestException(SD("error.detail")(`${tokenName} already exists`));
+    }
+
+    const { slot, home } = createAntigravitySlot();
+
+    const [tokenId] = await TokenModel.save([
+      {
+        provider: ANTIGRAVITY_PROVIDER,
+        credentials: { authSource: "agy-home", slot },
+        name: tokenName,
+        // 로그인 전이라 라우팅에서 빼고 대시보드에 로그인 안내를 띄운다.
+        active: false,
+        reauth_required: true,
+      },
+    ]);
+
+    if (tokenId === undefined) throw new Error("antigravity account was not saved");
+
+    logger.info(`antigravity account created (id=${tokenId}), waiting for login`);
+
+    return { tokenId, loginCommand: antigravityLoginCommand(home) };
+  }
+
+  /** 대시보드 Antigravity 카드용 — 서버 CLI 상태(60초 캐시)와 계정별 로그인 명령. */
   @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"] })
   async antigravityStatus(): Promise<AntigravityStatusResponse> {
     const live = await QgridDispatcher.antigravityDispatcher?.refreshStatus();
+    const rows = await TokenModel.findByProvider("A", ANTIGRAVITY_PROVIDER);
 
     return {
       cli: live?.cli ?? null,
-      quota: live?.quota ?? null,
-      invalidReason: live?.invalidReason ?? null,
+      accountsEnabled: antigravityHomeBase() !== null,
+      loginCommands: rows.flatMap((row) => {
+        const credentials = AntigravityCredentials.safeParse(row.credentials);
+
+        if (!credentials.success || credentials.data.authSource !== "agy-home") return [];
+
+        try {
+          return [
+            {
+              tokenId: row.id,
+              command: antigravityLoginCommand(resolveAntigravityHome(credentials.data)),
+            },
+          ];
+        } catch {
+          return [];
+        }
+      }),
     };
   }
 
@@ -3351,7 +3442,19 @@ class QgridFrameClass extends BaseFrameClass {
         return { provider: ANTIGRAVITY_PROVIDER, fiveHour: null, sevenDay: null };
       }
 
-      const quota = await readAntigravityQuota();
+      const credentials = AntigravityCredentials.safeParse(entry.credentials);
+
+      if (!credentials.success) return { error: "credentials are not Antigravity" };
+
+      let home: string;
+
+      try {
+        home = resolveAntigravityHome(credentials.data);
+      } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e) };
+      }
+
+      const quota = await readAntigravityQuota(home);
 
       if (quota.kind !== "ok") return { error: quota.reason };
 
@@ -3521,4 +3624,41 @@ function convertAnthropicUsage(raw: AnthropicUsageRaw): UsageResponse {
       ? { utilization: raw.seven_day.utilization, resetsAt: raw.seven_day.resets_at }
       : null,
   };
+}
+
+/** `agy` 존재·버전·settings.json 을 확인하고 읽기 전용 `/usage` 로 그 HOME 의 로그인을 확인한다. */
+async function verifyAntigravityLogin(home: string): Promise<void> {
+  const cli = await checkAgyCli({ home });
+
+  if (cli.kind !== "ok") {
+    throw new BadRequestException(
+      SD("error.detail")(agyCliCheckToError(cli)?.message ?? "agy CLI unavailable"),
+    );
+  }
+
+  try {
+    await probeAgyUsage({ home });
+  } catch (e) {
+    const message =
+      e instanceof AntigravityAuthRequiredError
+        ? e.message
+        : `agy account verification failed: ${e instanceof Error ? e.message : String(e)}`;
+
+    throw new BadRequestException(SD("error.detail")(message));
+  }
+
+  invalidateAntigravityQuota(home);
+}
+
+function antigravityHomeOrBadRequest(credentials: AntigravityCredentials): string {
+  try {
+    return resolveAntigravityHome(credentials);
+  } catch (e) {
+    throw new BadRequestException(SD("error.detail")(e instanceof Error ? e.message : String(e)));
+  }
+}
+
+/** 로그인은 인증 코드를 TTY 로만 받는다. 컨테이너라면 `docker exec -it <container>` 를 앞에 붙인다. */
+function antigravityLoginCommand(home: string): string {
+  return `env HOME=${home} agy -p /usage`;
 }

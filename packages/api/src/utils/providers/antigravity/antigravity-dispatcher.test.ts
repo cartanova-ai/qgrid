@@ -60,7 +60,23 @@ const registration = {
   name: "antigravity/local",
   credentials: { authSource: "system-keychain" as const },
   quotaThreshold: null,
+  weight: 1,
 };
+
+const SLOT_A = "11111111-1111-4111-8111-111111111111";
+const SLOT_B = "22222222-2222-4222-8222-222222222222";
+const HOME_BASE = "/var/lib/qgrid/agy";
+
+function slotAccount(id: number, slot: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    name: `antigravity/acc${id}`,
+    credentials: { authSource: "agy-home" as const, slot },
+    quotaThreshold: null,
+    weight: 1,
+    ...overrides,
+  };
+}
 
 function sessionResult(overrides: Record<string, unknown> = {}) {
   return {
@@ -108,17 +124,19 @@ describe("AntigravityDispatcher", () => {
     deactivateMock.mockClear();
     findActiveByProviderMock.mockReset().mockResolvedValue([]);
     sweepMock.mockClear();
+    vi.stubEnv("HOME", "/home/qgrid");
+    vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", HOME_BASE);
   });
 
-  it("active 등록이 없으면 등록·활성화 안내와 함께 실패한다(spawn 없음)", async () => {
+  it("active 계정이 없으면 추가·재연결 안내와 함께 실패한다(spawn 없음)", async () => {
     const d = new AntigravityDispatcher();
     await expect(d.generate(baseReq())).rejects.toThrow(
-      "No active antigravity/local registration; register or activate this host's agy account in the dashboard (Tokens)",
+      "No active antigravity account; add or reconnect one in the dashboard (Tokens)",
     );
 
     const removed = ready();
     removed.onTokenRemoved(3);
-    await expect(removed.generate(baseReq())).rejects.toThrow(/No active antigravity\/local registration/);
+    await expect(removed.generate(baseReq())).rejects.toThrow(/No active antigravity account/);
     expect(runAgySessionMock).not.toHaveBeenCalled();
   });
 
@@ -220,6 +238,8 @@ describe("AntigravityDispatcher", () => {
       effort: "low",
       system: "you are helpful",
       timeoutMs: 10_000,
+      // 호스트 로그인 행은 서버 프로세스 HOME 을 쓴다.
+      home: "/home/qgrid",
     });
     expect(call.coldHistory).toHaveLength(1);
     expect(call.input).toEqual([{ type: "text", text: "hi", text_elements: [] }]);
@@ -281,7 +301,7 @@ describe("AntigravityDispatcher", () => {
     await expect(d.generate(baseReq())).rejects.toThrow(
       "quota exhausted (antigravity/local): weekly quota exceeded",
     );
-    expect(invalidateQuotaMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQuotaMock).toHaveBeenCalledWith("/home/qgrid");
   });
 
   it("비성공 status 는 status 와 오류 문구를 드러내며 실패한다", async () => {
@@ -335,69 +355,86 @@ describe("AntigravityDispatcher", () => {
         name: "antigravity/local",
         credentials: { authSource: "system-keychain" },
         quota_threshold: 80,
+        weight: 1,
       },
     ]);
-    readQuotaMock.mockResolvedValueOnce({ kind: "ok", utilizationPct: 1, resetsAt: null, cacheAgeMs: 0 });
     const d = new AntigravityDispatcher();
     await d.start();
     expect(findActiveByProviderMock).toHaveBeenCalledWith("A", "antigravity");
     expect(sweepMock).toHaveBeenCalledTimes(1);
     expect(d.tokenCount).toBe(1);
-    // 등록이 있으면 백그라운드로 CLI + 로그인(/usage) 확인을 돌린다.
+    // 부팅 시에는 서버 HOME 기준 CLI 만 백그라운드로 확인한다.
     await flush();
-    expect(checkAgyCliMock).toHaveBeenCalledTimes(1);
-    expect(readQuotaMock).toHaveBeenCalledTimes(1);
+    expect(checkAgyCliMock).toHaveBeenCalledWith({ home: "/home/qgrid" });
   });
 
-  it("start(): active 행이 없으면 CLI 확인만 하고 /usage 로그인 프로브는 돌리지 않는다", async () => {
-    const d = new AntigravityDispatcher();
-    await d.start();
-    await flush();
-    expect(checkAgyCliMock).toHaveBeenCalledTimes(1);
-    expect(readQuotaMock).not.toHaveBeenCalled();
-    expect(d.status().cli).toEqual({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
-    await expect(d.generate(baseReq())).rejects.toThrow(/No active antigravity\/local registration/);
-  });
-
-  it("replaceTokens: 빈 목록이면 등록을 비우고, active 행이 둘 이상이거나 이름이 다르면 fail-closed", async () => {
+  it("replaceTokens: 목록에 없는 계정은 빼고 나머지는 갱신한다", () => {
     const d = ready();
+    d.replaceTokens([slotAccount(4, SLOT_A), slotAccount(5, SLOT_B)]);
+    expect(d.tokenCount).toBe(2);
     d.replaceTokens([]);
     expect(d.tokenCount).toBe(0);
+  });
 
-    d.replaceTokens([{ ...registration, id: 9, name: "antigravity/other" }, { ...registration, id: 3 }]);
-    expect(d.tokenCount).toBe(0);
-    expect(d.status().invalidReason).toBe(
-      "active antigravity rows (antigravity/other, antigravity/local) break the singleton; exactly one row named antigravity/local is allowed",
+  it("계정 슬롯 행은 그 HOME 으로 spawn 하고 가중치대로 번갈아 고른다", async () => {
+    const d = new AntigravityDispatcher();
+    d.replaceTokens([slotAccount(4, SLOT_A, { weight: 2 }), slotAccount(5, SLOT_B)]);
+    const picked: string[] = [];
+
+    for (let i = 0; i < 3; i++) picked.push((await d.generate(baseReq())).tokenName);
+
+    expect(picked.sort()).toEqual(["antigravity/acc4", "antigravity/acc4", "antigravity/acc5"]);
+    const homes = runAgySessionMock.mock.calls.map((call) => call[0].home);
+    expect(new Set(homes)).toEqual(new Set([`${HOME_BASE}/${SLOT_A}`, `${HOME_BASE}/${SLOT_B}`]));
+    // settings.json 게이트가 계정 HOME 마다 다르므로 CLI 확인도 HOME 별로 한다.
+    expect(checkAgyCliMock).toHaveBeenCalledWith({ home: `${HOME_BASE}/${SLOT_A}` });
+    expect(checkAgyCliMock).toHaveBeenCalledWith({ home: `${HOME_BASE}/${SLOT_B}` });
+  });
+
+  it("임계치를 넘은 계정과 미인증 계정은 빼고 나머지로 보낸다", async () => {
+    const d = new AntigravityDispatcher();
+    d.replaceTokens([
+      slotAccount(4, SLOT_A, { quotaThreshold: 80 }),
+      slotAccount(5, SLOT_B, { quotaThreshold: 80 }),
+    ]);
+    readQuotaMock.mockImplementation(async (home: string) =>
+      home.endsWith(SLOT_A)
+        ? { kind: "ok", utilizationPct: 95, resetsAt: null, cacheAgeMs: 0 }
+        : { kind: "ok", utilizationPct: 10, resetsAt: null, cacheAgeMs: 0 },
     );
-    await expect(d.generate(baseReq())).rejects.toThrow(/antigravity registration is invalid: active antigravity rows/);
-    expect(runAgySessionMock).not.toHaveBeenCalled();
+    await expect(d.generate(baseReq())).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
 
-    d.replaceTokens([{ ...registration, id: 9, name: "antigravity/other" }]);
-    expect(d.tokenCount).toBe(0);
-    expect(d.status().invalidReason).toMatch(/active antigravity rows \(antigravity\/other\) break the singleton/);
+    readQuotaMock.mockImplementation(async (home: string) =>
+      home.endsWith(SLOT_A)
+        ? { kind: "auth_required", reason: "not signed in" }
+        : { kind: "ok", utilizationPct: 10, resetsAt: null, cacheAgeMs: 0 },
+    );
+    await expect(d.generate(baseReq())).resolves.toMatchObject({ tokenName: "antigravity/acc5" });
+    expect(deactivateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 4, name: "antigravity/acc4" }),
+      "antigravity:auth_required",
+    );
 
-    // 정상 목록으로 돌아오면 불변식 위반이 풀린다.
-    d.replaceTokens([registration]);
-    expect(d.status().invalidReason).toBeNull();
+    readQuotaMock.mockImplementation(async () => ({
+      kind: "ok",
+      utilizationPct: 90,
+      resetsAt: null,
+      cacheAgeMs: 0,
+    }));
+    await expect(d.generate(baseReq())).rejects.toThrow(
+      "All antigravity tokens exceeded quota threshold: antigravity/acc4 (threshold 80%), antigravity/acc5 (threshold 80%)",
+    );
+  });
+
+  it("슬롯 기준 디렉토리가 없으면 슬롯 행은 풀에 넣지 않는다", () => {
+    vi.stubEnv("QGRID_ANTIGRAVITY_HOME_DIR", "");
+    const d = new AntigravityDispatcher();
+    d.replaceTokens([registration, slotAccount(4, SLOT_A)]);
     expect(d.tokenCount).toBe(1);
   });
 
-  it("onTokenUpserted: 고정 이름이 아닌 행은 등록하지 않고 fail-closed", async () => {
-    const d = ready();
-    d.onTokenUpserted({ ...registration, name: "antigravity/renamed" });
-    expect(d.tokenCount).toBe(0);
-    await expect(d.generate(baseReq())).rejects.toThrow(/\(antigravity\/renamed\) break the singleton/);
-    d.onTokenUpserted(registration);
-    expect(d.status().invalidReason).toBeNull();
-    await expect(d.generate(baseReq())).resolves.toMatchObject({ text: "pong" });
-  });
-
-  it("refreshStatus 는 CLI 와 quota 상태를 채운다", async () => {
-    const d = ready();
-    readQuotaMock.mockResolvedValueOnce({ kind: "ok", utilizationPct: 12.5, resetsAt: "2026-09-08T08:58:43Z", cacheAgeMs: 0 });
-    const status = await d.refreshStatus();
-    expect(status.cli).toEqual({ kind: "ok", version: "1.5.22", settingsWarnings: [] });
-    expect(status.quota).toMatchObject({ kind: "ok", utilizationPct: 12.5 });
-    expect(status.invalidReason).toBeNull();
+  it("refreshStatus 는 서버 HOME 기준 CLI 상태를 채운다", async () => {
+    const status = await ready().refreshStatus();
+    expect(status).toEqual({ cli: { kind: "ok", version: "1.5.22", settingsWarnings: [] } });
   });
 });

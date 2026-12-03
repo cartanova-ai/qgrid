@@ -194,6 +194,8 @@ export interface AgySessionRequest {
   coldHistory?: Array<JsonValue>;
   input: Array<UserInput>;
   abortSignal?: AbortSignal;
+  /** 계정 슬롯 HOME. 없으면 서버 프로세스 HOME 의 로그인을 쓴다. */
+  home?: string;
 }
 
 export interface AgySessionResult extends AgyStreamResult {
@@ -254,7 +256,7 @@ export function runAgySession(
       child = spawn(command, args, {
         stdio: ["pipe", "pipe", "pipe"],
         cwd,
-        env: deps.env ?? agyChildEnv(),
+        env: deps.env ?? agyChildEnv(process.env, req.home),
       });
     } catch (e) {
       cleanupAgent();
