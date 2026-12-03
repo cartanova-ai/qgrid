@@ -73,6 +73,7 @@ const {
   readAntigravityQuotaMock,
   antigravityRefreshStatusMock,
   antigravityReleaseHomeMock,
+  antigravityTokenRemovedMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어: 같은 fork 에서 앞선 파일이 request-log/token/
   // run-lifecycle 실모듈을 캐시해 두면 아래 vi.mock 들이 조용히 무시된다(실 DB 호출로
@@ -111,6 +112,7 @@ const {
     readAntigravityQuotaMock: vi.fn(),
     antigravityRefreshStatusMock: vi.fn(),
     antigravityReleaseHomeMock: vi.fn(),
+    antigravityTokenRemovedMock: vi.fn(),
   };
 });
 
@@ -203,6 +205,7 @@ vi.mock("./qgrid.dispatcher", async (importOriginal) => {
       antigravityDispatcher: {
         refreshStatus: antigravityRefreshStatusMock,
         releaseHome: antigravityReleaseHomeMock,
+        onTokenRemoved: antigravityTokenRemovedMock,
       },
       startupState: { openai: "starting", anthropic: "starting" },
       tokens: new Map(),
@@ -3241,7 +3244,8 @@ describe("QgridFrame antigravity accounts", () => {
     });
     findOneMock.mockResolvedValueOnce(row);
     await expect(QgridFrame.removeToken(12)).resolves.toEqual({ removed: true });
-    // 슬롯을 지우기 전에 상주 프로세스부터 내린다.
+    // 슬롯을 지우기 전에 계정을 풀에서 빼고 상주 프로세스부터 내린다.
+    expect(antigravityTokenRemovedMock).toHaveBeenCalledWith(12);
     expect(antigravityReleaseHomeMock).toHaveBeenCalledWith(home);
     expect(existsSync(home)).toBe(false);
   });

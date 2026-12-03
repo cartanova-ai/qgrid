@@ -2170,7 +2170,9 @@ class QgridFrameClass extends BaseFrameClass {
 
       if (credentials.success) {
         try {
-          // 살아 있는 agy acp 가 지운 슬롯에 로그인 파일을 다시 쓰지 않도록 먼저 내린다.
+          // 살아 있는 agy acp 가 지운 슬롯에 로그인 파일을 다시 쓰지 않도록 먼저 내린다. 행 삭제 NOTIFY 를
+          // 기다리지 않고 풀에서 바로 빼서, 그 사이 갱신 루프가 지우는 슬롯에 agy 를 띄우지 않게 한다.
+          QgridDispatcher.antigravityDispatcher?.onTokenRemoved(entry.id);
           QgridDispatcher.antigravityDispatcher?.releaseHome(
             resolveAntigravityHome(credentials.data),
           );
