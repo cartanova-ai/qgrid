@@ -243,6 +243,13 @@ export class AgyAcpConnection {
         "agy acp does not support per-session system prompts (_meta.antigravity.systemPrompt.append); run `agy update`",
       );
     }
+
+    // 입력을 text 블록으로 보내면 `/plan` 같은 토큰이 agy 명령으로 펼쳐진다. resource 블록을 받지 못하면 시작을 거부한다.
+    if (asObject(capabilities?.promptCapabilities)?.embeddedContext !== true) {
+      throw new AgyAcpProtocolError(
+        "agy acp does not accept embedded resource prompts (promptCapabilities.embeddedContext); run `agy update`",
+      );
+    }
   }
 
   private write(message: JsonObject): void {
@@ -575,10 +582,7 @@ async function promptSession(
 
     try {
       result = await Promise.race([
-        connection.request("session/prompt", {
-          sessionId,
-          prompt: [{ type: "text", text: prompt }],
-        }),
+        connection.request("session/prompt", { sessionId, prompt: [promptBlock(prompt)] }),
         interrupted,
       ]);
     } catch (e) {
@@ -741,6 +745,15 @@ function errorResult(
     ttftMs,
     sessionTurns,
   };
+}
+
+/**
+ * 사용자 메시지를 resource 블록 하나로 싣는다. text 블록은 어디에 있든 `/plan`·`/learn`·`/grill-me` 토큰을 agy
+ * 명령으로 펼쳐(측정 agy 1.5.22: 입력 395 → 1,177 토큰, plan mode 응답) 호출자 텍스트가 바뀐다. 설정으로는 끌 수
+ * 없고 resource 블록은 펼치지 않는다.
+ */
+function promptBlock(text: string): JsonObject {
+  return { type: "resource", resource: { uri: "qgrid://input", mimeType: "text/plain", text } };
 }
 
 function toolName(update: JsonObject): string {
