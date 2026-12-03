@@ -778,10 +778,10 @@ type QgridSupportedModel =
   | "antigravity/gemini-4-hydrogen"
 ```
 
-`antigravity/*` 모델은 qgrid 서버 호스트에 로그인된 Antigravity CLI(`agy`)로 실행됩니다. base slug이므로
-추론 단계는 `providerOptions.qgrid.effort`(`low | medium | high | xhigh`)로 고릅니다.
-호스트당 Antigravity 계정은 하나만 등록되므로 `tokenName`은 `antigravity/local`만 받고, `sessionKey`는
-다음 턴을 같은 `agy` 세션에 잇습니다([위](#멀티턴-prompt-cache-sessionkey) 참조). 텍스트 입력만 받으며 `thinking: false`, 이미지 생성, 웹 검색은 거부합니다.
+`antigravity/*` 모델은 qgrid 서버에서 하나 이상의 Antigravity 계정으로 로그인된 Antigravity CLI(`agy`)로
+실행됩니다. base slug이므로 추론 단계는 `providerOptions.qgrid.effort`(`low | medium | high | xhigh`)로 고릅니다.
+요청은 다른 provider처럼 활성 계정 사이에서 weight로 라우팅되고, `tokenName`은 활성 Antigravity 계정 하나를
+이름으로 지정합니다(예: `antigravity/local`, `antigravity/<name>`). `sessionKey`는 다음 턴을 같은 `agy` 세션에 잇습니다([위](#멀티턴-prompt-cache-sessionkey) 참조). 텍스트 입력만 받으며 `thinking: false`, 이미지 생성, 웹 검색은 거부합니다.
 
 `openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.2`, `openai/gpt-5.3-codex`는 하위 호환을 위해 타입에 남아 있지만, qgrid가 사용하는 ChatGPT 구독 Codex 경로에서는 더 이상 제공되지 않습니다. `gpt-5.4`와 `gpt-5.4-mini`는 2026-08-31에 retire되었고(대체: `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`), `gpt-5.2`와 `gpt-5.3-codex`는 그보다 먼저 해당 경로에서 제거되었습니다. 이 id로 요청하면 백엔드에서 실패합니다. 서버의 서비스 목록(대시보드 모델 선택)에는 다음 id도 없습니다: `openai/gpt-5.5`(Codex/ChatGPT 경로에서 은퇴(2026-10-14로 예고됐고, 2026-11-13 실요청이 ChatGPT 계정에서 거부됨)), `openai/gpt-5.3-codex-spark`(ChatGPT 계정에서 거부됨, 2026-09-29 확인), `anthropic/claude-opus-4`와 `anthropic/claude-sonnet-4`(2026-06-15 retire), `anthropic/claude-opus-4-1`(2026-08-05 retire, Claude Code가 Opus 5.5로 대체 서빙), `anthropic/claude-sonnet-4-5`(deprecated, 2026-11-30 retire 예정), `anthropic/claude-sonnet-4-7`(Anthropic 카탈로그에 없음). Grok 텍스트 id(`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`)는 별도 타입 `QgridGrokModel`입니다. [Grok 사용](#grok-사용)을 참고하세요.
 
