@@ -48,11 +48,15 @@ Prompt cache can still work when prefixes are stable, but:
 
 ## Antigravity cache behavior
 
-Antigravity reuses one resident `agy acp` process per account HOME but opens a new ACP session per
-request and replays full history in one prompt text block. qgrid does not replay `sessionKey`. The
-Gemini cache is bound to the conversation: a second turn in the same ACP session read 18,752 cached
-tokens, while a new session (and every fresh `-p` process before it) read 0 (measured 2026-12-03).
-Expect no cache reads today; reuse would need conversation-to-session affinity, which is not built.
+The Gemini cache is bound to the conversation: a second turn in the same ACP session read 18,752
+cached tokens, while a new session (and every fresh `-p` process before it) read 0 (measured
+2026-12-03). qgrid therefore keeps a clean turn's ACP session when the caller can come back, and
+sends only the new input when the next request returns the coordinate and its history continues that
+session exactly; otherwise it opens a new session and replays full history in one prompt text block.
+Coordinates come back on tool follow-ups (`runContext`) and, through the AI SDK, on `sessionKey`
+multi-turn. Measured with a 15k-token system: about 12.7k cached tokens per later pinned turn versus
+0 on fresh replay; the cache was gone after 300 s idle. Rules: `antigravity-agy-runtime.md` (Session
+Pinning).
 
 ## Usage normalization
 

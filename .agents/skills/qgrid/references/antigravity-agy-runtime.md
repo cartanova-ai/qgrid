@@ -17,12 +17,15 @@ History in brief:
   account HOME that opens a new ACP session per request. Both were verified the same day on agy
   1.5.22, locally on macOS and in a locally built Linux release image with two slot accounts. The
   rationale and measurements are in `decision-rationale.md`.
+- 2026-12-03 (SON-735): a clean turn's session is kept for the next turn of the same conversation, so
+  the Gemini conversation cache is reused. Any doubt falls back to a fresh session and full replay.
 
 ## Contents
 
 - What Antigravity is in qgrid
 - Account registration
 - Process model and isolation
+- Session pinning
 - Spawn and env
 - Base agent definition
 - ACP turn protocol
@@ -49,7 +52,10 @@ Source files: `packages/api/src/utils/providers/antigravity/`
 - `agy-cli.ts`: `agy --version` check, settings gate, narrow child env, read-only `-p /usage` probe
   and parser.
 - `agy-acp.ts`: `AgyAcpConnection` (one `agy acp` process, JSON-RPC framing, initialize check),
-  `AgyAcpPool` (one connection per HOME), `runAgyAcpTurn` (one request as one ACP session).
+  `AgyAcpPool` (one connection per HOME), `runAgyAcpTurn` (resume a pinned session or open a fresh
+  one, run one turn).
+- `agy-session-pin.ts`: the pinned-session record, per-connection idle map (lease, TTL, LRU), and the
+  pure resume decision `resumeRejection`.
 - `agy-agent.ts`: base agent file, no-tools preamble, `AntigravityIsolationError`, stale agent
   sweep, `AgyTurnRequest`/`AgyTurnResult`.
 - `agy-input.ts` / `agy-result.ts`: history flattening; usage mapping and the quota-error pattern.
@@ -151,9 +157,10 @@ needed no seeding beyond the login.
 ## Process Model And Isolation
 
 `AgyAcpPool` keeps at most one `agy acp --agent qgrid-acp` process per account HOME. The process is
-spawned lazily by the first request for that HOME and reused by every later request; each request
-opens its own ACP session and closes it when done. There is no session reuse across requests, so
-full caller history is replayed every time (the route stays cold-only).
+spawned lazily by the first request for that HOME and reused by every later request. A request opens
+its own ACP session and replays the full caller history, unless it continues a session kept from the
+previous turn of the same conversation (see Session Pinning). The caller still sends the full history
+on every request; only what qgrid sends to agy shrinks.
 
 Lifecycle:
 
@@ -206,6 +213,49 @@ Isolation, measured facts that shaped the design:
   session `_meta` and is never written to disk.
 - cwd is `/tmp/qgrid-antigravity`; it holds only the agent files, so the server's working directory
   is never exposed as the agy workspace.
+
+## Session Pinning
+
+Pinning keeps the Gemini conversation cache warm. It is only an optimization: whenever qgrid cannot
+prove the next request continues exactly what a kept session has seen, it closes that session and
+replays the full history on a fresh one, so pinning never fails a request.
+
+Measured on agy 1.5.22 (2026-12-03): the cache still hit after 60 s idle and was gone after 300 s
+(the session still worked, uncached); a second `session/prompt` on a session mid-turn corrupted the
+first turn (end_turn without usage); a cancelled prompt stays in the session context; 100 open
+sessions cost about 2 MB each.
+
+Record (`PinnedSession`, owned by the connection, dies with the process): `sessionId`, model,
+effort, digest of the system actually sent in `_meta`, length and digest of the history the session
+has consumed (the previous turn's incoming history), the previous turn's user text (null when it was
+tool results), the raw previous reply, and the turn count.
+
+Flow:
+
+- `qgrid.dispatcher.ts` passes `sessionPin { coord, keep, inputInHistory }` (`decideSessionPin`).
+  `keep` is true only when the caller can come back: the request carries a coordinate, a
+  `cacheAffinityKey`, or tools. Otherwise the session is closed as before.
+- `AntigravityDispatcher` sends the request to the coordinate's account without weighted selection
+  only when no different `tokenName` target is set, the account is in the pool and passes `admit`,
+  and its live connection still holds that session idle (`agyAcpPool.isPinned`). Otherwise normal
+  selection and a fresh session. The coordinate is only a lookup key.
+- `runAgyAcpTurn` takes (leases) the record out of the idle map. A busy or missing session means a
+  fresh session; requests never queue on a session.
+- `resumeRejection` accepts only when model, effort, and system digest match and the history is the
+  consumed prefix (same length and digest) followed by exactly: the previous user message (same
+  text, when the previous input was a user message), then the previous reply, then optional
+  `function_call_output` items for those calls. The reply matches as one assistant message equal
+  (trimmed) to the raw reply, its fence-stripped form, or a tool envelope's `answer` (string, or
+  `JSON.stringify` for JSON answers), or as `function_call` items with the same tool names in order
+  when the reply was a `tool_call` envelope. Retries (no new items), regenerations (different
+  reply), and edited or trimmed history are rejected.
+- A resumed turn sends only the current input text. After a clean `end_turn` with `keep`, the record
+  is updated and returned to the idle map; any other end (timeout, abort, isolation violation, RPC
+  error, other stop reason) closes the session.
+- A resumed turn that fails with a JSON-RPC error before any delta (not a quota error) is retried
+  once on a fresh session with full replay, within the same timeout and abort signal.
+- Eviction: 10-minute idle TTL (checked on access and every 60 s) and at most 64 idle sessions per
+  connection (least recently used first) are closed; process exit or `release(home)` drops all.
 
 ## Spawn And Env
 
@@ -261,7 +311,8 @@ true`; otherwise the connection is refused, because the caller system prompt wou
 silently. This capability is not in the agy changelog, which is why it is checked at runtime.
 Measured: 0.06–0.32 s.
 
-Per request (`runAgyAcpTurn`):
+Per fresh session (`runAgyAcpTurn`; a resumed session skips steps 1 and 2 and sends only the current
+input in step 3):
 
 1. `session/new` with `{ cwd: "/tmp/qgrid-antigravity", mcpServers: [], _meta: { antigravity: {
    systemPrompt: { append: <caller system> } } } }`. The first `session/new` after start took about
@@ -277,7 +328,8 @@ Per request (`runAgyAcpTurn`):
    measured locally from just before `session/prompt` to the first delta.
 5. The prompt result carries `stopReason` and `usage { inputTokens, cachedReadTokens, outputTokens,
    thoughtTokens }`.
-6. `session/close` is sent in `finally` on every path; its failure is only logged.
+6. In `finally` the session is either returned to the connection's pinned map (clean `end_turn` and
+   the caller can come back) or closed with `session/close`, whose failure is only logged.
 
 Result mapping:
 
@@ -294,8 +346,8 @@ Result mapping:
   (`toAgyUsageBreakdown`).
 - The reply text is fence-stripped, as on Anthropic. `durationMs` is local wall time including
   connection acquire.
-- `threadCoord` is `{ workerId: <token id>, threadId: <ACP sessionId>, epoch: 0 }` for shape
-  compatibility only; the AI SDK does not store or replay `sessionKey` for `antigravity/*`.
+- `threadCoord` is `{ workerId: <token id>, threadId: <ACP sessionId>, epoch: <turns the session has
+  run> }`. The client returns it as the lookup key for the next turn (Session Pinning).
 
 Auth: a signed-out HOME fails `session/new` with JSON-RPC `-32000` "Authentication required"
 (measured 2026-12-03). qgrid matches that code or message on `session/new` and `session/prompt`,
@@ -378,8 +430,9 @@ dashboard card shows one 7d row and no plan badge, because agy exposes no plan o
 
 Prompt cache: the Gemini cache is bound to the conversation. The same 5.9k prompt in fresh `-p`
 processes read 0 cached tokens every time; a second turn in one ACP session read 18,752; a new
-session read 0 (measured 2026-12-03). qgrid opens a new session per request, so expect no cache
-reads today. Reusing it would need conversation-to-session affinity, which is not built.
+session read 0 (measured 2026-12-03). Session pinning is what makes cache reads possible: a pinned
+conversation with a 15k-token system read about 12.7k cached tokens on each later turn, a fresh
+session replaying the same history read 0. ACP `usage` is per turn, not cumulative.
 
 ## Models, Effort, And Cost
 
@@ -434,8 +487,9 @@ $1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M c
 - A dead process is replaced on the next request, but the request that saw it die fails; there is no
   automatic retry. Releasing a HOME (reconnect, removal, deactivation, auth failure) fails any turn
   still running on it.
-- No prompt-cache reuse across requests: each request is a new ACP session, and the Gemini cache is
-  conversation-bound.
+- Prompt-cache reuse needs the caller to return the coordinate (tool follow-ups, or AI SDK
+  `sessionKey`). Plain multi-turn without either opens a new session per request and reads no cache.
+  Pinned sessions live in the process, so a restart, a release, or 10 minutes idle loses them.
 - Linux Secret Service transport is forwarded but untested; the release container has no Secret
   Service and `agy` stores the login as a file under HOME.
 - Minimum version is 1.5.10: the ACP server arrived in 1.5.0, session fixes in 1.5.1, and

@@ -29,13 +29,15 @@ Use this reference when comparing OpenAI, Anthropic, Grok, and Antigravity behav
 
 ## Antigravity via agy
 
-The fourth route shares the Anthropic cold-only shape (full-history replay, schema contract as
-system text, no coordinate replay) but runs on a resident process and differs in these ways. Details live in
+The fourth route shares the Anthropic request shape (full history on every request, schema contract
+as system text) but runs on a resident process, can continue a kept ACP session, and differs in these
+ways. Details live in
 `antigravity-agy-runtime.md`.
 
 | Topic | Antigravity via agy |
 |---|---|
-| Process lifetime | One resident `agy acp --agent qgrid-acp` process per account HOME (lazy spawn, respawned on the next request after exit); one ACP session per request, closed afterwards |
+| Process lifetime | One resident `agy acp --agent qgrid-acp` process per account HOME (lazy spawn, respawned on the next request after exit); one ACP session per request, or the kept session of the previous turn when the request returns its coordinate and continues it exactly |
+| Conversation continuity | `threadCoord { workerId, threadId: ACP sessionId, epoch: session turns }`; a returned coordinate routes to that account and resumes the session (only the new input is sent); any mismatch falls back to a fresh session with full replay |
 | Registration | One row per account; each is an `agy` login in its own HOME (`antigravity/local` = server process HOME, `antigravity/<name>` = slot under `QGRID_ANTIGRAVITY_HOME_DIR`); no secret in qgrid |
 | Token selection | Smooth weighted round-robin over active accounts that pass the per-account CLI/settings and quota gates, as on Anthropic; `tokenName` targets one account without touching weighted state |
 | Model routing | `antigravity/<base slug>`; qgrid sets the session `model` to the base slug and `thought_level` to the effort (never the `-low/-medium/-high` slug), and checks both echoed values |
@@ -58,7 +60,7 @@ Provider routing happens in `packages/api/src/application/qgrid/qgrid.dispatcher
 - `openai/<model>` routes to `OpenAIDispatcher`.
 - `anthropic/<model>` routes to `AnthropicDispatcher`.
 - `grok/<model>` routes to `GrokDispatcher`.
-- `antigravity/<model>` routes to `AntigravityDispatcher` through the same cold-only branch as Anthropic.
+- `antigravity/<model>` routes to `AntigravityDispatcher` through the same cold-spawn branch as Anthropic, which also passes `sessionPin`.
 - models without provider prefix produce "Direct LLM API fallback not implemented".
 
 Do not silently route prefix-less Claude model names such as `claude-sonnet-4-6` to Anthropic. Tests intentionally guard against this.

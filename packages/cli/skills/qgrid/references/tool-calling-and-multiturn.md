@@ -342,6 +342,8 @@ OpenAI follow-ups replay the complete Responses-format history. A valid `runCont
 
 Anthropic follow-ups do not reuse Claude sessions. qgrid starts a fresh Claude process, replays flattened full history, and sends the tool-result continuation input.
 
+Antigravity follow-ups return the previous turn's `runContext.threadCoord`, and a request with tools keeps its ACP session. If the follow-up history is exactly the previous input, the `tool_call` reply as `function_call` items, and their `function_call_output` items, qgrid sends only the tool-result continuation input to that session; otherwise it replays full history on a fresh session (`antigravity-agy-runtime.md`, Session Pinning).
+
 ## Request Logs
 
 Request logging defaults to enabled, and the server infers the tool-run lifecycle rather than accepting a caller-selected mode.
