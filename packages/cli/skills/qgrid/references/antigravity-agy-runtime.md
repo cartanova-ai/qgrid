@@ -243,8 +243,9 @@ Flow:
   fresh session; requests never queue on a session.
 - `resumeRejection` accepts only when model, effort, and system digest match and the history is the
   consumed prefix (same length and digest) followed by exactly: the previous user message (same
-  text, when the previous input was a user message), then the previous reply, then optional
-  `function_call_output` items for those calls. The reply matches as one assistant message equal
+  text, when the previous input was a user message), then the previous reply, then
+  `function_call_output` items for those calls only when this request's input is those tool results
+  (`inputInHistory`); results present only in history would never reach the session. The reply matches as one assistant message equal
   (trimmed) to the raw reply, its fence-stripped form, or a tool envelope's `answer` (string, or
   `JSON.stringify` for JSON answers), or as `function_call` items with the same tool names in order
   when the reply was a `tool_call` envelope. Retries (no new items), regenerations (different

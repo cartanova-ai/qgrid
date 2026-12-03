@@ -412,6 +412,7 @@ export async function runAgyAcpTurn(
     effort: req.effort,
     systemDigest: digestSystem(req.system ?? ""),
     history: req.coldHistory ?? [],
+    inputInHistory: req.pin?.inputInHistory ?? false,
   };
 
   const pinned = takeResumable(connection, req, turn);

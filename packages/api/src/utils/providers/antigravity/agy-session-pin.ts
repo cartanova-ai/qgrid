@@ -46,6 +46,8 @@ export interface PinnedTurn {
   effort: string;
   systemDigest: string;
   history: ReadonlyArray<JsonValue>;
+  /** 이번 입력이 tool 결과이고 클라이언트가 그것을 history 에도 function_call_output 으로 붙였다. */
+  inputInHistory: boolean;
 }
 
 export type ResumeRejection =
@@ -121,8 +123,9 @@ export class PinnedSessions {
  *  1. 마지막 입력이 user 메시지였으면 그 메시지(텍스트 동일).
  *  2. 마지막 응답. 텍스트 응답은 assistant 메시지 하나(원문·펜스 제거본·envelope answer 중 하나와 동일),
  *     tool_call envelope 은 같은 이름·순서의 function_call 들.
- *  3. (2 가 function_call 이면) 그 call_id 들의 function_call_output 들. 이번 입력이 tool 결과일 때 클라이언트가
- *     history 에도 붙인다.
+ *  3. (2 가 function_call 이고 이번 입력이 tool 결과면) 그 call_id 들의 function_call_output 들. 클라이언트가
+ *     history 에도 붙인 이번 입력이다. 입력에 실리지 않은 결과가 history 에만 있으면 세션이 그 결과를 못 보므로
+ *     거절한다.
  * 재시도(새 항목 없음), 재생성(응답이 다름), history 편집·잘라내기(prefix 불일치)는 모두 거절된다.
  */
 export function resumeRejection(session: PinnedSession, turn: PinnedTurn): ResumeRejection | null {
@@ -166,7 +169,7 @@ export function resumeRejection(session: PinnedSession, turn: PinnedTurn): Resum
       callIds.add(jsonString(item.call_id) ?? "");
     }
 
-    while (tail[next]?.type === "function_call_output") {
+    while (turn.inputInHistory && tail[next]?.type === "function_call_output") {
       if (!callIds.has(jsonString(tail[next]?.call_id) ?? "")) return "unexpected_items";
       next++;
     }

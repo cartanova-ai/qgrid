@@ -33,27 +33,41 @@ function pinned(history: JsonValue[], overrides: Partial<PinnedSession> = {}): P
 }
 
 function next(history: JsonValue[], overrides: Partial<PinnedTurn> = {}): PinnedTurn {
-  return { model: "gemini-4-hydrogen", effort: "low", systemDigest: digestSystem("sys"), history, ...overrides };
+  return {
+    model: "gemini-4-hydrogen",
+    effort: "low",
+    systemDigest: digestSystem("sys"),
+    history,
+    inputInHistory: false,
+    ...overrides,
+  };
 }
 
 const prior = [user("U1"), assistant("A1")];
 
 describe("resumeRejection", () => {
   it.each([
-    ["다음 user 턴", pinned(prior), [...prior, user("U2"), assistant("A2")]],
-    ["앞뒤 공백만 다른 응답", pinned(prior), [...prior, user("U2"), assistant("  A2\n")]],
-    ["펜스를 벗긴 응답", pinned(prior, { lastReply: "```json\n{\"a\":1}\n```" }), [...prior, user("U2"), assistant('{"a":1}')]],
+    ["다음 user 턴", pinned(prior), next([...prior, user("U2"), assistant("A2")])],
+    ["앞뒤 공백만 다른 응답", pinned(prior), next([...prior, user("U2"), assistant("  A2\n")])],
+    ["펜스를 벗긴 응답", pinned(prior, { lastReply: "```json\n{\"a\":1}\n```" }), next([...prior, user("U2"), assistant('{"a":1}')])],
     [
       "answer envelope 의 answer(text·JSON)",
       pinned(prior, { lastReply: '{"result":{"action":"answer","answer":{"b":2},"toolCalls":null}}' }),
-      [...prior, user("U2"), assistant('{"b":2}')],
+      next([...prior, user("U2"), assistant('{"b":2}')]),
     ],
-    ["tool_call 뒤 tool 결과", pinned(prior, { lastReply: TOOL_CALL }), [...prior, user("U2"), call("search", "c1"), output("c1")]],
-    ["tool 결과 턴 뒤 답", pinned([...prior, user("U2"), call("search", "c1"), output("c1")], { lastUserText: null }), [
-      ...prior, user("U2"), call("search", "c1"), output("c1"), assistant("A2"),
-    ]],
-  ])("이어 쓴다: %s", (_, session, history) => {
-    expect(resumeRejection(session, next(history))).toBeNull();
+    [
+      "tool_call 뒤 tool 결과 입력",
+      pinned(prior, { lastReply: TOOL_CALL }),
+      next([...prior, user("U2"), call("search", "c1"), output("c1")], { inputInHistory: true }),
+    ],
+    ["tool_call 뒤 결과 없이 새 질문", pinned(prior, { lastReply: TOOL_CALL }), next([...prior, user("U2"), call("search", "c1")])],
+    [
+      "tool 결과 턴 뒤 답",
+      pinned([...prior, user("U2"), call("search", "c1"), output("c1")], { lastUserText: null }),
+      next([...prior, user("U2"), call("search", "c1"), output("c1"), assistant("A2")]),
+    ],
+  ])("이어 쓴다: %s", (_, session, turn) => {
+    expect(resumeRejection(session, turn)).toBeNull();
   });
 
   it.each([
@@ -66,7 +80,18 @@ describe("resumeRejection", () => {
     ["재생성된 응답", pinned(prior), next([...prior, user("U2"), assistant("A2 regenerated")]), "reply_changed"],
     ["텍스트 응답 자리에 function_call", pinned(prior), next([...prior, user("U2"), call("search", "c1")]), "reply_changed"],
     ["다른 이름의 function_call", pinned(prior, { lastReply: TOOL_CALL }), next([...prior, user("U2"), call("fetch", "c1")]), "reply_changed"],
-    ["모르는 call_id 의 결과", pinned(prior, { lastReply: TOOL_CALL }), next([...prior, user("U2"), call("search", "c1"), output("c9")]), "unexpected_items"],
+    [
+      "모르는 call_id 의 결과",
+      pinned(prior, { lastReply: TOOL_CALL }),
+      next([...prior, user("U2"), call("search", "c1"), output("c9")], { inputInHistory: true }),
+      "unexpected_items",
+    ],
+    [
+      "입력에 실리지 않고 history 에만 있는 tool 결과",
+      pinned(prior, { lastReply: TOOL_CALL }),
+      next([...prior, user("U2"), call("search", "c1"), output("c1")]),
+      "unexpected_items",
+    ],
     ["응답 뒤 남는 항목", pinned(prior), next([...prior, user("U2"), assistant("A2"), user("U3")]), "unexpected_items"],
   ])("새 세션으로 보낸다: %s", (_, session, turn, reason) => {
     expect(resumeRejection(session, turn)).toBe(reason);
