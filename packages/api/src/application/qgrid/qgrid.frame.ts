@@ -3664,7 +3664,10 @@ function antigravityHomeOrBadRequest(credentials: AntigravityCredentials): strin
   }
 }
 
-/** 로그인은 인증 코드를 TTY 로만 받는다. 컨테이너라면 `docker exec -it <container>` 를 앞에 붙인다. */
+/**
+ * 로그인은 인증 코드를 TTY 로만 받는다. 컨테이너라면 `docker exec -it <container>` 를 앞에 붙인다.
+ * `agy acp --login` 은 코드 입력 시간 제한이 없고(`-p` 는 60초), 로그인한 계정을 출력한 뒤 끝난다.
+ */
 function antigravityLoginCommand(home: string): string {
-  return `env HOME=${home} agy -p /usage`;
+  return `env HOME=${home} agy acp --login`;
 }

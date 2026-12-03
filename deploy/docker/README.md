@@ -54,11 +54,16 @@ creates the account and shows a login command for its HOME. `agy` reads the
 authorization code only from a terminal, so run the command with a TTY:
 
 ```sh
-docker exec -it <container> env HOME=/home/node/.qgrid/antigravity/<slot> agy -p /usage
+docker exec -it <container> env HOME=/home/node/.qgrid/antigravity/<slot> agy acp --login
 ```
 
-Open the printed URL, sign in, and paste the code back within 60 seconds. It
-prints the account's quota once signed in; `/usage` uses no model turn. Then
-press **연결** on the account's card. Removing the account in the dashboard also
+Open the printed URL, sign in, and paste the code back; there is no time
+limit. It prints which Google account signed in and exits. Then press **연결**
+on the account's card. Removing the account in the dashboard also
 deletes its login directory. Accounts are routed like other providers, by
 weight among those under their quota threshold.
+
+Each signed-in account runs one resident `agy acp` process under its HOME, and
+every request opens a short-lived ACP session in it, so requests skip the CLI
+start-up cost. Reconnecting or removing an account stops its process; the next
+request starts a fresh one.

@@ -3130,7 +3130,7 @@ describe("QgridFrame antigravity registration", () => {
       loginCommands: [
         {
           tokenId: 5,
-          command: `env HOME=/var/lib/qgrid/agy/${ANTIGRAVITY_TEST_SLOT} agy -p /usage`,
+          command: `env HOME=/var/lib/qgrid/agy/${ANTIGRAVITY_TEST_SLOT} agy acp --login`,
         },
       ],
     });
@@ -3172,7 +3172,7 @@ describe("QgridFrame antigravity accounts", () => {
     });
     const home = path.join(base, saved.credentials.slot);
     expect(statSync(home).mode & 0o777).toBe(0o700);
-    expect(created.loginCommand).toBe(`env HOME=${home} agy -p /usage`);
+    expect(created.loginCommand).toBe(`env HOME=${home} agy acp --login`);
   });
 
   it("기준 디렉토리가 없거나 이름이 겹치면 400", async () => {
