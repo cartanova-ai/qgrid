@@ -425,6 +425,9 @@ export function grokReportedCost(reportedTicks: number | undefined): GrokMediaCo
 const ANTIGRAVITY_COSTS = new Map<string, ModelCosts>(
   Object.entries({
     "gemini-4-hydrogen": { inputTokens: 1.5, outputTokens: 7.5, cachedInputTokens: 0.075 },
+    // Neon·Carbon: same Standard paid tier table, verified 2026-12-04. No >200k tier.
+    "gemini-4-neon": { inputTokens: 3, outputTokens: 15, cachedInputTokens: 0.15 },
+    "gemini-4-carbon": { inputTokens: 4, outputTokens: 20, cachedInputTokens: 0.2 },
   }),
 );
 

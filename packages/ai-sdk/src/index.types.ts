@@ -17,7 +17,8 @@ export type QgridAnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 /**
  * Antigravity 경로(agy CLI `--effort`)의 reasoning effort. 어휘 밖의 값은 서버가 다른 값으로 뭉개지
- * 않고 요청을 거부한다. 미지정이면 qgrid 기본 `low` 를 쓴다.
+ * 않고 요청을 거부한다. 미지정이면 qgrid 기본 `low` 를 쓴다. 지원 값은 모델마다 다르다
+ * (`gemini-4-carbon` 은 `xhigh` 를 받지 않는다).
  */
 export type QgridAntigravityEffort = "low" | "medium" | "high" | "xhigh";
 
@@ -312,7 +313,10 @@ export type QgridSupportedModel =
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
   // Antigravity(agy CLI) 가 서비스하는 Gemini base slug. effort 는 providerOptions.qgrid.effort 로 고른다.
+  // Neon·Carbon 은 Pro 이상 플랜 전용이다. 고른 계정의 플랜에 없으면 서버가 400 으로 거부한다.
   | "antigravity/gemini-4-hydrogen"
+  | "antigravity/gemini-4-neon"
+  | "antigravity/gemini-4-carbon"
   | QgridGrokModel;
 
 /** Observed image response values. Usage is response-level and appears on the first image only. */

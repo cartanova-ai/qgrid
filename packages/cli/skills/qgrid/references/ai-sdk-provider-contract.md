@@ -257,7 +257,7 @@ Do not store or replay `sessionKey` affinity coordinates for `anthropic/*` model
 
 `antigravity/*` models derive the key and replay the stored coordinate like OpenAI. The server uses it only as a lookup key for a kept agy session and falls back to a fresh session with full replay on any mismatch, so the SDK still sends full history every turn.
 
-The supported Antigravity id is `antigravity/gemini-4-hydrogen` (a base slug; pick the effort tier through `providerOptions.qgrid.effort`). The route takes text only: the SDK drops user images with a warning, as on `anthropic/*`.
+The supported Antigravity ids are `antigravity/gemini-4-hydrogen`, `antigravity/gemini-4-neon`, and `antigravity/gemini-4-carbon` (base slugs; pick the effort tier through `providerOptions.qgrid.effort`, where Carbon stops at `high`). Neon and Carbon need a Pro or higher Antigravity plan; a request that lands on an account without the model fails with 400 naming the account, and the caller targets a suitable account with `tokenName`. The route takes text only: the SDK drops user images with a warning, as on `anthropic/*`.
 
 ## Logger integration
 

@@ -30,6 +30,7 @@ import {
   type AgyTurnRequest,
   type AgyTurnResult,
   AntigravityIsolationError,
+  AntigravityModelUnavailableError,
   buildAgentDefinition,
   writeAgentFile,
 } from "./agy-agent";
@@ -65,6 +66,9 @@ const PIN_SWEEP_INTERVAL_MS = 60_000;
 
 // ACP 가 인증 실패에 쓰는 JSON-RPC 코드. 메시지는 "Authentication required".
 const ACP_AUTH_REQUIRED_CODE = -32000;
+
+// 세션 설정 값 거부(JSON-RPC invalid params). 모델 설정에서는 계정 플랜에 없는 모델이다.
+const ACP_INVALID_PARAMS_CODE = -32602;
 
 export class AgyAcpProtocolError extends Error {
   readonly code = "ANTIGRAVITY_ACP_PROTOCOL" as const;
@@ -710,11 +714,22 @@ async function configureSession(
   values: Record<string, string>,
 ): Promise<void> {
   for (const [configId, value] of Object.entries(values)) {
-    const result = await connection.request("session/set_config_option", {
-      sessionId,
-      configId,
-      value,
-    });
+    let result: JsonObject;
+
+    try {
+      result = await connection.request("session/set_config_option", {
+        sessionId,
+        configId,
+        value,
+      });
+    } catch (e) {
+      // 프로세스·인증 문제가 아니다. 세션은 호출자의 finally 가 닫고 연결은 그대로 둔다.
+      if (configId === "model" && isUnknownModel(e)) {
+        throw new AntigravityModelUnavailableError(value, e.message);
+      }
+
+      throw e;
+    }
 
     const options = Array.isArray(result.configOptions) ? result.configOptions : [];
 
@@ -728,6 +743,13 @@ async function configureSession(
       );
     }
   }
+}
+
+function isUnknownModel(cause: unknown): cause is AgyAcpRpcError {
+  return (
+    cause instanceof AgyAcpRpcError &&
+    (cause.rpcCode === ACP_INVALID_PARAMS_CODE || /unknown model/i.test(cause.message))
+  );
 }
 
 function errorResult(

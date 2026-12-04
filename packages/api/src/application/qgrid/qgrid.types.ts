@@ -63,7 +63,12 @@ export const QGRID_MODEL_GROUPS: { label: string; models: string[] }[] = [
   {
     label: "Antigravity",
     // 서버 호스트 `agy` CLI 가 서빙하는 Gemini base slug(effort 는 --effort 로 따로 준다).
-    models: ["antigravity/gemini-4-hydrogen"],
+    // 계정 플랜에 없는 모델(Neon·Carbon 은 Pro 이상)은 요청 시 400 으로 거부된다.
+    models: [
+      "antigravity/gemini-4-hydrogen",
+      "antigravity/gemini-4-neon",
+      "antigravity/gemini-4-carbon",
+    ],
   },
 ];
 

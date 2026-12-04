@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
-import { AntigravityIsolationError } from "./agy-agent";
+import { AntigravityIsolationError, AntigravityModelUnavailableError } from "./agy-agent";
 import { AGY_HISTORY_HEADER } from "./agy-input";
 import { ANTIGRAVITY_ACP_AGENT_NAME } from "./antigravity-constants";
 
@@ -248,6 +248,43 @@ describe("runAgyAcpTurn", () => {
       "agy acp did not apply model=gemini-4-hydrogen (current: high)",
     );
     expect(servers[0]!.methods()).not.toContain("session/prompt");
+  });
+
+  it("플랜에 없는 모델(-32602 Unknown model ID)은 모델 거부로 실패하고, 세션만 닫고 프로세스는 남긴다", async () => {
+    const pool = poolWith(
+      acpServer(finishTurn, {
+        "session/set_config_option": (msg, server) =>
+          msg.params.configId === "model" && msg.params.value === "gemini-4-neon"
+            ? server.fail(msg, -32602, "Unknown model ID: gemini-4-neon")
+            : server.reply(msg, configEcho(msg)),
+      }),
+    );
+    const error = await runAgyAcpTurn({ ...req, model: "gemini-4-neon" }, () => {}, pool).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AntigravityModelUnavailableError);
+    expect(error).toMatchObject({ model: "gemini-4-neon", agyMessage: "Unknown model ID: gemini-4-neon" });
+    const server = servers[0]!;
+    expect(server.methods()).not.toContain("session/prompt");
+    await vi.waitFor(() => expect(server.methods()).toContain("session/close"));
+    expect(server.kill).not.toHaveBeenCalled();
+
+    await expect(runAgyAcpTurn(req, () => {}, pool)).resolves.toMatchObject({ status: "SUCCESS" });
+    expect(servers).toHaveLength(1);
+  });
+
+  it("모델이 아닌 설정의 -32602 는 모델 거부로 바꾸지 않는다", async () => {
+    const pool = poolWith(
+      acpServer(finishTurn, {
+        "session/set_config_option": (msg, server) =>
+          msg.params.configId === "thought_level"
+            ? server.fail(msg, -32602, "Invalid value")
+            : server.reply(msg, configEcho(msg)),
+      }),
+    );
+    const error = await runAgyAcpTurn(req, () => {}, pool).catch((e) => e);
+
+    expect(error).not.toBeInstanceOf(AntigravityModelUnavailableError);
+    expect(error.message).toBe("Invalid value");
   });
 
   it("도구 호출이 오면 턴을 취소하고 격리 위반으로 실패한다", async () => {

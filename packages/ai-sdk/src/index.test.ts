@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import {
   qgrid,
   type QgridAnthropicProviderOptions,
+  type QgridAntigravityModel,
   type QgridOpenAIProviderOptions,
 } from "./index";
 
@@ -1414,6 +1415,12 @@ describe("qgrid AI SDK provider", () => {
       }
     }
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("lists every Antigravity Gemini model a connected account might serve", () => {
+    expectTypeOf<QgridAntigravityModel>().toEqualTypeOf<
+      "antigravity/gemini-4-hydrogen" | "antigravity/gemini-4-neon" | "antigravity/gemini-4-carbon"
+    >();
   });
 
   it("exposes image controls only on the image model options", () => {

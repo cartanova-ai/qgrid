@@ -789,15 +789,24 @@ type QgridSupportedModel =
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
   | "antigravity/gemini-4-hydrogen"
+  | "antigravity/gemini-4-neon"
+  | "antigravity/gemini-4-carbon"
 ```
 
 `antigravity/*` models run through the Antigravity CLI (`agy`) on the qgrid server, signed in to one
 or more Antigravity accounts. They are base slugs: choose the reasoning tier with
-`providerOptions.qgrid.effort` (`low | medium | high | xhigh`). Requests are routed across the active
+`providerOptions.qgrid.effort` (`low | medium | high | xhigh`; `gemini-4-carbon` stops at `high`). Requests are routed across the active
 accounts by weight like other providers; `tokenName` targets one active Antigravity account by name
 (for example `antigravity/local` or `antigravity/<name>`), and `sessionKey` keeps the next turn on
 the same `agy` session (see [above](#multi-turn-prompt-cache-sessionkey)). The route takes text only and rejects `thinking: false`, image generation, and web
 search.
+
+Which Gemini models an account can use depends on its Antigravity plan: `gemini-4-hydrogen` is on
+every plan, while `gemini-4-neon` and `gemini-4-carbon` need Pro or above. qgrid cannot see an
+account's plan, so it lists all three and does not track models per account. If the account a
+request lands on does not include the model, the request fails with HTTP 400 naming that account;
+use `tokenName` to target an account whose plan includes it. Enterprise-only models (Argon, Gemini
+3.x Flash, Gemini 3.1 Pro) are not listed.
 
 `openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.2`, and `openai/gpt-5.3-codex` remain in the type for backward compatibility, but the ChatGPT-subscription Codex route that qgrid uses no longer serves them. `gpt-5.4` and `gpt-5.4-mini` retired on 2026-08-31 (replacements: `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`); `gpt-5.2` and `gpt-5.3-codex` were removed from that route earlier. Requests for these ids fail at the backend. The server's served list (the dashboard model picker) also omits `openai/gpt-5.5` (retired from the Codex/ChatGPT route (announced for 2026-10-14; a live request on 2026-11-13 was rejected for ChatGPT accounts)), `openai/gpt-5.3-codex-spark` (rejected for ChatGPT accounts, checked 2026-09-29), `anthropic/claude-opus-4` and `anthropic/claude-sonnet-4` (retired 2026-06-15), `anthropic/claude-opus-4-1` (retired 2026-08-05; Claude Code serves Opus 5.5 instead), `anthropic/claude-sonnet-4-5` (deprecated, retirement scheduled for 2026-11-30), and `anthropic/claude-sonnet-4-7` (not in Anthropic's catalog). Grok text ids (`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`) are a separate type, `QgridGrokModel`; see [Using Grok](#using-grok).
 

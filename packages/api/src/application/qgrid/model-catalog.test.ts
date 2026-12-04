@@ -19,6 +19,15 @@ describe("buildModelCatalog", () => {
     expect(text("anthropic/claude-sonnet-5-5")).toMatchObject({ available: false, imageInput: false });
     expect(text("anthropic/claude-sonnet-5-5")?.pricing.cacheWrite1h).toBeGreaterThan(0);
     expect(text("grok/grok-4.7")?.efforts).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(text("antigravity/gemini-4-neon")).toMatchObject({
+      pricing: { input: 3, output: 15, cachedInput: 0.15 },
+      efforts: ["low", "medium", "high", "xhigh"],
+      imageInput: false,
+    });
+    expect(text("antigravity/gemini-4-carbon")).toMatchObject({
+      pricing: { input: 4, output: 20, cachedInput: 0.2 },
+      efforts: ["low", "medium", "high"],
+    });
   });
 
   it("marks transcription prompt support, live drafts and per-minute prices", () => {

@@ -454,6 +454,13 @@ describe("Antigravity(Gemini via agy) 단가", () => {
     ).toBeCloseTo(0.75 + 0.0375 + 7.5, 6);
   });
 
+  it("Gemini 4 Neon 은 $3/$15, cache read $0.15, Carbon 은 $4/$20, cache read $0.20 을 적용한다", () => {
+    const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 500_000 };
+
+    expect(calculateCostUsd("antigravity/gemini-4-neon", usage)).toBeCloseTo(1.5 + 0.075 + 15, 6);
+    expect(calculateCostUsd("antigravity/gemini-4-carbon", usage)).toBeCloseTo(2 + 0.1 + 20, 6);
+  });
+
   it("agy 가 보고하지 않는 cache write 는 단가가 없다", () => {
     expect(getModelCosts("gemini-4-hydrogen").cacheCreationInputTokens).toBeUndefined();
   });

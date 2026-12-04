@@ -27,6 +27,21 @@ export class AntigravityIsolationError extends Error {
 }
 
 /**
+ * 이 계정의 agy 가 세션 모델 설정을 거부했다(측정 agy 1.5.23: 플랜에 없는 모델은 JSON-RPC -32602
+ * `Unknown model ID: <slug>`). 계정 이름을 아는 dispatcher 가 호출자 오류(400)로 바꾼다.
+ */
+export class AntigravityModelUnavailableError extends Error {
+  readonly code = "ANTIGRAVITY_MODEL_UNAVAILABLE" as const;
+  constructor(
+    readonly model: string,
+    readonly agyMessage: string,
+  ) {
+    super(`agy rejected model ${model}: ${agyMessage}`);
+    this.name = "AntigravityModelUnavailableError";
+  }
+}
+
+/**
  * 상주 ACP 프로세스의 base agent. 기본 프롬프트 섹션과 내장 도구를 빼고 도구 목록도 비운다. ACP 턴은 도구 없이도
  * end_turn 으로 끝나고(측정 agy 1.5.22), 도구 없음 서문 없이도 도구를 부추기는 프롬프트에서 도구 호출이
  * 없었다. 호출자 system 은 세션마다 `_meta` 로 붙으므로 본문은 비운다.

@@ -24,7 +24,7 @@ import {
 } from "../common/provider-dispatcher";
 import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin";
 import { agyAcpPool, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
-import { sweepStaleAgentDirs } from "./agy-agent";
+import { AntigravityModelUnavailableError, sweepStaleAgentDirs } from "./agy-agent";
 import {
   type AgyCliCheck,
   agyCliCheckToError,
@@ -34,6 +34,7 @@ import {
 import { housekeepAgyAccount } from "./agy-housekeeping";
 import {
   ANTIGRAVITY_PROVIDER,
+  AntigravityRequestError,
   assertSupportedAntigravityModel,
   resolveAntigravityEffort,
 } from "./antigravity-constants";
@@ -261,6 +262,16 @@ export class AntigravityDispatcher implements ProviderDispatcher {
       );
     } catch (e) {
       if (e instanceof AntigravityAuthRequiredError) await this.markAuthRequired(account);
+
+      // 계정 플랜에 없는 모델이다. qgrid 는 계정별 모델을 추적하지 않으므로 다른 계정으로 넘기지 않고
+      // 호출자가 고칠 수 있는 400 으로 돌려준다. slug 오류와 구분하도록 agy 원문을 남긴다.
+      if (e instanceof AntigravityModelUnavailableError) {
+        logger.warn(`${account.name} rejected model ${model}: ${e.agyMessage}`);
+        throw new AntigravityRequestError(
+          `${ANTIGRAVITY_PROVIDER}/${model} is not available on account ${account.name} (its Antigravity plan does not include this model); target an account whose plan includes it with tokenName`,
+        );
+      }
+
       throw e;
     }
 
