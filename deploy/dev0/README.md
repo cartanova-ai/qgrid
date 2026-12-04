@@ -37,6 +37,9 @@ The existing PostgreSQL database is retained in place. Persistent session data:
 
 - `/mnt/data-ssd/qgrid/anthropic-config` mounts at `/tmp/qgrid-anthropic-config`.
 - `/mnt/data-ssd/qgrid/anthropic-cwd` mounts at `/tmp/qgrid-anthropic`.
+- The named volume `qgrid_antigravity-homes` mounts at `/home/node/.qgrid/antigravity`
+  and holds each Antigravity account's agy login. Without it, every new task
+  starts with empty slots and all Antigravity accounts need to log in again.
 
 Swarm owns restart and recovery. Updates use `stop-first`; active responses can
 be interrupted because qgrid has no SIGTERM drain handler. Use a quiet traffic

@@ -13,6 +13,7 @@ services:
     volumes:
       - /mnt/data-ssd/qgrid/anthropic-config:/tmp/qgrid-anthropic-config
       - /mnt/data-ssd/qgrid/anthropic-cwd:/tmp/qgrid-anthropic
+      - antigravity-homes:/home/node/.qgrid/antigravity
     stop_grace_period: 60s
     healthcheck:
       test:
@@ -42,6 +43,8 @@ services:
       rollback_config:
         parallelism: 1
         order: stop-first
+volumes:
+  antigravity-homes:
 networks:
   host:
     external: true
