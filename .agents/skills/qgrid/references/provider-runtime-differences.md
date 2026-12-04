@@ -41,7 +41,7 @@ ways. Details live in
 | Registration | One row per account; each is an `agy` login in its own HOME (`antigravity/local` = server process HOME, `antigravity/<name>` = slot under `QGRID_ANTIGRAVITY_HOME_DIR`); no secret in qgrid |
 | Token selection | Smooth weighted round-robin over active accounts that pass the per-account CLI/settings and quota gates, as on Anthropic; `tokenName` targets one account without touching weighted state |
 | Model routing | `antigravity/<base slug>`; qgrid sets the session `model` to the base slug and `thought_level` to the effort (never the `-low/-medium/-high` slug), and checks both echoed values |
-| Effort vocabulary | Per-model table (`gemini-4-hydrogen`: `low`, `medium`, `high`, `xhigh`); anything else is rejected, not dropped |
+| Effort vocabulary | Per-model table (`gemini-4-hydrogen`, `gemini-4-neon`: `low`, `medium`, `high`, `xhigh`; `gemini-4-carbon`: `low`, `medium`, `high`); anything else is rejected, not dropped |
 | Unsupported options | `verbosity`, `reasoningSummary`, `serviceTier`, image generation, `webSearch`, `thinking: false` fail with 400 |
 | System prompt | Caller system appended per session through `session/new` `_meta.antigravity.systemPrompt.append`; the fixed base agent `.agents/agents/qgrid-acp/agent.md` in the isolated cwd holds only frontmatter (`tools: []`, `inheritCustomizations: false`, `excludeDefaultComponents: true`) and no body; the input travels as one ACP `resource` block so slash-command tokens are not expanded |
 | Built-in tools | Removed by the base agent; any `tool_call`/`tool_call_update` update or `session/request_permission` aborts the request (permission requests are always cancelled) |

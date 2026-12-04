@@ -454,6 +454,7 @@ Each condition fails with a distinct message:
 | Quota-like prompt error | `quota exhausted (<account>): <message>` |
 | Timeout | `agy session timeout after <N>s` |
 | Unsupported model (400) | `Unsupported antigravity model: ...` |
+| Model not on the account's plan (400) | `antigravity/gemini-4-neon is not available on account antigravity/<name> (its Antigravity plan does not include this model); target an account whose plan includes it with tokenName` |
 | Tool attempt or permission request | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
 | Quota gate (every account over threshold) | `All antigravity tokens exceeded quota threshold: antigravity/a (threshold N%), antigravity/b (threshold M%)` |
 | Several accounts blocked for mixed reasons | `No antigravity account is available: <name>: <reason>; ...` |
@@ -506,20 +507,38 @@ session replaying the same history read 0. ACP `usage` is per turn, not cumulati
 
 ## Models, Effort, And Cost
 
-Supported (`agy models` base slugs, agy 1.2.3 on 2026-12-01): `gemini-4-hydrogen`. The Gemini 3.x
-slugs captured in September (`gemini-3.8-flash`, `3.7-flash`, `3.6-flash`, `3.1-pro`) are gone from
-the catalog. The catalog is per account and changes upstream without notice, so `agy models` on the
-serving host is the source of truth. qgrid always sends the base slug as the session `model` and the
-effort as `thought_level`; suffixed slugs (`-low`, `-medium`, ...) are never used. The per-model
-table `ANTIGRAVITY_MODEL_EFFORTS` is the only effort vocabulary (`gemini-4-hydrogen`:
-`low | medium | high | xhigh`); `resolveAntigravityEffort` uses `low` when effort is omitted and
-rejects any other value with the supported list instead of coercing it. The model catalog reads the
+Supported base slugs: `gemini-4-hydrogen` (every plan), `gemini-4-neon` and `gemini-4-carbon` (Pro
+and above; https://antigravity.google/docs/models, checked 2026-12-04). Hydrogen came from `agy models`
+(agy 1.2.3, 2026-12-01). The documentation shows `--model gemini-4-neon-xhigh`, so Neon's base slug follows
+the Hydrogen pattern. Carbon's slug `gemini-4-carbon` is inferred from that pattern, because the only
+measured account was Hydrogen-only. The Gemini 3.x slugs captured in September (`gemini-3.8-flash`,
+`3.7-flash`, `3.6-flash`, `3.1-pro`) are gone from the catalog. Enterprise-only models (Argon, Gemini
+3.x Flash, Gemini 3.1 Pro) are not listed.
+
+The catalog in qgrid is fixed (`ANTIGRAVITY_SUPPORTED_MODELS`). Which of those models an account can
+use depends on its plan, and agy exposes no plan, so qgrid lists every model a connected account might
+serve and tracks no per-account model list (user decision 2026-12-04). When the plan lacks the model,
+`session/set_config_option` `{configId: "model"}` answers JSON-RPC `-32602` `Unknown model ID:
+<slug>` (measured on a Hydrogen-only account, agy 1.5.23). `configureSession` turns that answer, only
+for the `model` option, into `AntigravityModelUnavailableError`. The session is closed by the usual
+cleanup, and the process stays up because this is neither a process nor a sign-in failure. The
+dispatcher maps the error to a 400 naming the account and logs agy's original message. It does not
+retry on another account. A wrong slug produces the same agy answer as a missing plan, so the log line
+is the only way to tell them apart. `agy models` on the serving host remains the way to check what an
+account serves.
+
+qgrid always sends the base slug as the session `model` and the effort as `thought_level`; suffixed
+slugs (`-low`, `-medium`, ...) are never used. The per-model table `ANTIGRAVITY_MODEL_EFFORTS` is the
+only effort vocabulary (`gemini-4-hydrogen` and `gemini-4-neon`: `low | medium | high | xhigh`;
+`gemini-4-carbon`: `low | medium | high`); `resolveAntigravityEffort` uses `low` when effort is
+omitted and rejects any other value with the supported list instead of coercing it. The model catalog reads the
 same table. The requested base slug is recorded as both requested and serving model because the CLI
 does not report a separate serving model.
 
-Cost uses the public Gemini API Standard table in `model-cost.ts`: Gemini 4 Hydrogen
-$1.50/$7.50 (output includes thinking)/$0.075 cached input, flat across its 1M context (checked
-2026-12-01). Subscription usage has no real invoice; the number is a comparison aid,
+Cost uses the public Gemini API Standard table in `model-cost.ts`, per 1M tokens as input / output
+(output includes thinking) / cached input, flat across the context with no >200k tier. Gemini 4
+Hydrogen costs $1.50/$7.50/$0.075 (checked 2026-12-01). Gemini 4 Neon costs $3.00/$15.00/$0.15 and
+Gemini 4 Carbon $4.00/$20.00/$0.20 (https://aistudio.google.com/docs/pricing, checked 2026-12-04). Subscription usage has no real invoice; the number is a comparison aid,
 `costSource = pricing_table`.
 
 ## Measured Deviations From The Original Brief
