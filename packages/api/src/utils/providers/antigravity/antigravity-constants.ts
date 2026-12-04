@@ -31,8 +31,16 @@ export const ANTIGRAVITY_DEFAULT_EFFORT = "low";
  * qgrid 가 받는 Gemini base slug. CLI 는 `gemini-4-hydrogen-low` 같은 접미 slug 와 `--effort` 를 함께
  * 주면 conflict 오류를 내므로, effort 를 별도 옵션으로 두는 다른 경로와 맞춰 base slug + `--effort`
  * 형태만 쓴다. Antigravity 가 호스팅하는 Claude/GPT 모델은 범위 밖이다.
+ *
+ * 계정 플랜별로 쓸 수 있는 모델이 다르다(Hydrogen 은 전 플랜, Neon·Carbon 은 Pro 이상). qgrid 는 계정 플랜을
+ * 알 수 없어 연결된 계정이 서빙할 수 있는 모델을 모두 나열하고, 플랜에 없는 모델은 agy 가 세션 설정에서
+ * 거부하면 400 으로 알린다. Enterprise 전용 모델(Argon, 3.x Flash, 3.1 Pro)은 나열하지 않는다.
  */
-export const ANTIGRAVITY_SUPPORTED_MODELS = ["gemini-4-hydrogen"] as const;
+export const ANTIGRAVITY_SUPPORTED_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+] as const;
 
 export type AntigravityModel = (typeof ANTIGRAVITY_SUPPORTED_MODELS)[number];
 
@@ -56,6 +64,8 @@ export const ANTIGRAVITY_WEEKLY_WINDOW_MINS = 7 * 24 * 60;
  */
 export const ANTIGRAVITY_MODEL_EFFORTS = {
   "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+  "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+  "gemini-4-carbon": ["low", "medium", "high"],
 } as const satisfies Record<AntigravityModel, readonly string[]>;
 
 /** 호출자가 고칠 수 있는 요청 오류(지원하지 않는 모델·effort). HTTP 400 으로 응답한다. */

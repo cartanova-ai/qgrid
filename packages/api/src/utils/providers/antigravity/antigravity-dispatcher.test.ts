@@ -213,6 +213,21 @@ describe("AntigravityDispatcher", () => {
     expect(runAgyAcpTurnMock.mock.calls[1]?.[0]).toMatchObject({ effort: "low" });
   });
 
+  it("effort 표는 모델마다 다르다: Neon 은 xhigh 를 받고 Carbon 은 400 으로 거부한다", async () => {
+    const d = ready();
+    await d.generate(baseReq({ model: "antigravity/gemini-4-neon", effort: "xhigh" }));
+    expect(runAgyAcpTurnMock.mock.calls[0]?.[0]).toMatchObject({ effort: "xhigh", model: "gemini-4-neon" });
+
+    const error = await d
+      .generate(baseReq({ model: "antigravity/gemini-4-carbon", effort: "xhigh" }))
+      .catch((e) => e);
+    expect(error).toMatchObject({ statusCode: 400 });
+    expect(error.message).toContain(
+      'effort "xhigh" is not supported for antigravity/gemini-4-carbon (supported: low, medium, high)',
+    );
+    expect(runAgyAcpTurnMock).toHaveBeenCalledTimes(1);
+  });
+
   it("전역 settings.json 이 unsafe 면(useG1Credits/toolPermission) spawn 전에 fail-closed", async () => {
     // CLI 확인은 계정이 풀에 들어올 때 돈다.
     checkAgyCliMock.mockResolvedValueOnce({
