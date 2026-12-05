@@ -14,7 +14,7 @@ import {
   getImageParts,
 } from "./qgrid-response-format";
 import { type QgridRunContext, type QueryInput, type QueryOutput } from "./qgrid.types";
-import { composeSystemWithSchemaContract } from "./schema-prompt";
+import { composeSystemWithSchemaContract, isColdSpawnModel } from "./schema-prompt";
 
 const logger = getLogger(["qgrid", "run-lifecycle"]);
 const STALE_RUN_THRESHOLD_MS = 30 * 60 * 1000;
@@ -122,7 +122,7 @@ export async function beforeQuery(args: QueryInput): Promise<{
     const inputImages = extractInputImagesForToolArgs(args);
     requestLogId = await RequestLogModel.createRun({
       user_prompt: args.prompt,
-      system_prompt: args.model?.startsWith("anthropic/")
+      system_prompt: isColdSpawnModel(args.model)
         ? composeSystemWithSchemaContract(args.system, args)
         : args.system,
       requested_model_name: args.model,

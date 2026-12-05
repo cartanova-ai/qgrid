@@ -994,7 +994,7 @@ describe("QgridDispatcherClass", () => {
     const generate = vi.fn(async (): Promise<GenerateResult> => providerResult());
     dispatcher.anthropicDispatcher = { generate } as never;
 
-    // 64KiB(ANTHROPIC_SCHEMA_ARGV_MAX_UTF8_BYTES) 초과, 전역 512KiB 미만 스키마.
+    // 64KiB(ARGV_SAFE_MAX_UTF8_BYTES) 초과, 전역 512KiB 미만 스키마.
     // structured 시절에는 argv 제한으로 거절됐지만 프롬프트 전달은 system 크기 분기가 흡수한다.
     const bigSchema = JSON.stringify({
       type: "object",

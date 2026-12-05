@@ -1,10 +1,10 @@
 /**
  * output schema / tool envelope 계약의 프롬프트 렌더링 (SON-532).
  *
- * anthropic 경로는 CC 에 --json-schema 를 전달하지 않는다 — 강제 없는 사후 채점(AJV)이
- * 소비자 의도와 충돌해 내부 재시도 루프를 만들었기 때문. 대신 여기서 계약을 텍스트로
- * 렌더해 system prompt 말미에 주입하고, 판정은 소비자 zod(스키마) / parseEnvelope
- * (envelope, tool-emulation.ts)가 맡는다.
+ * cold-spawn CLI 경로(anthropic, antigravity)는 CLI 에 --json-schema 를 전달하지 않는다 —
+ * Claude Code 의 사후 채점(AJV)은 내부 재시도 루프를 만들고, agy 의 헤드리스 권한 게이트는
+ * 결과 도구를 거부하기 때문. 대신 여기서 계약을 텍스트로 렌더해 system prompt 말미에
+ * 주입하고, 판정은 소비자 zod(스키마) / parseEnvelope(envelope, tool-emulation.ts)가 맡는다.
  *
  * 원칙:
  * - user 스키마는 수신 원형 그대로 안내한다 — strictify(전 필드 required 강제,
@@ -26,9 +26,25 @@ import {
 import { type QgridTool, type QueryInput } from "./qgrid.types";
 
 /**
- * system prompt 말미에 계약을 덧붙인다. anthropic 은 cold-only(매 턴 CC 재스폰 + system
- * 재전송)라 멀티턴에도 계약이 매 턴 일관되게 주입된다. system 이 argv 64KB 를 넘으면
- * claude-session 의 --system-prompt-file 분기가 흡수한다.
+ * Anthropic(Claude Code)과 Antigravity(agy)는 스키마/envelope 계약을 CLI 의 `--json-schema`
+ * 대신 system 텍스트로 전달한다.
+ */
+export function isColdSpawnProvider(provider?: string): provider is "anthropic" | "antigravity" {
+  return provider === "anthropic" || provider === "antigravity";
+}
+
+export function isColdSpawnModel(model?: string): boolean {
+  if (!model) return false;
+
+  const slash = model.indexOf("/");
+
+  return slash > 0 && isColdSpawnProvider(model.slice(0, slash));
+}
+
+/**
+ * system prompt 말미에 계약을 덧붙인다. anthropic 과 antigravity 는 매 턴 전체 계약이 담긴
+ * system prompt 를 전달한다. system 이 argv 64KB 를 넘으면 claude-session 의
+ * --system-prompt-file 분기가 흡수한다.
  */
 export function composeSystemWithSchemaContract(
   system: string | undefined,

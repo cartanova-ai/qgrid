@@ -67,7 +67,6 @@ Refresh is attempted through `QgridFrame.refreshToken` with provider set to `ant
 ```text
 claude -p
   --tools ""
-  --allowed-tools StructuredOutput        # legacy structured path only — unused since SON-532
   --disallowedTools Monitor PushNotification RemoteTrigger
   --input-format stream-json
   --output-format stream-json
@@ -82,7 +81,6 @@ claude -p
   --effort <effort-or-low>
   --disable-slash-commands
   --session-id <uuid>
-  --json-schema <schema>                  # legacy structured path only — unused since SON-532
 ```
 
 Important details:
@@ -91,8 +89,8 @@ Important details:
 - **qgrid no longer passes `--json-schema` (SON-532).** Schema and tool-envelope contracts are
   rendered as text (`schema-prompt.ts`) and appended to the system prompt; CC runs in plain text
   mode, qgrid strips code fences (`fence-strip.ts`), and validation belongs to the consumer's zod
-  and qgrid's `parseEnvelope`. The `buildClaudeArgs` structured branch remains in code but is
-  unreachable from qgrid dispatch.
+  and qgrid's `parseEnvelope`. The legacy `--json-schema` / `StructuredOutput` spawn branch has
+  been removed from `claude-session.ts` and `anthropic-dispatcher.ts`.
 - `--setting-sources project` plus seeded settings isolates user configuration.
 - `--system-prompt` or `--system-prompt-file` is always supplied. Omitting it would allow Claude Code default system prompt injection.
 - Large system prompts over 64 KiB are written to a temporary file to avoid argv `E2BIG` — this
@@ -122,7 +120,6 @@ Included env:
 - `CLAUDE_CODE_DISABLE_WORKFLOWS=1`
 - `CLAUDE_CODE_ATTRIBUTION_HEADER=0`
 - `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` when model does not support qgrid's 1M path
-- `MAX_STRUCTURED_OUTPUT_RETRIES` for streaming structured output only (not non-streaming `generate`)
 
 Never pass `ANTHROPIC_API_KEY` or inherited auth env vars to child processes. OAuth must flow through `CLAUDE_CODE_OAUTH_TOKEN`.
 
@@ -239,7 +236,9 @@ round trips per call, 216–512 s latency, and 4.7–9.1× billed output tokens,
 one request-log row. OpenAI keeps the strictified schema because constrained decoding actually
 enforces it there.
 
-Legacy notes (structured path, unreachable from qgrid dispatch but still in `claude-session.ts`):
+Historical notes (the `--json-schema` / `MAX_STRUCTURED_OUTPUT_RETRIES` branch was removed from
+`claude-session.ts`; `stream-json-adapter.ts` retains `StructuredOutput` event parsing only for
+historical repro fixtures):
 `MAX_STRUCTURED_OUTPUT_RETRIES` was pinned to 1 only for structured **streaming** calls (SON-495 —
 a retry inside a stream doubles wall-clock); non-streaming kept CC's default budget because
 pinning it caused 39.6% failures on `deti_production` Opus 4.8. Compliance measurement for the

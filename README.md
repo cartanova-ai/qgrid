@@ -2,9 +2,9 @@
 
 **English** · [한국어](./README.ko.md)
 
-**Use your LLM subscription tokens like an API.** Qgrid is an LLM proxy server that exposes OpenAI, Anthropic, and xAI (Grok) subscription credits as an HTTP API.
+**Use your LLM subscription tokens like an API.** Qgrid is an LLM proxy server that exposes OpenAI, Anthropic, xAI (Grok), and Google Antigravity subscription credits as an HTTP API.
 
-Call GPT-6, Claude Opus, Grok, and more on a **flat-rate subscription** instead of pay-as-you-go API keys. Pool the quotas of N accounts and distribute requests in parallel.
+Call GPT-6, Claude Opus, Gemini 4, Grok, and more on a **flat-rate subscription** instead of pay-as-you-go API keys. Pool the quotas of N accounts and distribute requests in parallel.
 
 ---
 
@@ -12,25 +12,26 @@ Call GPT-6, Claude Opus, Grok, and more on a **flat-rate subscription** instead 
 
 Existing subscription-token proxies (claude-proxy and the like) are **single-turn text proxies** — they invoke a CLI once and return text. Subscription tokens aren't usable through an official API, only through the CLI/app, and a bare CLI invocation doesn't support API features like tool calls, structured output, or multi-turn agent loops.
 
-Qgrid solves this with an AI SDK `LanguageModelV3` custom provider over three subscription-backed runtimes:
+Qgrid solves this with an AI SDK `LanguageModelV3` custom provider over four subscription-backed runtimes:
 
 - **OpenAI** — Direct HTTPS requests to `https://chatgpt.com/backend-api/codex/responses`, with streaming responses decoded from SSE. Qgrid sends Codex CLI identity headers and replays the full conversation history on every turn. An opaque key derived from `sessionKey` supplies prompt-cache affinity without retaining provider threads.
 - **Anthropic** — Claude Code in `stream-json` mode. Qgrid spawns a fresh, isolated process per request and replays the full conversation history, so multi-turn works without persistent sessions.
 - **Grok (xAI)** — Direct requests with one xAI subscription OAuth token: the Grok chat proxy (`cli-chat-proxy.grok.com`) for text, and `api.x.ai` for images, video, speech-to-text, and text-to-speech. Qgrid replays the conversation history itself.
+- **Antigravity** — Runs the signed-in `agy` CLI on the server host as one resident `agy acp` process per account `HOME` slot, routes across accounts by weight, and pins clean ACP sessions for multi-turn Gemini cache reuse.
 
 As a result:
 
-- **Tool Calling** — The AI SDK's `tools` option works as-is on both providers. The server produces tool-call shapes through structured output emulation, and the AI SDK manages tool execution.
+- **Tool Calling** — The AI SDK's `tools` option works as-is across all four providers. The server produces tool-call shapes through structured output emulation, and the AI SDK manages tool execution.
 - **Multi-step Agent Loop** — `stopWhen` and `maxSteps` automatically repeat tool-call → tool execution → next turn. You can build agents on a subscription token.
-- **Structured Output** — Request a JSON schema with `Output.object({ schema })`. OpenAI enforces it through codex constrained decoding; Anthropic delivers the schema as prompt guidance (Claude Code runs in plain text mode — no `--json-schema` scoring or hidden retries), and validation happens in the consumer's zod. Non-conforming Anthropic output fails honestly instead of returning broken JSON.
-- **Prompt Caching** — Pass a `sessionKey` to derive stable, opaque OpenAI prompt-cache affinity while Qgrid replays the full history on every request.
+- **Structured Output** — Request a JSON schema with `Output.object({ schema })`. OpenAI and Grok enforce it through constrained decoding; Anthropic and Antigravity deliver the caller's original schema as prompt guidance in plain text mode (no `--json-schema` scoring or hidden retries), strip code fences, and rely on validation in the consumer's zod. Non-conforming output fails honestly instead of returning broken JSON.
+- **Prompt Caching** — Pass a `sessionKey` to derive stable, opaque prompt-cache affinity on OpenAI and Grok while Qgrid replays the full history on every request, or to pin and resume the ACP session on Antigravity.
 - **Streaming** — Real-time text streaming over SSE via the [Sonamu Framework](https://github.com/cartanova-ai/sonamu).
 
 ---
 
 ## Why Qgrid?
 
-- **Zero API key cost** — Reuse the OpenAI, Anthropic, and xAI subscription tokens you already pay for. No separate pay-as-you-go API key required.
+- **Zero API key cost** — Reuse the OpenAI, Anthropic, xAI, and Antigravity subscriptions you already pay for. No separate pay-as-you-go API key required.
 - **Tool Calling + Agent Loop** — Run tool calls and multi-step agent loops on a subscription token. Not just a plain text proxy.
 - **AI SDK compatible** — Swap a single `model` line in your existing code. `generateText`, `streamText`, structured output, and tool calls all work.
   ```ts
@@ -41,7 +42,7 @@ As a result:
 - **Image generation** — Use AI SDK `generateImage` with `qgrid.image()` for direct subscription-backed generation and editing. Dashboard chat offers an image tool automatically and uses the same Images endpoints for ordinary and transparent output.
 - **Video and voice** — Grok video with `experimental_generateVideo`; speech-to-text and text-to-speech on Grok and OpenAI with `transcribe` and `generateSpeech`; GPT-Live voice conversations over WebRTC.
 - **Decisions** — AI SDK `experimental_decide` on OpenAI Decisions (`gpt-6-luna`): choices, scores, and true/false probabilities without generating text.
-- **OpenAI + Anthropic + Grok** — Register subscription tokens for all three. One-click OAuth login.
+- **OpenAI + Anthropic + Grok + Antigravity** — Register subscription accounts for all four. One-click OAuth login for OpenAI, Anthropic, and Grok, plus dashboard or terminal `agy` Google sign-in for Antigravity.
 
 ---
 
@@ -114,6 +115,7 @@ If you're already using the google/openai provider directly, **add one line** to
 - **OpenAI** — Calls `https://chatgpt.com/backend-api/codex/responses` directly. The default `QGRID_OPENAI_TRANSPORT=websocket` mode scheme-swaps that URL to `wss` and reuses a connection for sequential requests with the same prompt-cache affinity. Requests without cache affinity use one connection each. `QGRID_OPENAI_TRANSPORT=https` remains available but does not preserve prompt-cache connection affinity. Qgrid does not replay ambiguous requests. Only a definitively rejected 401 handshake may refresh credentials and reconnect once. Requests run uncapped; new work uses smooth weighted routing across eligible tokens. Invalid selector values fail during dispatcher configuration.
 - **Anthropic** — Spawns a fresh, isolated Claude Code process per request (`stream-json` in/out) with per-token config isolation. Conversation history is replayed each turn; OAuth tokens are refreshed automatically.
 - **Grok** — Calls the xAI subscription endpoints directly with smooth weighted routing across tokens. `QGRID_GROK_MAX_INFLIGHT_PER_TOKEN` optionally caps concurrent requests per token.
+- **Antigravity** — Keeps one resident `agy acp` process per account `HOME` slot (`QGRID_ANTIGRAVITY_HOME_DIR`) with smooth weighted routing across accounts. Qgrid stores only the slot path and never stores Antigravity OAuth tokens.
 - **Other OpenAI APIs** — Realtime voice, GPT-Live, and Decisions share the OpenAI token pool (selection, quota gate, OAuth refresh) with the Responses route. Decisions calls the public `api.openai.com/v1/decisions` endpoint with the subscription token.
 - **Quota threshold** — Each token has a utilization threshold (default 80%). Tokens over the threshold are excluded from routing until their rolling window recovers.
 - **Request Log** — Records each request's generate steps, tool-call steps, reasoning, token usage, cache metrics, TTFT, and cost in the DB. View them in the dashboard.
@@ -382,6 +384,7 @@ Qgrid uses [Standard API pricing](https://developers.openai.com/api/docs/pricing
 | `QGRID_DB_NAME` | Database name (CLI) | `qgrid` |
 | `QGRID_OPENAI_TRANSPORT` | OpenAI Responses transport: `websocket` or `https` | `websocket` |
 | `QGRID_GROK_MAX_INFLIGHT_PER_TOKEN` | Cap on concurrent Grok requests per token. Unset means uncapped | — |
+| `QGRID_ANTIGRAVITY_HOME_DIR` | Base directory for per-account Antigravity `HOME` slots. Unset uses only the host `antigravity/local` login | (none) |
 | `QGRID_ALIGNER_MODEL` | Path to the speech aligner model (see the CLI README) | `~/.cache/qgrid/models/mms-300m-fa-int8.onnx` |
 | `SLACK_BOT_TOKEN` | Slack bot token for token-expiry notifications. Unset disables notifications | — |
 | `SLACK_CHANNEL_ID` | Slack channel that receives those notifications | — |
@@ -412,6 +415,7 @@ packages/
 - PostgreSQL
 - Docker (if running PostgreSQL locally as a container)
 - [Claude Code](https://www.anthropic.com/claude-code) (for Anthropic models)
+- [Antigravity CLI (`agy`)](https://antigravity.google/docs/cli) (for Antigravity models)
 
 ---
 
@@ -420,8 +424,9 @@ packages/
 - **OpenAI models**: use the direct private Codex Responses backend. Sampling parameters like `temperature` and `maxOutputTokens` are not supported by this route.
 - **Anthropic models**: Claude Code based. Requires OAuth login. Tool calling and object structured output are supported; OpenAI-style `sessionKey` cache affinity does not apply because every request runs in a fresh process.
 - **Grok models**: xAI subscription based. Options follow the `@ai-sdk/xai` names under `providerOptions.xai`; token names carry the `grok/` prefix.
-- **Structured output on Anthropic**: unlike codex (constrained decoding), the Anthropic route has no enforcement mechanism. Qgrid renders the caller's original schema — and the tool envelope contract when tools are present — as text at the end of the system prompt, runs Claude Code in plain text mode, and strips code fences from the reply. The response is JSON text guided by the schema, not server-validated JSON: **validate it with your own schema (the AI SDK's `Output.object` zod does this automatically)**. Non-conforming output surfaces as an explicit validation failure on your side instead of hidden Claude Code retries.
-- **Positional tuples (OpenAI)**: OpenAI normalizes and enforces positional tuple constraints in supported positive schema positions. Tuples in negative, conditional, or otherwise non-normalizable positions fail with HTTP 400 instead of being rewritten with changed semantics. References from those positions are rejected for the same reason; definitions are normalized globally. Tuple nodes must explicitly use `type: "array"`; nullable tuples use `anyOf`. The Anthropic route delivers the schema as prompt text without rewriting, so these restrictions do not apply there.
-- **Schema references (OpenAI)**: structured schemas accept only local root-relative JSON Pointer `$ref` values targeting the document root or a chain of `$defs`/`definitions` entry roots. References into properties, tuple internals, conditionals, or literal values fail with HTTP 400 because normalization can move or rewrite those targets. Resource IDs, anchors, external refs, dynamic refs, and recursive refs are also rejected. The Anthropic route passes the schema through verbatim, so any `$ref` form the model can read is accepted.
+- **Antigravity models**: resident `agy acp` runtime. Text input only; rejects `thinking: false`, image generation, and web search.
+- **Structured output on Anthropic and Antigravity**: unlike codex (constrained decoding), the Anthropic and Antigravity routes have no enforcement mechanism. Qgrid renders the caller's original schema — and the tool envelope contract when tools are present — as text at the end of the system prompt, runs the CLI in plain text mode, and strips code fences from the reply. The response is JSON text guided by the schema, not server-validated JSON: **validate it with your own schema (the AI SDK's `Output.object` zod does this automatically)**. Non-conforming output surfaces as an explicit validation failure on your side instead of hidden CLI retries.
+- **Positional tuples (OpenAI)**: OpenAI normalizes and enforces positional tuple constraints in supported positive schema positions. Tuples in negative, conditional, or otherwise non-normalizable positions fail with HTTP 400 instead of being rewritten with changed semantics. References from those positions are rejected for the same reason; definitions are normalized globally. Tuple nodes must explicitly use `type: "array"`; nullable tuples use `anyOf`. The Anthropic and Antigravity routes deliver the schema as prompt text without rewriting, so these restrictions do not apply there.
+- **Schema references (OpenAI)**: structured schemas accept only local root-relative JSON Pointer `$ref` values targeting the document root or a chain of `$defs`/`definitions` entry roots. References into properties, tuple internals, conditionals, or literal values fail with HTTP 400 because normalization can move or rewrite those targets. Resource IDs, anchors, external refs, dynamic refs, and recursive refs are also rejected. The Anthropic and Antigravity routes pass the schema through verbatim, so any `$ref` form the model can read is accepted.
 - **Schema budget**: output/tool schema serialization, tool names, descriptions, JSON escaping, and composition framing share one aggregate 512 KiB UTF-8 budget.
 - **Quota management**: Subscription rate limits apply (5-hour / 7-day rolling window). Each token has a quota threshold (default 80%) that excludes it from routing when exceeded; tokens can also be disabled manually in the dashboard.

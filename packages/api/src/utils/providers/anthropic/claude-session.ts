@@ -11,7 +11,6 @@
  *  - withSessionLock 은 exported primitive 로 유지한다. 기본 경로에서는 매 호출 새 session-id 라
  *    사실상 no-contention 이지만, 직접 호출자/테스트의 직렬화 보장은 보존한다.
  *  - stream-json 직렬화 시 SDK envelope(uuid/session_id/parent_tool_use_id) decorate.
- *  - structured output 일 때 출력 파서에 { structuredOutput: true } 전달(없으면 streamObject 깨짐).
  */
 
 import { spawn } from "node:child_process";
@@ -19,10 +18,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 
 import { type JsonValue, type TokenUsageBreakdown, type UserInput } from "../common/provider-types";
-import {
-  ARGV_SAFE_MAX_UTF8_BYTES,
-  assertAnthropicSchemaArgvSize,
-} from "../common/schema-validation";
+import { ARGV_SAFE_MAX_UTF8_BYTES } from "../common/schema-validation";
 import { createTtftTracker } from "../common/ttft";
 import {
   ANTHROPIC_CLAUDE_CWD,
@@ -105,7 +101,6 @@ export interface ClaudeSessionRequest {
   token: string; // OAuth access token
   model: string;
   system?: string;
-  jsonSchema?: string; // 있으면 structured output
   effort?: string;
   thinking?: boolean;
   timeoutMs: number;
@@ -156,41 +151,6 @@ export function oneMillionEnv(supported: boolean): { CLAUDE_CODE_DISABLE_1M_CONT
   return supported ? {} : { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" };
 }
 
-// SON-495: structured output retry 를 1 로 고정한다. CC 가 attempt 를 reject 하고 retry 하면
-// `{rejected}{accepted}` 누적이 AI-SDK 의 JSON.parse 를 깨뜨리므로, retry 자체를 막아 그 경로를
-// 원천 차단한다. `0` 은 CC query loop(`callsThisQuery >= maxRetries`)가 첫 attempt emit 전에
-// 실패시키므로(`error_max_structured_output_retries`) 외부 값이 1 미만이어도 1 로 클램프한다.
-export interface StructuredOutputRetriesEnv {
-  MAX_STRUCTURED_OUTPUT_RETRIES: string;
-}
-
-export function structuredOutputRetriesEnv(
-  raw = process.env.MAX_STRUCTURED_OUTPUT_RETRIES,
-): StructuredOutputRetriesEnv {
-  if (!raw) return { MAX_STRUCTURED_OUTPUT_RETRIES: "1" };
-  const parsed = Number.parseInt(raw, 10);
-
-  if (!Number.isFinite(parsed)) return { MAX_STRUCTURED_OUTPUT_RETRIES: "1" };
-
-  return { MAX_STRUCTURED_OUTPUT_RETRIES: String(Math.max(parsed, 1)) };
-}
-
-// SON-495 의 retry 고정은 "스트리밍 + structured" 조합 한정 정책이다. 스트림에서 retry 가 돌면
-// wall-clock 이 2배가 되어 실용성이 없기 때문이다(원 결정 사유). 논스트림 generate 는 애초에 완료를
-// 기다리므로 그 사유가 성립하지 않는다. 반면 Claude 계열은 OpenAI 대비 structured output 준수율이
-// 낮아, 논스트림까지 retry=1 로 묶으면 1회 reject 가 곧바로
-// `error_max_structured_output_retries` 로 직결된다(실측: deti_production opus-4-8 실패율 39.6%).
-// 스트리밍 여부는 `--include-partial-messages` 를 붙이는 generateStream 경로에서만 true 가 되므로
-// (anthropic-dispatcher 의 generate/generateStream 분기) 이를 실질 구분자로 쓴다.
-// 비성공 subtype 을 항상 isError 로 올리는 SON-495 의 나머지 절반은 그대로 유지된다 — retry 후에도
-// degenerate 출력이면 조용히 통과시키지 않고 정직하게 실패한다.
-export function shouldPinStructuredRetries(opts: {
-  useStructured: boolean;
-  includePartialMessages?: boolean;
-}): boolean {
-  return opts.useStructured && opts.includePartialMessages === true;
-}
-
 // Linux 단일 argv 인자 한계(MAX_ARG_STRLEN = PAGE_SIZE×32 = 128KB, 커널 하드코딩 상수)
 // 시스템 프롬프트가 이를 넘으면 execve 가 E2BIG 로 거부된다. deti 등 대형 프롬프트는 실측
 // 평균 343KB·최대 485KB(opus-4-8)라 일상적으로 초과한다. 한계의 절반(64KB)을 임계값으로 잡아
@@ -208,20 +168,11 @@ export function buildClaudeArgs(opts: {
   systemPromptFile?: string;
   effort?: string;
   thinking?: boolean;
-  jsonSchema?: string;
   sessionId: string;
   needsOneMillionSuffix?: boolean;
   includePartialMessages?: boolean;
 }): Array<string> {
   const thinking = resolveAnthropicThinking(opts.model, opts.thinking, opts.effort);
-  const useStructured = Boolean(opts.jsonSchema && opts.jsonSchema.length > 0);
-
-  if (useStructured) assertAnthropicSchemaArgvSize(opts.jsonSchema!);
-
-  // --tools "" 로 전체 차단, structured(jsonSchema 있음) 면 StructuredOutput 만 허용.
-  const toolArgs = useStructured
-    ? ["--tools", "", "--allowed-tools", "StructuredOutput"]
-    : ["--tools", ""];
 
   // 시스템 프롬프트: 파일 경로가 오면 --system-prompt-file, 아니면 inline --system-prompt.
   // (호출부가 크기로 분기해 둘 중 하나만 채운다. 둘 다 없으면 빈 --system-prompt.)
@@ -229,9 +180,10 @@ export function buildClaudeArgs(opts: {
     ? ["--system-prompt-file", opts.systemPromptFile]
     : ["--system-prompt", opts.system ?? ""];
 
-  const args: Array<string> = [
+  return [
     "-p",
-    ...toolArgs,
+    "--tools",
+    "",
     "--disallowedTools",
     ...ANTHROPIC_DISALLOWED_TOOLS,
     "--input-format",
@@ -257,15 +209,11 @@ export function buildClaudeArgs(opts: {
     "--session-id",
     opts.sessionId,
   ];
-
-  if (useStructured) args.push("--json-schema", opts.jsonSchema!);
-
-  return args;
 }
 
 /**
  * Claude 세션을 spawn 해 한 turn 을 실행한다. per-session 락으로 직렬화된다.
- * @param onDelta 점진 텍스트 delta(streamText) 또는 structured 부분 JSON(streamObject).
+ * @param onDelta 점진 텍스트 delta(streamText).
  */
 export function runClaudeSession(
   req: ClaudeSessionRequest,
@@ -280,7 +228,6 @@ export function runClaudeSession(
   const supportsOneMillion = supports1MContext(model);
   const needsOneMillionSuffix = needsCli1mSuffix(model);
   const sessionId = randomUUID();
-  const useStructured = Boolean(req.jsonSchema && req.jsonSchema.length > 0);
   const workerId = makeAnthropicWorkerId(req.tokenId);
 
   return withSessionLock(sessionId, () => {
@@ -303,7 +250,6 @@ export function runClaudeSession(
       systemPromptFile,
       effort: req.effort,
       thinking: req.thinking,
-      jsonSchema: req.jsonSchema,
       sessionId,
       needsOneMillionSuffix,
       includePartialMessages: req.includePartialMessages,
@@ -342,17 +288,6 @@ export function runClaudeSession(
       env.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS = "1";
       env.CLAUDE_CODE_DISABLE_WORKFLOWS = "1";
       env.CLAUDE_CODE_ATTRIBUTION_HEADER = "0";
-
-      // structured + 스트리밍일 때만 retry 를 고정한다(SON-495). text 모드와 논스트림
-      // generate 는 CC 기본 retry 를 그대로 쓴다.
-      if (
-        shouldPinStructuredRetries({
-          useStructured,
-          includePartialMessages: req.includePartialMessages,
-        })
-      ) {
-        Object.assign(env, structuredOutputRetriesEnv());
-      }
 
       const child = spawn("claude", args, {
         // stderr 도 캡처: invalid OAuth / 잘못된 플래그 / CLI 검증 실패가
@@ -441,7 +376,6 @@ export function runClaudeSession(
 
         for (const line of lines) {
           const result = handleStreamJsonLine(line, onTrackedDelta, {
-            structuredOutput: useStructured,
             state: streamState,
           });
 

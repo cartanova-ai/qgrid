@@ -188,32 +188,6 @@ describe("AnthropicDispatcher", () => {
     expect(call.input).toEqual([{ type: "text", text: "hi", text_elements: [] }]);
   });
 
-  it("structured(outputSchema): jsonSchema 로 직렬화되어 전달", async () => {
-    const d = new AnthropicDispatcher();
-    d.onTokenAdded(1, "tok-A", creds(), null, 1);
-    await d.generate(baseReq({ outputSchema: { type: "object", properties: {} } }));
-
-    const call = firstRunRequest();
-    expect(call.jsonSchema).toBe(JSON.stringify({ type: "object", properties: {} }));
-  });
-
-  it("argv 안전 한도를 넘는 structured schema를 session 실행 전에 거부한다", async () => {
-    const d = new AnthropicDispatcher();
-    d.onTokenAdded(1, "tok-A", creds(), null, 1);
-
-    await expect(
-      d.generate(
-        baseReq({
-          outputSchema: {
-            type: "object",
-            description: "x".repeat(64 * 1024),
-          },
-        }),
-      ),
-    ).rejects.toThrow("Anthropic dispatch schema exceeds argv UTF-8 byte limit");
-    expect(runClaudeSessionMock).not.toHaveBeenCalled();
-  });
-
   it("요청 timeoutMs를 Claude session에 전달하고 미지정 시 240초 기본값을 쓴다", async () => {
     const d = new AnthropicDispatcher();
     d.onTokenAdded(1, "tok-A", creds(), null, 1);

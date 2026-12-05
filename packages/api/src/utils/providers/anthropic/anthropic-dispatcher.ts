@@ -16,7 +16,6 @@ import {
   type GenerateStreamCallbacks,
   type ProviderDispatcher,
 } from "../common/provider-dispatcher";
-import { serializeAndValidateDispatchSchema } from "../common/schema-validation";
 import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin";
 import { assertSupportedOneMillionSuffix, canonicalAnthropicModel } from "./anthropic-constants";
 import { invalidateAnthropicQuotaUsage, readAnthropicQuotaUsage } from "./anthropic-quota";
@@ -270,7 +269,6 @@ export class AnthropicDispatcher implements ProviderDispatcher {
       const model = canonicalAnthropicModel(req.model);
       const thinking = resolveAnthropicThinking(model, req.thinking, req.effort);
       assertAnthropicThinkingRuntime(thinking.extraBody);
-      const jsonSchema = serializeAndValidateDispatchSchema(req.outputSchema, "anthropic");
 
       const token = await this.selectToken(model, req.preferredTokenId);
 
@@ -310,7 +308,6 @@ export class AnthropicDispatcher implements ProviderDispatcher {
           token: accessToken,
           model,
           system: req.systemPrompt,
-          jsonSchema,
           effort: req.effort,
           thinking: req.thinking,
           timeoutMs: req.timeoutMs ?? DEFAULT_CLI_SPAWN_TIMEOUT_MS,

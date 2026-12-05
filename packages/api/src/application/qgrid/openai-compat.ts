@@ -92,9 +92,7 @@ export function toQueryInput(req: ChatCompletionRequest, projectName?: string): 
 
 export function toChatCompletion(result: QueryOutput, requestedModel: string) {
   const { usage } = result;
-
-  const promptTokens =
-    usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
+  const promptTokens = usage.input_tokens;
 
   return {
     id: `chatcmpl-${result.requestLogId ?? crypto.randomUUID()}`,
