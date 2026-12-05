@@ -97,10 +97,10 @@ console.log(output.title, output.authors);
 Schemas with a top-level `object` are forwarded to the server. If the top level is not an
 `object` (e.g. array), the AI SDK falls back to client-side parsing and a warning is logged.
 
-> **Note for Anthropic models:** enforcement differs by provider. OpenAI/codex constrains
-> decoding to the schema, so non-conforming output is rare. The Anthropic route has no
+> **Note for Anthropic and Antigravity models:** enforcement differs by provider. OpenAI/codex constrains
+> decoding to the schema, so non-conforming output is rare. The Anthropic and Antigravity routes have no
 > enforcement mechanism: qgrid delivers your original schema as prompt guidance at the end of
-> the system prompt, Claude Code generates plain text, and the server only strips code fences.
+> the system prompt, the CLI generates plain text, and the server only strips code fences.
 > The reply is schema-guided JSON text, **not server-validated JSON** — validation happens in
 > this SDK via your zod schema (`Output.object` does this automatically), and a non-conforming
 > reply surfaces as an explicit validation error on your side instead of hidden server retries.

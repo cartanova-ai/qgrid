@@ -129,10 +129,11 @@ Key decisions:
   envelope now travel as text at the end of the system prompt (`schema-prompt.ts`, consumer's
   original schema, no strictify), the server strips fences only (`fence-strip.ts`), and validation
   is consumer zod / `parseEnvelope`. Honest failure on violations is unchanged.
-- Legacy (structured path, unreachable from qgrid dispatch): `MAX_STRUCTURED_OUTPUT_RETRIES=1`
-  means one attempt (never set 0), and the retry pin was scoped to **streaming** structured calls
-  only — SON-495's latency argument does not hold for non-streaming `generate`, where pinning
-  produced a 39.6% failure rate for `deti_production` on Opus 4.8 (dev0, 2026-07).
+- Historical note (SON-495, superseded by SON-532 and removed from `claude-session.ts`):
+  `MAX_STRUCTURED_OUTPUT_RETRIES=1` means one attempt (never set 0), and the retry pin was scoped to
+  **streaming** structured calls only — SON-495's latency argument does not hold for non-streaming
+  `generate`, where pinning produced a 39.6% failure rate for `deti_production` on Opus 4.8 (dev0,
+  2026-07).
 - 1M context support is measured per model and is a mitigation, not a guarantee. It reduces compaction/hang frequency for huge prompts, but does not make every structured prompt reliable.
 - Spawn env must be whitelisted. Never pass inherited `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `ANTHROPIC_BASE_URL` unless intentionally building an API-key/proxy path.
 - `--setting-sources project` is required for shared-service isolation. User/local Claude settings can load hooks or memory and leak context across requests.

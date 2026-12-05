@@ -116,7 +116,7 @@ Input images are not stored in `request_logs.user_prompt`; that field remains th
 
 Structured output requests (those carrying a `jsonSchema`) persist three related fields:
 
-- `json_schema`: the raw JSON Schema text of the request contract. Stored at `createRun`, exposed only through the server-side `responseTypeTs` conversion API (compact `type` declaration + reconstructed zod expression); the detail subset does not carry the raw text.
+- `json_schema`: the raw JSON Schema text of the request contract. Stored at `createRun`, exposed only through the server-side `responseTypeTs` conversion API (compact `type` declaration + reconstructed zod expression); the detail subset does not carry the raw text. For cold-spawn routes (`anthropic/*` and `antigravity/*`), `beforeQuery` also stores the composed `composeSystemWithSchemaContract` text (schema and/or client tool protocol) in `request_logs.system_prompt`.
 - `is_structured`: boolean written at `createRun` from `json_schema` presence. Exists so the list subset can distinguish structured vs plain rows without shipping schema text; it is denormalized, so any future path that writes `json_schema` must set it too.
 - `response_json_ok`: tri-state verdict written at the succeeded `finishRun`. `true`/`false` = structured response parsed/failed `JSON.parse`; `null` = non-structured request, error/aborted run, or a row written before the column existed. The list keeps the `broken` badge for explicit `false` but exposes no dedicated filter.
 

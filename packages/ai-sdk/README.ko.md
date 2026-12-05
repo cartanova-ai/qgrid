@@ -97,7 +97,14 @@ console.log(output.title, output.authors);
 top-level이 `object`인 schema는 서버 structured output으로 전달되어 강제됩니다.
 top-level이 `object`가 아니면 (예: array) AI SDK 클라이언트 파싱으로 fallback되며 경고 로그가 출력됩니다.
 
-> **Anthropic 모델 주의:** OpenAI/codex structured output은 디코딩 단계에서 schema를 강제(constrained decoding)하므로 이 부류 실패가 거의 없지만, Claude Code의 `--json-schema`는 `StructuredOutput` tool + 사후 검증 방식이라 복잡한 schema는 모델이 준수하지 못할 수 있습니다. qgrid는 structured streaming에만 `MAX_STRUCTURED_OUTPUT_RETRIES=1`을 주입해 1회 시도로 제한합니다(1 미만 값은 1로 클램프). non-stream `generate`에는 이 override를 주입하지 않고 Claude Code의 기본 retry 예산을 사용합니다. 각 경로의 시도 이후 검증이 실패하면 깨진 JSON 대신 명시적 에러를 반환합니다.
+> **Anthropic·Antigravity 모델 주의:** schema 강제 방식은 provider마다 다릅니다. OpenAI/codex는
+> 디코딩 단계에서 schema를 강제(constrained decoding)하므로 형식 위반이 드뭅니다. 반면 Anthropic과
+> Antigravity 경로에는 디코딩 강제 메커니즘이 없어 qgrid가 호출자의 원본 schema를 시스템 프롬프트
+> 말미에 안내 텍스트로 붙이고 평문 모드로 생성한 뒤 코드 펜스만 제거합니다. 응답은 **서버가 검증한
+> JSON이 아니라 schema 안내를 따른 JSON 텍스트**이며, 검증은 이 SDK가 호출자의 zod schema로
+> 수행합니다(`Output.object`가 자동 처리). 계약에 어긋난 응답은 숨은 서버 재시도 없이 호출자 쪽
+> 검증 오류로 드러납니다. 이 SDK 없이 raw HTTP API를 직접 호출하는 경우 응답 검증을 호출자가 직접
+> 수행해야 합니다.
 
 ### 스트리밍
 

@@ -14,7 +14,7 @@
 ## Intentional deviations
 
 - Added `tools/oxlint/anti-slop/package.json` (`{"type": "module"}`). The root package has no `type` field, so without this file Node emits `MODULE_TYPELESS_PACKAGE_JSON` and reparses the plugin on every lint run.
-- `@oxlint/plugins` is pinned at `1.59.0` to match the installed `oxlint`. Upstream builds against `1.78.0`. The rules load and run on 1.59.0, but `tsc` against 1.59.0 typings reports two `never` property errors (`rules/no-widen-then-assert.ts`, `shared/function-parameters.ts`). These go away with newer typings. Upgrade `oxlint` and `@oxlint/plugins` together.
+- `@oxlint/plugins` is pinned at `1.89.0` to match the installed `oxlint` (synced with the Sonamu 0.13 catalog; upstream builds against `1.78.0`). Keep `oxlint` and `@oxlint/plugins` upgraded together.
 
 ## Updating
 
