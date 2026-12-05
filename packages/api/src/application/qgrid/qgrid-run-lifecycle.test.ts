@@ -174,13 +174,18 @@ describe("qgrid run lifecycle start", () => {
     });
   });
 
-  it.each([undefined, "Caller system"])(
-    "logs the Anthropic schema instructions with system=%s",
-    async (system) => {
+  it.each([
+    ["anthropic/claude-opus-5-5", undefined],
+    ["anthropic/claude-opus-5-5", "Caller system"],
+    ["antigravity/gemini-4-carbon", undefined],
+    ["antigravity/gemini-4-carbon", "Caller system"],
+  ] as const)(
+    "logs the prompt schema contract for %s with system=%s",
+    async (model, system) => {
       const jsonSchema = '{"type":"object","properties":{"answer":{"type":"string"}}}';
       await beforeQuery({
         prompt: "hi",
-        model: "anthropic/claude-opus-5-5",
+        model,
         system,
         jsonSchema,
       });
@@ -192,6 +197,19 @@ describe("qgrid run lifecycle start", () => {
       expect(saved.json_schema).toBe(jsonSchema);
     },
   );
+
+  it("logs the client tool protocol in system_prompt for antigravity runs", async () => {
+    await beforeQuery({
+      prompt: "hi",
+      model: "antigravity/gemini-4-carbon",
+      system: "Caller system",
+      tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+    });
+
+    const saved = createRunMock.mock.calls[0]![0];
+    expect(saved.system_prompt).toMatch(/^Caller system\n\n/);
+    expect(saved.system_prompt).toContain("## Client Tool Protocol");
+  });
 
   it.each([
     ["openai/gpt-6-sol", "fast", "fast"],

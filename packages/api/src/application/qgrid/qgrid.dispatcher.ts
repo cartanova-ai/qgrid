@@ -46,7 +46,7 @@ import {
   type QueryOutput,
   type TokenStats,
 } from "./qgrid.types";
-import { composeSystemWithSchemaContract } from "./schema-prompt";
+import { composeSystemWithSchemaContract, isColdSpawnProvider } from "./schema-prompt";
 import { type TokenSubscriber } from "./token-subscriber";
 import { applyToolCallEmulation, isToolCallEnvelope } from "./tool-emulation";
 import { buildToolCallSchema } from "./tool-emulation-schema";
@@ -119,15 +119,6 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   grok: "Grok",
   antigravity: "Antigravity",
 };
-
-/**
- * Anthropic(Claude Code)과 Antigravity(agy)는 같은 cold-only CLI 계약이다: 요청마다 전체 history 를 넘기고,
- * 스키마/envelope 계약은 CLI 의 `--json-schema` 대신 system 텍스트로 전달한다(Claude Code 는 불필요한 내부
- * 재시도를, agy 는 headless 권한 게이트의 결과 도구 거부를 일으킨다).
- */
-function isColdSpawnProvider(provider?: string): provider is "anthropic" | "antigravity" {
-  return provider === "anthropic" || provider === "antigravity";
-}
 
 // Antigravity(agy acp) 경로가 전달할 곳이 없는 옵션. 조용히 버리면 호출자는 적용된 줄 알고 성공을
 // 받으므로 400 으로 거부한다. thinking:false 는 agy 에 끄는 수단이 없다.
