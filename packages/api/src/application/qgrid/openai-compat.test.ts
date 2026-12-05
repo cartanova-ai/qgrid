@@ -74,7 +74,7 @@ describe("toQueryInput", () => {
 });
 
 describe("toChatCompletion", () => {
-  it("wraps text and folds cached input into prompt_tokens", () => {
+  it("wraps text and uses input_tokens directly as prompt_tokens", () => {
     const result = {
       requestLogId: 42,
       text: "summary",
@@ -93,7 +93,7 @@ describe("toChatCompletion", () => {
       object: "chat.completion",
       model: "openai/gpt-5.4",
       choices: [{ message: { role: "assistant", content: "summary" }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 15, completion_tokens: 5, total_tokens: 20 },
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
     });
   });
 });
