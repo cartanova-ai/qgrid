@@ -14,8 +14,6 @@ import {
   makeAnthropicWorkerId,
   oneMillionEnv,
   runClaudeSession,
-  shouldPinStructuredRetries,
-  structuredOutputRetriesEnv,
   SYSTEM_PROMPT_ARGV_MAX_BYTES,
   withSessionLock,
 } from "./claude-session";
@@ -208,41 +206,6 @@ describe("buildClaudeArgs (멀티턴/격리/structured)", () => {
     },
   );
 
-  // SON-495: structured output retry 를 1 로 고정한다.
-  it("structuredOutputRetriesEnv: 미설정/비정상 값은 1 로 기본 고정", () => {
-    expect(structuredOutputRetriesEnv(undefined)).toEqual({ MAX_STRUCTURED_OUTPUT_RETRIES: "1" });
-    expect(structuredOutputRetriesEnv("")).toEqual({ MAX_STRUCTURED_OUTPUT_RETRIES: "1" });
-    expect(structuredOutputRetriesEnv("abc")).toEqual({ MAX_STRUCTURED_OUTPUT_RETRIES: "1" });
-  });
-
-  it("structuredOutputRetriesEnv: 1 미만(0, 음수)은 1 로 클램프", () => {
-    expect(structuredOutputRetriesEnv("0")).toEqual({ MAX_STRUCTURED_OUTPUT_RETRIES: "1" });
-    expect(structuredOutputRetriesEnv("-3")).toEqual({ MAX_STRUCTURED_OUTPUT_RETRIES: "1" });
-  });
-
-  it("structuredOutputRetriesEnv: 1 이상 값은 그대로 유지", () => {
-    expect(structuredOutputRetriesEnv("1")).toEqual({ MAX_STRUCTURED_OUTPUT_RETRIES: "1" });
-    expect(structuredOutputRetriesEnv("5")).toEqual({ MAX_STRUCTURED_OUTPUT_RETRIES: "5" });
-  });
-
-  // SON-495 의 retry 고정 사유(스트림 retry = wall-clock 2배)는 스트리밍에만 성립한다.
-  // 논스트림 generate 까지 묶으면 1회 reject 가 곧 실패라 Claude 계열 structured 실패율이 치솟는다.
-  it("shouldPinStructuredRetries: structured + 스트리밍일 때만 retry 를 고정한다", () => {
-    expect(shouldPinStructuredRetries({ useStructured: true, includePartialMessages: true })).toBe(
-      true,
-    );
-    // 논스트림 structured: CC 기본 retry 허용
-    expect(shouldPinStructuredRetries({ useStructured: true, includePartialMessages: false })).toBe(
-      false,
-    );
-    expect(shouldPinStructuredRetries({ useStructured: true })).toBe(false);
-    // text 모드는 스트리밍 여부와 무관하게 영향 없음
-    expect(shouldPinStructuredRetries({ useStructured: false, includePartialMessages: true })).toBe(
-      false,
-    );
-    expect(shouldPinStructuredRetries({ useStructured: false })).toBe(false);
-  });
-
   it("cold-only: 항상 --session-id 를 사용하고 continuation flag 는 쓰지 않는다", () => {
     const args = buildClaudeArgs({ model: "m", sessionId: "uuid-1" });
     const continuationFlag = "--resume";
@@ -283,28 +246,6 @@ describe("buildClaudeArgs (멀티턴/격리/structured)", () => {
         () => {},
       ),
     ).rejects.toThrow("aborted");
-  });
-
-  it("structured(jsonSchema 있음): --allowed-tools StructuredOutput + --json-schema (P2-7)", () => {
-    const args = buildClaudeArgs({
-      model: "m",
-      sessionId: "u",
-      jsonSchema: '{"type":"object"}',
-    });
-    expect(args).toContain("--allowed-tools");
-    expect(args).toContain("StructuredOutput");
-    expect(args).toContain("--json-schema");
-    expect(args).not.toContain("--max-turns");
-  });
-
-  it("argv 안전 한도를 넘는 structured schema를 spawn 전에 거부한다", () => {
-    expect(() =>
-      buildClaudeArgs({
-        model: "m",
-        sessionId: "u",
-        jsonSchema: "x".repeat(SYSTEM_PROMPT_ARGV_MAX_BYTES + 1),
-      }),
-    ).toThrow("Anthropic dispatch schema exceeds argv UTF-8 byte limit");
   });
 
   it("1M suffix 는 CLI --model 인자에만 반영된다", () => {
@@ -356,7 +297,7 @@ describe("buildClaudeArgs (멀티턴/격리/structured)", () => {
     expect(args[args.indexOf("--thinking") + 1]).toBe("disabled");
   });
 
-  it("non-structured(jsonSchema 없음): --allowed-tools 미부여 (P2-7)", () => {
+  it('항상 --tools "" 로 도구를 차단하고 --allowed-tools 나 --json-schema 는 붙이지 않는다', () => {
     const args = buildClaudeArgs({ model: "m", sessionId: "u" });
     expect(args).not.toContain("--allowed-tools");
     expect(args).not.toContain("--json-schema");

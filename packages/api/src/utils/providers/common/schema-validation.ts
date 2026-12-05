@@ -16,10 +16,8 @@ export const CALLER_SCHEMA_LIMITS = {
 } as const;
 
 // Linux permits at most 128 KiB (MAX_ARG_STRLEN) for one argv value. qgrid uses a 50% safety
-// margin for every argv-delivered payload — Claude Code --json-schema here and the system-prompt
-// transport (claude-session) both derive from this single constant.
+// margin for argv-delivered payloads such as Claude Code's inline --system-prompt.
 export const ARGV_SAFE_MAX_UTF8_BYTES = 64 * 1024;
-export const ANTHROPIC_SCHEMA_ARGV_MAX_UTF8_BYTES = ARGV_SAFE_MAX_UTF8_BYTES;
 
 export class CallerSchemaValidationError extends Error {
   constructor(message: string) {
@@ -92,7 +90,6 @@ export function parseAndValidateCallerSchemas(input: CallerSchemasInput): JsonVa
 
 export function serializeAndValidateDispatchSchema(
   schema: JsonValue | undefined,
-  provider?: string,
 ): string | undefined {
   if (schema === undefined) return undefined;
 
@@ -106,19 +103,7 @@ export function serializeAndValidateDispatchSchema(
     );
   }
 
-  if (provider === "anthropic") {
-    assertAnthropicSchemaArgvSize(serialized);
-  }
-
   return serialized;
-}
-
-export function assertAnthropicSchemaArgvSize(jsonSchema: string): void {
-  if (Buffer.byteLength(jsonSchema, "utf8") > ANTHROPIC_SCHEMA_ARGV_MAX_UTF8_BYTES) {
-    throw new CallerSchemaValidationError(
-      `Anthropic dispatch schema exceeds argv UTF-8 byte limit of ${ANTHROPIC_SCHEMA_ARGV_MAX_UTF8_BYTES}`,
-    );
-  }
 }
 
 /**

@@ -505,7 +505,7 @@ export function buildAndValidateStrictOutputSchema(
   }
 
   const outputSchema = buildStrictOutputSchema(input, provider);
-  serializeAndValidateDispatchSchema(outputSchema, provider);
+  serializeAndValidateDispatchSchema(outputSchema);
 
   return outputSchema;
 }

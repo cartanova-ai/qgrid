@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type JsonObject } from "./provider-types";
 import {
-  ANTHROPIC_SCHEMA_ARGV_MAX_UTF8_BYTES,
   CALLER_SCHEMA_LIMITS,
   CallerSchemaValidationError,
   parseAndValidateCallerSchemas,
@@ -90,28 +89,13 @@ describe("caller schema validation", () => {
     expect(() => parseCallerOutputSchema(schema)).toThrow(/UTF-8 byte limit/);
   });
 
-  it("enforces the final Anthropic argv limit without constraining OpenAI to it", () => {
-    const atLimit = JSON.parse(
-      schemaWithUtf8Bytes(ANTHROPIC_SCHEMA_ARGV_MAX_UTF8_BYTES),
-    );
-    const aboveLimit = JSON.parse(
-      schemaWithUtf8Bytes(ANTHROPIC_SCHEMA_ARGV_MAX_UTF8_BYTES + 1),
-    );
-
-    expect(() => serializeAndValidateDispatchSchema(atLimit, "anthropic")).not.toThrow();
-    expect(() => serializeAndValidateDispatchSchema(aboveLimit, "anthropic")).toThrow(
-      "Anthropic dispatch schema exceeds argv UTF-8 byte limit",
-    );
-    expect(() => serializeAndValidateDispatchSchema(aboveLimit, "openai")).not.toThrow();
-  });
-
   it("enforces the aggregate limit again after schema composition", () => {
     const overLimit = {
       type: "object",
       description: "x".repeat(CALLER_SCHEMA_LIMITS.maxUtf8Bytes),
     } as const;
 
-    expect(() => serializeAndValidateDispatchSchema(overLimit, "openai")).toThrow(
+    expect(() => serializeAndValidateDispatchSchema(overLimit)).toThrow(
       "dispatch schema exceeds UTF-8 byte limit",
     );
   });
@@ -120,7 +104,7 @@ describe("caller schema validation", () => {
     const cyclic: JsonObject = { type: "object" };
     cyclic.self = cyclic;
 
-    expect(() => serializeAndValidateDispatchSchema(cyclic, "anthropic")).toThrow(
+    expect(() => serializeAndValidateDispatchSchema(cyclic)).toThrow(
       "dispatch schema must be JSON-serializable",
     );
   });
