@@ -3476,19 +3476,20 @@ describe("QgridFrame.usage for antigravity", () => {
     credentials: { authSource: "system-keychain" },
   };
 
-  it("가장 소진된 Gemini 창을 sevenDay 로 싣고 fiveHour 는 null", async () => {
+  it("Gemini 5h 창은 fiveHour, weekly 창은 sevenDay 로 따로 싣는다", async () => {
     findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
     readAntigravityQuotaMock.mockResolvedValueOnce({
       kind: "ok",
-      utilizationPct: 3,
-      resetsAt: "2026-09-11T02:40:06Z",
+      utilizationPct: 69.2,
+      fiveHour: { utilizationPct: 69.2, resetsAt: "2026-12-09T05:59:27Z" },
+      weekly: { utilizationPct: 38.2, resetsAt: "2026-12-13T05:24:19Z" },
       cacheAgeMs: 0,
     });
     vi.stubEnv("HOME", "/home/qgrid");
     await expect(QgridFrame.usage(4)).resolves.toEqual({
       provider: "antigravity",
-      fiveHour: null,
-      sevenDay: { utilization: 3, resetsAt: "2026-09-11T02:40:06Z", windowDurationMins: 10_080 },
+      fiveHour: { utilization: 69.2, resetsAt: "2026-12-09T05:59:27Z", windowDurationMins: 300 },
+      sevenDay: { utilization: 38.2, resetsAt: "2026-12-13T05:24:19Z", windowDurationMins: 10_080 },
       keepaliveApplicable: false,
     });
     // 호스트 로그인 행은 서버 HOME 의 quota 를 읽는다.

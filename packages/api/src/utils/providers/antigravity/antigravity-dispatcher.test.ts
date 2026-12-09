@@ -98,7 +98,7 @@ vi.mock("../../../application/token/token.model", () => ({
 const flush = () => new Promise((r) => setImmediate(r));
 
 function okQuota(utilizationPct: number) {
-  return { kind: "ok", utilizationPct, resetsAt: null, cacheAgeMs: 0 };
+  return { kind: "ok", utilizationPct, fiveHour: null, weekly: null, cacheAgeMs: 0 };
 }
 
 const registration = {

@@ -9,6 +9,7 @@
  *    그 외 조회 실패는 이전 성공 스냅샷을 유지한다.
  */
 import {
+  type AgyUsageBucket,
   type AgyUsageSnapshot,
   AntigravityAuthRequiredError,
   geminiQuotaBuckets,
@@ -16,12 +17,21 @@ import {
   utilizationPctFromBucket,
 } from "./agy-cli";
 
+/** 대시보드에 창별로 보여 줄 Gemini quota 창 하나. */
+export interface AntigravityQuotaWindow {
+  utilizationPct: number;
+  resetsAt: string | null;
+}
+
 export type AntigravityQuotaResult =
   | {
       kind: "ok";
       /** Gemini 그룹 버킷 중 가장 소진된 창의 사용률. 게이트는 이 값을 본다(어느 창이든 넘으면 차단). */
       utilizationPct: number;
-      resetsAt: string | null;
+      /** `window: "5h"` 버킷. 플랜에 5시간 창이 없으면 null. */
+      fiveHour: AntigravityQuotaWindow | null;
+      /** `window: "weekly"` 버킷. */
+      weekly: AntigravityQuotaWindow | null;
       cacheAgeMs: number;
     }
   | { kind: "lookup_failed"; reason: string }
@@ -52,16 +62,26 @@ function fromSnapshot(snapshot: AgyUsageSnapshot, cacheAgeMs: number): Antigravi
     return { kind: "lookup_failed", reason: "gemini quota buckets unavailable" };
   }
 
-  const worst = buckets.reduce((a, b) =>
+  return {
+    kind: "ok",
+    utilizationPct: Math.max(...buckets.map(utilizationPctFromBucket)),
+    fiveHour: quotaWindow(buckets, "5h"),
+    weekly: quotaWindow(buckets, "weekly"),
+    cacheAgeMs,
+  };
+}
+
+/** 같은 창 버킷이 여럿이면 가장 소진된 것. 이 둘이 아닌 창은 게이트에만 들어가고 화면에는 나오지 않는다. */
+function quotaWindow(buckets: AgyUsageBucket[], window: string): AntigravityQuotaWindow | null {
+  const matching = buckets.filter((b) => b.window === window);
+
+  if (matching.length === 0) return null;
+
+  const worst = matching.reduce((a, b) =>
     utilizationPctFromBucket(b) > utilizationPctFromBucket(a) ? b : a,
   );
 
-  return {
-    kind: "ok",
-    utilizationPct: utilizationPctFromBucket(worst),
-    resetsAt: worst.resetTime,
-    cacheAgeMs,
-  };
+  return { utilizationPct: utilizationPctFromBucket(worst), resetsAt: worst.resetTime };
 }
 
 /** 마지막 스냅샷을 나이와 상관없이 돌려준다. 프로브하지 않으며, 스냅샷이 아직 없으면 null 이다. */
