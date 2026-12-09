@@ -460,17 +460,23 @@ Turn (measured on agy 1.5.27, 2026-12-09):
    fresh `0700` directory under `/tmp/qgrid-antigravity/image-refs/`, removed in `finally`.
 2. `session/new` appends a qgrid-written system prompt: call `generate_image` exactly once, pass the
    request text verbatim as `Prompt`, the given `AspectRatio` (if any), and exactly the listed
-   `ImagePaths`. The caller text goes in the usual `resource` block, never in the system prompt.
+   `ImagePaths`. The caller text goes in the usual `resource` block, never in the system prompt. agy
+   shows that block to the model as `Content of qgrid://input:` plus the text, and the driver
+   sometimes copied that line into `Prompt` (2 of 14 calls); the system prompt now says to leave it
+   out (0 of 36, measured 2026-12-09 on the tool call's arguments).
 3. The session runs `gemini-4-hydrogen` at `low` effort in `default` mode (Hydrogen is on every plan).
+   A request aborted while the session was being opened stops here, before the prompt.
 4. The tool's arguments, observed in `tool_call`: `Prompt`, `ImageName`, `AspectRatio` (enum above),
    `ImagePaths` (local files to edit, combine, or reference). No size, transparency, model, or layer
-   argument was offered. With `tools: [generate_image]` the call needed no permission (measured
-   with `toolPermission` unset in the account's settings, which the settings gate accepts; an
-   explicit `request-review` value was not measured).
-5. Isolation is enforced on every `tool_call`/`tool_call_update`: another tool, a second
-   `generate_image` call, any `ImagePaths` entry outside the request's reference files, or any
-   permission request aborts the turn with `AntigravityIsolationError` and `session/cancel`. The
-   notification arrives after the tool started, so this is detection, not prevention.
+   argument was offered. With `tools: [generate_image]` the call needed no permission, both with
+   `toolPermission` unset (ACP) and with an explicit `request-review` (`agy -p --settings`, where a
+   permission request would have been denied); measured on agy 1.5.27.
+5. Every `tool_call`/`tool_call_update` is checked. Another tool, a second `generate_image` call,
+   any `ImagePaths` entry outside the request's reference files, or any permission request aborts
+   the turn with `AntigravityIsolationError` and `session/cancel`. The notification arrives after
+   the tool started, so this is detection, not prevention. `ImagePaths` missing a reference, or an
+   `AspectRatio` other than the requested one, would draw a different image than asked, so it
+   cancels the turn with `AgyImageTurnError`.
 6. The completed `tool_call_update` carries no path or bytes. agy saves the image at the top level of
    `<HOME>/.gemini/antigravity-cli/brain/<sessionId>/`; qgrid requires exactly one PNG/JPEG/WebP file
    there, sniffs the bytes, awaits `session/close`, then deletes that brain directory (the
@@ -516,7 +522,8 @@ Each condition fails with a distinct message:
 | Tool attempt or permission request | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
 | Image: reference path outside the request | `agy tried to read "/etc/hosts" as a reference image; only the request's reference images are allowed` |
 | Image: no tool call or failed tool | `antigravity image error (<account>): agy did not call generate_image (agy replied: ...)` |
-| Image: option agy cannot carry (400) | `antigravity/nano-banana does not support option(s): n, quality; ...` / `... aspectRatio must be one of ...` / `... reference images must be PNG, JPEG, or WebP data URLs` |
+| Image: driver deviated from the request | `antigravity image error (<account>): agy passed 0 of the request's 1 reference images to generate_image` / `... agy passed AspectRatio 1:1 instead of 16:9` |
+| Image: option agy cannot carry (400) | `antigravity/nano-banana does not support option(s): n, quality; ...` / `... aspectRatio must be one of ...` / `... reference images must be PNG, JPEG, or WebP data URLs whose bytes match the declared type` |
 | Quota gate (every account over threshold) | `All antigravity tokens exceeded quota threshold: antigravity/a (threshold N%), antigravity/b (threshold M%)` |
 | Several accounts blocked for mixed reasons | `No antigravity account is available: <name>: <reason>; ...` |
 | Wrong target name | `Active token not found: antigravity/...` |
@@ -643,6 +650,9 @@ Gemini 4 Carbon $4.00/$20.00/$0.20 (https://aistudio.google.com/docs/pricing, ch
 - Prompt-cache reuse needs the caller to return the coordinate (tool follow-ups, or AI SDK
   `sessionKey`). Plain multi-turn without either opens a new session per request and reads no cache.
   Pinned sessions live in the process, so a restart, a release, or 10 minutes idle loses them.
+- The request timer and abort listener start with the prompt, on both routes. An `agy acp` that never
+  answers `session/new` or `session/set_config_option` is not bounded by `timeoutMs` (measured
+  answers take milliseconds).
 - `antigravity/nano-banana` cannot pin or verify the image model; it gets whatever Antigravity serves
   the account. agy's other image features (layers, 2K+ output, upscaling, explicit transparency) are
   not reachable through `generate_image` arguments, only through prompt text.

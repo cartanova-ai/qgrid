@@ -26,7 +26,7 @@ import {
   checkAgyCli,
   probeAgyUsage,
 } from "../../utils/providers/antigravity/agy-cli";
-import { pngDimensions } from "../../utils/providers/antigravity/agy-image";
+import { pngDimensions, sniffImageMediaType } from "../../utils/providers/antigravity/agy-image";
 import { agyLogins } from "../../utils/providers/antigravity/agy-login";
 import {
   ANTIGRAVITY_IMAGE_ASPECT_RATIOS,
@@ -1200,14 +1200,18 @@ async function generateAntigravityImages(
 
   const referenceImages = refs.map((ref) => {
     const match = IMAGE_DATA_URL_PARTS.exec(ref);
+    const bytes = new Uint8Array(Buffer.from(match?.[2] ?? "", "base64"));
 
-    if (!match) {
+    // agy 는 파일 내용을 읽으므로 선언한 형식과 실제 바이트가 같아야 한다.
+    if (!match || sniffImageMediaType(bytes) !== match[1]) {
       throw new BadRequestException(
-        SD("error.detail")(`${route} reference images must be PNG, JPEG, or WebP data URLs`),
+        SD("error.detail")(
+          `${route} reference images must be PNG, JPEG, or WebP data URLs whose bytes match the declared type`,
+        ),
       );
     }
 
-    return { mediaType: match[1]!, bytes: new Uint8Array(Buffer.from(match[2]!, "base64")) };
+    return { mediaType: match[1]!, bytes };
   });
 
   const dispatcher = QgridDispatcher.antigravityDispatcher;

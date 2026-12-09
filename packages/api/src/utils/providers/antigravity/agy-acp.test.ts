@@ -774,6 +774,40 @@ describe("runAgyImageTurn", () => {
     expect(readdirSync(refsDir)).toEqual([]);
   });
 
+  it.each([
+    ["참조 이미지를 빠뜨림", { AspectRatio: "16:9", Prompt: "x", ImageName: "x" }, "agy passed 0 of the request's 1 reference images"],
+    ["비율을 바꿈", { AspectRatio: "1:1", Prompt: "x", ImageName: "x", ImagePaths: "REFS" }, "agy passed AspectRatio 1:1 instead of 16:9"],
+  ])("구동 모델이 %s 요청과 다른 이미지가 되므로 턴을 취소하고 실패한다", async (_label, args, expected) => {
+    const { pool } = imagePool(
+      acpServer((msg, server) => {
+        const rawInput = { ...args, ...(args.ImagePaths ? { ImagePaths: systemRefPaths(server) } : {}) };
+        server.update(SID, { sessionUpdate: "tool_call", toolCallId: "call-1", name: AGY_IMAGE_TOOL, status: "in_progress", rawInput });
+        setTimeout(() => server.reply(msg, { stopReason: "cancelled" }), 5);
+      }),
+    );
+    const error = await runAgyImageTurn({ ...imageReq, home }, { pool, refsDir }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AgyImageTurnError);
+    expect(error.message).toContain(expected);
+    expect(servers[0]!.methods()).toContain("session/cancel");
+  });
+
+  it("세션을 설정하는 동안 끊긴 요청은 프롬프트를 보내지 않는다", async () => {
+    const controller = new AbortController();
+    const { pool } = imagePool(
+      acpServer(drawImage(() => ({ Prompt: "x", ImageName: "x" })), {
+        "session/set_config_option": (msg, server) => {
+          controller.abort();
+          server.reply(msg, configEcho(msg));
+        },
+      }),
+    );
+    const error = await runAgyImageTurn({ ...imageReq, referenceImages: [], home, abortSignal: controller.signal }, { pool, refsDir }).catch((e) => e);
+
+    expect(error.message).toBe("aborted");
+    expect(servers[0]!.methods()).not.toContain("session/prompt");
+  });
+
   it("generate_image 를 부르지 않고 끝난 턴은 agy 답을 담아 실패한다", async () => {
     const { pool } = imagePool(
       acpServer((msg, server) => {
