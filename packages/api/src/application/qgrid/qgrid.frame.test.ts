@@ -2063,6 +2063,102 @@ describe("QgridFrame Grok media and voice (U11)", () => {
     expect(grok.editImages).not.toHaveBeenCalled();
   });
 
+  describe("antigravity/nano-banana", () => {
+    // 1x1 PNG: 크기를 읽어 1K 등급으로 가격을 매긴다.
+    const ONE_PIXEL_PNG = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    let generateImage: ReturnType<typeof vi.fn>;
+    let previous: unknown;
+
+    beforeEach(() => {
+      generateImage = vi.fn();
+      previous = QgridDispatcher.antigravityDispatcher;
+      Object.assign(QgridDispatcher, { antigravityDispatcher: { generateImage } });
+    });
+
+    afterEach(() => {
+      Object.assign(QgridDispatcher, { antigravityDispatcher: previous });
+    });
+
+    it("runs the agy image turn on the targeted account and logs driver tokens apart from the image estimate", async () => {
+      generateImage.mockResolvedValueOnce({
+        result: {
+          bytes: new Uint8Array(ONE_PIXEL_PNG),
+          mediaType: "image/png",
+          revisedPrompt: "a green apple",
+          usage: { totalTokens: 3_100, inputTokens: 2_800, cachedInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 300, reasoningOutputTokens: 0 },
+          durationMs: 11_000,
+        },
+        tokenId: 5,
+        tokenName: "antigravity/main",
+      });
+      findActiveByProviderAndNameMock.mockResolvedValueOnce({ id: 5 });
+
+      const out = await QgridFrame.generateImages({
+        model: "antigravity/nano-banana",
+        prompt: "make it green",
+        aspectRatio: "16:9",
+        referenceImages: ["data:image/png;base64," + PNG_B64],
+        tokenName: "antigravity/main",
+      });
+
+      expect(generateImage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prompt: "make it green",
+          aspectRatio: "16:9",
+          referenceImages: [{ mediaType: "image/png", bytes: new Uint8Array(Buffer.from(PNG_B64, "base64")) }],
+          timeoutMs: 240_000,
+          preferredTokenId: 5,
+          requirePreferredToken: true,
+        }),
+      );
+      // 2,800 input × $1.50/M + 300 output × $7.50/M = $0.00645 (Hydrogen), 1K image $0.0336.
+      expect(out).toMatchObject({
+        model: "antigravity/nano-banana",
+        tokenName: "antigravity/main",
+        images: [{ b64: ONE_PIXEL_PNG.toString("base64"), mimeType: "image/png", revisedPrompt: "a green apple" }],
+        usage: { imageCount: 1 },
+        costSource: "pricing_table",
+        requestLogId: 77,
+      });
+      expect(out.costUsd).toBeCloseTo(0.04005, 8);
+      const step = appendStepMock.mock.calls[0]![1] as Record<string, unknown>;
+      expect(JSON.parse(step.tool_args as string)).toMatchObject({
+        model: "antigravity/nano-banana",
+        driverModel: "antigravity/gemini-4-hydrogen",
+        requestedOptions: { aspectRatio: "16:9" },
+        inputImages: [{ mediaType: "image/png", data: PNG_B64 }],
+      });
+      expect(requestLogFinishRunMock).toHaveBeenCalledWith(
+        77,
+        expect.objectContaining({
+          status: "succeeded",
+          model_name: "antigravity/nano-banana",
+          input_tokens: 2_800,
+          output_tokens: 300,
+          cost_usd: 6_450,
+          image_cost_usd: 33_600,
+          image_cost_method: "catalog:antigravity/nano-banana:1k",
+        }),
+      );
+    });
+
+    it.each([
+      [{ n: 2 }, "does not support option(s): n"],
+      [{ quality: "high", outputFormat: "png" as const }, "does not support option(s): quality, outputFormat"],
+      [{ aspectRatio: "21:9" }, "aspectRatio must be one of 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9"],
+      [{ referenceImages: ["https://example.com/a.png"] }, "reference images must be PNG, JPEG, or WebP data URLs"],
+      [{ model: "antigravity/gemini-4-hydrogen" }, "model must be grok/<id> or antigravity/nano-banana"],
+    ])("rejects what agy generate_image cannot carry before any agy call %#", async (overrides, message) => {
+      await expect(
+        QgridFrame.generateImages({ model: "antigravity/nano-banana", prompt: "x", ...overrides }),
+      ).rejects.toThrow(message);
+      expect(generateImage).not.toHaveBeenCalled();
+    });
+  });
+
   it("caps inline media so every accepted request fits the JSON body limit", () => {
     // Largest base64 string whose decoded size is exactly the inline budget.
     const b64 = (bytes: number) => Buffer.alloc(bytes).toString("base64");

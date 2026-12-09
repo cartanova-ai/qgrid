@@ -348,6 +348,43 @@ output, then combines separate chat and image usage estimates in the request log
 still return text only. No public SDK image-tool factory is required; automatic chat images
 are PNG-only, like `generateImage`.
 
+### Antigravity images (`antigravity/nano-banana`)
+
+`qgrid.image("antigravity/nano-banana")` generates or edits one image per call with the image tool
+of the Antigravity CLI (`agy`) on an Antigravity account registered in qgrid. `nano-banana` is
+qgrid's name for it: agy does not let callers choose the image model or report which model drew the
+image, so the account gets whatever image model Antigravity serves it.
+
+```typescript
+import { generateImage } from "ai";
+import { qgrid, type QgridAntigravityImageProviderOptions } from "@cartanova/qgrid-ai-sdk";
+
+const { image } = await generateImage({
+  model: qgrid.image("antigravity/nano-banana"),
+  prompt: { text: "Make the apple green", images: [appleBytes] },
+  aspectRatio: "16:9",
+  providerOptions: {
+    qgrid: { tokenName: "antigravity/main" } satisfies QgridAntigravityImageProviderOptions,
+  },
+});
+```
+
+- `aspectRatio` accepts `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, and `16:9`; other values fail
+  before the request. agy chooses the size (about 1K: 1024×1024 at 1:1, 1344×756 at 16:9 in tests).
+  `size` and `seed` return `unsupported` warnings, and masks fail. Ask for transparency, colors,
+  or fonts in the prompt.
+- Up to five reference images, as bytes or data URLs. URLs fail because the server does not fetch
+  them for agy.
+- `n` greater than 1 runs one request per image.
+- A Gemini model on the account (Gemini 4 Hydrogen, low effort) calls the tool and is told to pass
+  the prompt unchanged. If it changed the prompt anyway, the tool's prompt is in
+  `providerMetadata.qgrid.images[].revisedPrompt`.
+- `providerMetadata.qgrid.images[].costUsd` is an estimate for comparison: the Nano Banana 3 Gemini
+  API price for the output resolution ($0.0336 for a 1K image) plus the driver model's tokens. The
+  request log records the two separately.
+- `providerOptions.qgrid` takes `tokenName` (`antigravity/<name>`) and `logger`.
+- A request takes about 10 to 40 seconds, longer on an account's first image request while agy starts.
+
 ## Using Grok
 
 qgrid routes `grok/*` models through an xAI subscription token (plans: Plus, Premium, Super, Ultra) registered in the qgrid
@@ -799,7 +836,8 @@ or more Antigravity accounts. They are base slugs: choose the reasoning tier wit
 accounts by weight like other providers; `tokenName` targets one active Antigravity account by name
 (for example `antigravity/local` or `antigravity/<name>`), and `sessionKey` keeps the next turn on
 the same `agy` session (see [above](#multi-turn-prompt-cache-sessionkey)). The route takes text only and rejects `thinking: false`, image generation, and web
-search.
+search. For images on Antigravity accounts, use `qgrid.image("antigravity/nano-banana")` (see
+[Antigravity images](#antigravity-images-antigravitynano-banana)).
 
 Which Gemini models an account can use depends on its Antigravity plan: `gemini-4-hydrogen` is on
 every plan, while `gemini-4-neon` and `gemini-4-carbon` need Pro or above. qgrid cannot see an

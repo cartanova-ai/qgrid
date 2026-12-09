@@ -98,15 +98,24 @@ interface Pending {
   reject: (error: Error) => void;
 }
 
+/** 프로세스가 띄울 agent. 기본은 도구 없는 텍스트 agent 다. */
+export interface AgyAcpAgent {
+  name: string;
+  tools: readonly string[];
+}
+
+const TEXT_AGENT: AgyAcpAgent = { name: ANTIGRAVITY_ACP_AGENT_NAME, tools: [] };
+
 export interface AgyAcpDeps {
   spawn?: typeof nodeSpawn;
   command?: string;
   cwd?: string;
   agentsDir?: string;
   env?: NodeJS.ProcessEnv;
+  agent?: AgyAcpAgent;
 }
 
-function isAuthRequired(cause: unknown): boolean {
+export function isAuthRequired(cause: unknown): boolean {
   return (
     cause instanceof AgyAcpRpcError &&
     (cause.rpcCode === ACP_AUTH_REQUIRED_CODE || /authentication required/i.test(cause.message))
@@ -134,13 +143,10 @@ export class AgyAcpConnection {
   ) {
     const cwd = ensureAntigravityCwd(deps.cwd);
     const agentsDir = deps.agentsDir ?? antigravityAgentsDir(deps.cwd);
+    const agent = deps.agent ?? TEXT_AGENT;
     // 없는 agent 이름은 오류 없이 기본 agent(도구 활성)로 대체되고 ACP 로는 어떤 agent 인지 알 수 없어,
     // spawn 직전에 항상 다시 쓴다.
-    writeAgentFile(
-      agentsDir,
-      ANTIGRAVITY_ACP_AGENT_NAME,
-      buildAgentDefinition(ANTIGRAVITY_ACP_AGENT_NAME),
-    );
+    writeAgentFile(agentsDir, agent.name, buildAgentDefinition(agent.name, agent.tools));
 
     let child: ChildProcess | null = null;
     let spawnError: Error | null = null;
@@ -148,7 +154,7 @@ export class AgyAcpConnection {
     try {
       child = (deps.spawn ?? nodeSpawn)(
         deps.command ?? ANTIGRAVITY_AGY_COMMAND,
-        ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME, "--disable-telemetry"],
+        ["acp", "--agent", agent.name, "--disable-telemetry"],
         {
           stdio: ["pipe", "pipe", "pipe"],
           cwd,
@@ -673,7 +679,7 @@ export async function warmAgyAcp(home: string, pool: AgyAcpPool = agyAcpPool): P
   closeSession(connection, sessionId);
 }
 
-async function openSession(
+export async function openSession(
   connection: AgyAcpConnection,
   pool: AgyAcpPool,
   system: string,
@@ -708,7 +714,7 @@ function closeSession(connection: AgyAcpConnection, sessionId: string): void {
   });
 }
 
-async function configureSession(
+export async function configureSession(
   connection: AgyAcpConnection,
   sessionId: string,
   values: Record<string, string>,
@@ -779,11 +785,11 @@ function errorResult(
  * 명령으로 펼쳐(측정 agy 1.5.22: 입력 395 → 1,177 토큰, plan mode 응답) 호출자 텍스트가 바뀐다. 설정으로는 끌 수
  * 없고 resource 블록은 펼치지 않는다.
  */
-function promptBlock(text: string): JsonObject {
+export function promptBlock(text: string): JsonObject {
   return { type: "resource", resource: { uri: "qgrid://input", mimeType: "text/plain", text } };
 }
 
-function toolName(update: JsonObject): string {
+export function toolName(update: JsonObject): string {
   return jsonString(update.name) ?? jsonString(update.title) ?? "unknown";
 }
 
@@ -800,7 +806,7 @@ function parseLine(line: string): JsonObject | null {
   }
 }
 
-function asObject(value: JsonValue | undefined): JsonObject | null {
+export function asObject(value: JsonValue | undefined): JsonObject | null {
   return isJsonObject(value) ? value : null;
 }
 

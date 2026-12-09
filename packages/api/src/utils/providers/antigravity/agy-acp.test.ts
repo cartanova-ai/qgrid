@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -9,8 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
 import { AntigravityIsolationError, AntigravityModelUnavailableError } from "./agy-agent";
+import { AGY_IMAGE_TOOL, agyBrainDir, AgyImageTurnError, imageDimensions, runAgyImageTurn } from "./agy-image";
 import { AGY_HISTORY_HEADER } from "./agy-input";
-import { ANTIGRAVITY_ACP_AGENT_NAME } from "./antigravity-constants";
+import { ANTIGRAVITY_ACP_AGENT_NAME, ANTIGRAVITY_IMAGE_AGENT_NAME } from "./antigravity-constants";
 
 type Message = Record<string, any>;
 type Handler = (msg: Message, server: FakeServer) => void;
@@ -659,5 +660,156 @@ describe("warmAgyAcp", () => {
     await expect(warmAgyAcp(req.home, pool)).rejects.toBeInstanceOf(AntigravityAuthRequiredError);
     expect(servers[0]!.kill).toHaveBeenCalled();
     expect(pool.size).toBe(0);
+  });
+});
+
+describe("runAgyImageTurn", () => {
+  // 1x1 PNG
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
+  let home: string;
+  let refsDir: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(path.join(tmpdir(), "qgrid-agy-home-"));
+    refsDir = path.join(cwd, "image-refs");
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  function imagePool(handler: Handler) {
+    const spawn = vi.fn(() => {
+      const server = new FakeServer(handler);
+      servers.push(server);
+
+      return server.child;
+    });
+    // SAFETY: see poolWith.
+    const pool = new AgyAcpPool({
+      spawn: spawn as never,
+      cwd,
+      command: "agy",
+      agent: { name: ANTIGRAVITY_IMAGE_AGENT_NAME, tools: [AGY_IMAGE_TOOL] },
+    });
+
+    return { spawn, pool };
+  }
+
+  /** session/new 의 system 에 적힌 참조 이미지 경로. */
+  function systemRefPaths(server: FakeServer): string[] {
+    const system: string = server.received.find((m) => m.method === "session/new")?.params._meta.antigravity.systemPrompt.append;
+
+    return [...(system.match(/ImagePaths: exactly these files[^\n]*/)?.[0].matchAll(/"([^"]+)"/g) ?? [])].map((m) => m[1]!);
+  }
+
+  /** generate_image 를 한 번 부르고 brain 디렉토리에 이미지를 저장한 뒤 턴을 끝낸다. */
+  function drawImage(args: (server: FakeServer) => Message) {
+    return (msg: Message, server: FakeServer) => {
+      const rawInput = args(server);
+      server.update(SID, { sessionUpdate: "tool_call", toolCallId: "call-1", name: AGY_IMAGE_TOOL, status: "in_progress", rawInput });
+      const dir = agyBrainDir(home, SID);
+      mkdirSync(path.join(dir, ".system_generated"), { recursive: true });
+      writeFileSync(path.join(dir, "green_apple_1796779593702.png"), PNG);
+      server.update(SID, { sessionUpdate: "tool_call_update", toolCallId: "call-1", name: AGY_IMAGE_TOOL, status: "completed", rawInput });
+      server.reply(msg, { stopReason: "end_turn", usage: { inputTokens: 2_800, cachedReadTokens: 0, outputTokens: 300, thoughtTokens: 0 } });
+    };
+  }
+
+  const imageReq = {
+    prompt: "Make the apple green",
+    aspectRatio: "16:9" as const,
+    referenceImages: [{ bytes: new Uint8Array(PNG), mediaType: "image/png" }],
+    timeoutMs: 5_000,
+  };
+
+  it("이미지 agent 로 띄워 참조 파일 경로를 system 에 적고, brain 디렉토리의 이미지를 읽은 뒤 그 디렉토리와 참조 파일을 지운다", async () => {
+    let refBytes: Buffer | undefined;
+    const { spawn, pool } = imagePool(
+      acpServer(
+        drawImage((server) => {
+          const paths = systemRefPaths(server);
+          refBytes = readFileSync(paths[0]!);
+
+          return { AspectRatio: "16:9", ImageName: "green_apple", ImagePaths: paths, Prompt: "A green apple" };
+        }),
+      ),
+    );
+    const result = await runAgyImageTurn({ ...imageReq, home }, { pool, refsDir });
+
+    expect(spawn).toHaveBeenCalledWith("agy", ["acp", "--agent", ANTIGRAVITY_IMAGE_AGENT_NAME, "--disable-telemetry"], expect.objectContaining({ cwd }));
+    const agentFile = path.join(cwd, ".agents", "agents", ANTIGRAVITY_IMAGE_AGENT_NAME, "agent.md");
+    expect(readFileSync(agentFile, "utf8")).toContain("tools: [generate_image]");
+
+    const server = servers[0]!;
+    const system: string = server.received.find((m) => m.method === "session/new")?.params._meta.antigravity.systemPrompt.append;
+    expect(system).toContain('AspectRatio: "16:9"');
+    expect(refBytes).toEqual(PNG);
+    const config = server.received.filter((m) => m.method === "session/set_config_option").map((m) => [m.params.configId, m.params.value]);
+    expect(config).toEqual([["model", "gemini-4-hydrogen"], ["thought_level", "low"], ["mode", "default"]]);
+    // 호출자 텍스트는 system 과 섞지 않고 resource 블록 하나로 보낸다.
+    expect(server.received.find((m) => m.method === "session/prompt")?.params.prompt).toEqual([
+      { type: "resource", resource: { uri: "qgrid://input", mimeType: "text/plain", text: "Make the apple green" } },
+    ]);
+
+    expect(Buffer.from(result.bytes)).toEqual(PNG);
+    expect(result).toMatchObject({ mediaType: "image/png", revisedPrompt: "A green apple", usage: { inputTokens: 2_800, outputTokens: 300 } });
+    expect(server.methods()).toContain("session/close");
+    expect(existsSync(agyBrainDir(home, SID))).toBe(false);
+    expect(readdirSync(refsDir)).toEqual([]);
+  });
+
+  it.each([
+    ["참조 이미지가 아닌 경로", { name: AGY_IMAGE_TOOL, rawInput: { Prompt: "x", ImageName: "x", ImagePaths: ["/etc/hosts"] } }, "/etc/hosts"],
+    ["generate_image 가 아닌 도구", { name: "run_command", rawInput: { CommandLine: "ls" } }, '"run_command"'],
+  ])("%s 를 쓰려는 도구 호출은 턴을 취소하고 격리 위반으로 실패한다", async (_label, call, expected) => {
+    const { pool } = imagePool(
+      acpServer((msg, server) => {
+        server.update(SID, { sessionUpdate: "tool_call", toolCallId: "call-1", status: "in_progress", ...call });
+        setTimeout(() => server.reply(msg, { stopReason: "cancelled" }), 5);
+      }),
+    );
+    const error = await runAgyImageTurn({ ...imageReq, home }, { pool, refsDir }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AntigravityIsolationError);
+    expect(error.message).toContain(expected);
+    expect(servers[0]!.methods()).toContain("session/cancel");
+    expect(readdirSync(refsDir)).toEqual([]);
+  });
+
+  it("generate_image 를 부르지 않고 끝난 턴은 agy 답을 담아 실패한다", async () => {
+    const { pool } = imagePool(
+      acpServer((msg, server) => {
+        server.update(SID, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I can't draw that." } });
+        server.reply(msg, { stopReason: "end_turn", usage: {} });
+      }),
+    );
+    const error = await runAgyImageTurn({ ...imageReq, referenceImages: [], home }, { pool, refsDir }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AgyImageTurnError);
+    expect(error.message).toBe("agy did not call generate_image (agy replied: I can't draw that.)");
+    expect(error.quotaExhausted).toBe(false);
+  });
+
+  it("quota 문구의 RPC 오류는 quotaExhausted 로 실패한다", async () => {
+    const { pool } = imagePool(acpServer((msg, server) => server.fail(msg, -32603, "RESOURCE_EXHAUSTED: quota exceeded")));
+    const error = await runAgyImageTurn({ ...imageReq, home }, { pool, refsDir }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AgyImageTurnError);
+    expect(error.quotaExhausted).toBe(true);
+  });
+});
+
+describe("imageDimensions", () => {
+  it("PNG·JPEG·WebP(VP8X) 헤더에서 가로·세로를 읽고 모르는 형식은 undefined", () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
+    // SOI, APP0(len 4), SOF0(len 17) height 756 width 1344
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0xf4, 0x05, 0x40, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const webp = new Uint8Array(30);
+    webp.set([...Buffer.from("RIFF")], 0);
+    webp.set([...Buffer.from("WEBPVP8X")], 8);
+    webp.set([0xff, 0x03, 0x00, 0xff, 0x03, 0x00], 24); // 1024 x 1024 (stored minus one)
+
+    expect(imageDimensions(png)).toEqual({ width: 1, height: 1 });
+    expect(imageDimensions(jpeg)).toEqual({ width: 1344, height: 756 });
+    expect(imageDimensions(webp)).toEqual({ width: 1024, height: 1024 });
+    expect(imageDimensions(Uint8Array.from([1, 2, 3]))).toBeUndefined();
   });
 });

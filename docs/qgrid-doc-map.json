@@ -53,7 +53,8 @@
         "packages/api/src/utils/providers/grok/grok-oauth.ts",
         "packages/api/src/utils/providers/grok/grok-media-client.ts",
         "packages/api/src/utils/providers/grok/grok-voice-client.ts",
-        "packages/api/src/utils/providers/antigravity/antigravity-dispatcher.ts"
+        "packages/api/src/utils/providers/antigravity/antigravity-dispatcher.ts",
+        "packages/api/src/utils/providers/antigravity/agy-image.ts"
       ],
       "skill": [
         "packages/cli/skills/qgrid/references/openai-codex-runtime.md",

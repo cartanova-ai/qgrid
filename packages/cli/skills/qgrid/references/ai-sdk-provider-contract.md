@@ -31,6 +31,16 @@ Main files:
 - `packages/ai-sdk/src/logger.ts`: telemetry logger integration.
 - `packages/ai-sdk/src/qgrid.constant.ts`: defaults and warnings.
 
+### Antigravity image model (`antigravity/nano-banana`)
+
+`qgrid.image("antigravity/nano-banana")` posts to the Grok media endpoint `generateImages` (not `query`) with `model: "antigravity/nano-banana"`. The server runs one `generate_image` call through the account's image-only `agy acp` process (`antigravity-agy-runtime.md`, Image Generation). `nano-banana` is qgrid's label: agy neither selects nor reports the image model, so never describe a result as proven Nano Banana 3 output.
+
+- One image per call (`maxImagesPerCall: 1`); AI SDK batches `n`. The server rejects `n > 1`, `resolution`, `quality`, and `outputFormat` with 400.
+- `aspectRatio` is the agy enum (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`); anything else fails in the SDK and again on the server. `size` and `seed` are `unsupported` warnings; a mask throws.
+- At most five references, inline only (bytes or PNG/JPEG/WebP data URLs). HTTPS references throw in the SDK and are 400 on the server: the server writes references to files for agy and never fetches URLs for it.
+- `providerOptions.qgrid` takes `tokenName` (`antigravity/` prefix) and `logger` (`QgridAntigravityImageProviderOptions`).
+- `providerMetadata.qgrid.images[0]` carries `mediaType`, `tokenName`, `requestLogId`, `costUsd`, `costSource`, and `revisedPrompt` when the driver passed a different prompt to the tool. `costUsd` is the image estimate plus driver tokens; standard `usage` stays unknown.
+
 ## Provider config
 
 `qgrid(modelId, config)` supports:
@@ -257,7 +267,7 @@ Do not store or replay `sessionKey` affinity coordinates for `anthropic/*` model
 
 `antigravity/*` models derive the key and replay the stored coordinate like OpenAI. The server uses it only as a lookup key for a kept agy session and falls back to a fresh session with full replay on any mismatch, so the SDK still sends full history every turn.
 
-The supported Antigravity ids are `antigravity/gemini-4-hydrogen`, `antigravity/gemini-4-neon`, and `antigravity/gemini-4-carbon` (base slugs; pick the effort tier through `providerOptions.qgrid.effort`, where Carbon stops at `high`). Neon and Carbon need a Pro or higher Antigravity plan; a request that lands on an account without the model fails with 400 naming the account, and the caller targets a suitable account with `tokenName`. The route takes text only: the SDK drops user images with a warning, as on `anthropic/*`.
+The supported Antigravity ids are `antigravity/gemini-4-hydrogen`, `antigravity/gemini-4-neon`, and `antigravity/gemini-4-carbon` (base slugs; pick the effort tier through `providerOptions.qgrid.effort`, where Carbon stops at `high`). Neon and Carbon need a Pro or higher Antigravity plan; a request that lands on an account without the model fails with 400 naming the account, and the caller targets a suitable account with `tokenName`. The route takes text only: the SDK drops user images with a warning, as on `anthropic/*`. Image generation on Antigravity accounts goes through `qgrid.image("antigravity/nano-banana")` (Explicit image model above), never through language-model options.
 
 ## Logger integration
 

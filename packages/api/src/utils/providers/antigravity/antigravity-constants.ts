@@ -54,6 +54,40 @@ export const ANTIGRAVITY_AGENT_NAME_PREFIX = "qgrid-";
 
 export const ANTIGRAVITY_ACP_AGENT_NAME = "qgrid-acp";
 
+/**
+ * 이미지 생성용 상주 프로세스의 agent. `--agent` 는 프로세스마다 고정이라 텍스트 agent(`tools: []`)와
+ * 프로세스를 나눈다. 도구는 `generate_image` 하나뿐이다.
+ */
+export const ANTIGRAVITY_IMAGE_AGENT_NAME = "qgrid-image";
+
+/**
+ * `generateImages` 의 모델 id(`antigravity/nano-banana`). agy 는 이미지 모델을 고르거나 알려 주지 않아
+ * qgrid 가 붙인 이름이다. 실제로 어느 이미지 모델이 그렸는지는 증명하지 않는다.
+ */
+export const ANTIGRAVITY_IMAGE_MODEL = "nano-banana";
+
+/** `generate_image` 를 부르는 구동 모델. 모든 플랜에 있는 Hydrogen 을 가장 낮은 effort 로 쓴다. */
+export const ANTIGRAVITY_IMAGE_DRIVER_MODEL = "gemini-4-hydrogen" satisfies AntigravityModel;
+export const ANTIGRAVITY_IMAGE_DRIVER_EFFORT = "low";
+
+/** agy `generate_image` 의 AspectRatio enum(agy 1.5.27 실측). 생략하면 agy 가 1:1 로 그린다. */
+export const ANTIGRAVITY_IMAGE_ASPECT_RATIOS = [
+  "1:1",
+  "2:3",
+  "3:2",
+  "3:4",
+  "4:3",
+  "9:16",
+  "16:9",
+] as const;
+
+export type AntigravityImageAspectRatio = (typeof ANTIGRAVITY_IMAGE_ASPECT_RATIOS)[number];
+
+/** 참조 이미지를 요청마다 파일로 써 두는 곳. 격리 cwd 아래라 서버 작업 폴더를 노출하지 않는다. */
+export function antigravityImageRefsDir(cwd: string = ANTIGRAVITY_CWD): string {
+  return path.join(cwd, "image-refs");
+}
+
 export const ANTIGRAVITY_REQUIRED_PERMISSION_MODE = "request-review";
 
 export const ANTIGRAVITY_WEEKLY_WINDOW_MINS = 7 * 24 * 60;

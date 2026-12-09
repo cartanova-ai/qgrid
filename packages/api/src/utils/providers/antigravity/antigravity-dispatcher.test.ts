@@ -20,6 +20,10 @@ const {
   acpIsPinnedMock,
   warmMock,
   housekeepMock,
+  runAgyImageTurnMock,
+  imageReleaseMock,
+  imageReleaseAllMock,
+  AgyImageTurnErrorMock,
 } = vi.hoisted(() => {
   // isolate:false 공유 레지스트리 방어(qgrid.frame.test.ts 와 동일): 같은 fork 에서 앞선 파일이
   // agy-cli/agy-acp/quota 실모듈을 캐시해 두면 아래 vi.mock 이 조용히 무시돼 실제 `agy --version`
@@ -39,6 +43,18 @@ const {
     acpIsPinnedMock: vi.fn(),
     warmMock: vi.fn(),
     housekeepMock: vi.fn(async () => []),
+    runAgyImageTurnMock: vi.fn(),
+    imageReleaseMock: vi.fn(),
+    imageReleaseAllMock: vi.fn(),
+    // 실모듈은 import 시점에 mock 된 agy-acp 의 AgyAcpPool 을 만들므로 오류 클래스까지 mock 으로 둔다.
+    AgyImageTurnErrorMock: class extends Error {
+      constructor(
+        message: string,
+        readonly quotaExhausted = false,
+      ) {
+        super(message);
+      }
+    },
   };
 });
 
@@ -53,6 +69,11 @@ vi.mock("./agy-acp", () => ({
   runAgyAcpTurn: runAgyAcpTurnMock,
   warmAgyAcp: warmMock,
   agyAcpPool: { release: acpReleaseMock, releaseAll: acpReleaseAllMock, isPinned: acpIsPinnedMock },
+}));
+vi.mock("./agy-image", () => ({
+  runAgyImageTurn: runAgyImageTurnMock,
+  agyImagePool: { release: imageReleaseMock, releaseAll: imageReleaseAllMock },
+  AgyImageTurnError: AgyImageTurnErrorMock,
 }));
 // 실모듈은 `agy conversations clean --yes` 를 실행한다. 테스트가 이 머신의 agy 기록을 지우지 않게 항상 mock 한다.
 vi.mock("./agy-housekeeping", () => ({ housekeepAgyAccount: housekeepMock }));
@@ -668,7 +689,30 @@ describe("AntigravityDispatcher", () => {
     d.replaceTokens([slotAccount(4, SLOT_A), slotAccount(5, SLOT_B)]);
     d.onTokenRemoved(4);
     expect(acpReleaseMock).toHaveBeenCalledWith(`${HOME_BASE}/${SLOT_A}`);
+    expect(imageReleaseMock).toHaveBeenCalledWith(`${HOME_BASE}/${SLOT_A}`);
     await d.stop();
     expect(acpReleaseAllMock).toHaveBeenCalled();
+    expect(imageReleaseAllMock).toHaveBeenCalled();
+  });
+
+  it("generateImage: 고른 계정의 HOME 으로 이미지 턴을 돌리고, quota 오류는 스냅샷을 버리며 다른 실패에는 계정 이름을 붙인다", async () => {
+    const d = new AntigravityDispatcher();
+    d.onTokenUpserted({ ...registration, quotaThreshold: 80 });
+    await flush();
+    const image = { bytes: new Uint8Array([1]), mediaType: "image/png", usage: {}, durationMs: 9 };
+    runAgyImageTurnMock.mockReset().mockResolvedValueOnce(image);
+    const request = { prompt: "an apple", aspectRatio: "1:1" as const, referenceImages: [], timeoutMs: 1_000 };
+
+    await expect(d.generateImage(request)).resolves.toEqual({ result: image, tokenId: 3, tokenName: "antigravity/local" });
+    expect(runAgyImageTurnMock).toHaveBeenCalledWith(expect.objectContaining({ ...request, home: "/home/qgrid" }));
+
+    runAgyImageTurnMock.mockRejectedValueOnce(new AgyImageTurnErrorMock("RESOURCE_EXHAUSTED", true));
+    await expect(d.generateImage(request)).rejects.toThrow("quota exhausted (antigravity/local): RESOURCE_EXHAUSTED");
+    expect(invalidateQuotaMock).toHaveBeenCalledWith("/home/qgrid");
+
+    runAgyImageTurnMock.mockRejectedValueOnce(new AgyImageTurnErrorMock("agy did not call generate_image"));
+    await expect(d.generateImage(request)).rejects.toThrow(
+      "antigravity image error (antigravity/local): agy did not call generate_image",
+    );
   });
 });

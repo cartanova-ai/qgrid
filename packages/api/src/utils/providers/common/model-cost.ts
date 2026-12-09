@@ -431,6 +431,46 @@ const ANTIGRAVITY_COSTS = new Map<string, ModelCosts>(
   }),
 );
 
+// antigravity/nano-banana 이미지 1장. agy 는 이미지 모델을 알려 주지 않으므로 Nano Banana 3 의 Gemini
+// Developer API Standard 단가를 비교용으로 가정한다: image output $30/1M tokens, 1K 1,120 · 2K 1,680 · 4K 3,780 ·
+// 8K 11,340 tokens/image. 출처: https://aistudio.google.com/docs/pricing (2026-12-09 확인). 참조 이미지 입력
+// 토큰은 agy 가 보고하지 않아 넣지 않는다.
+const NANO_BANANA_USD_PER_OUTPUT_TOKEN = 30 / 1_000_000;
+
+const NANO_BANANA_TIERS = [
+  { tier: "1k", edge: 1024, outputTokens: 1_120 },
+  { tier: "2k", edge: 2048, outputTokens: 1_680 },
+  { tier: "4k", edge: 4096, outputTokens: 3_780 },
+  { tier: "8k", edge: 8192, outputTokens: 11_340 },
+] as const;
+
+export interface AntigravityImageCost {
+  costUsd: number;
+  costSource: "pricing_table";
+  /** 가정한 해상도 등급. 크기를 읽지 못하면 실측 출력(1K)으로 본다. */
+  tier: (typeof NANO_BANANA_TIERS)[number]["tier"];
+}
+
+/**
+ * 출력 픽셀 수로 해상도 등급을 고른다. 1K 등급은 비율마다 약 1MP 다(1024×1024, 1344×768 등).
+ * agy 실측 출력은 1024×1024, 1344×756 이었다(agy 1.5.27).
+ */
+export function antigravityImageCost(
+  size: { width: number; height: number } | undefined,
+): AntigravityImageCost {
+  const pixels = size ? size.width * size.height : 0;
+
+  const tier =
+    NANO_BANANA_TIERS.find(({ edge }) => pixels <= edge * edge * 1.1) ??
+    NANO_BANANA_TIERS[NANO_BANANA_TIERS.length - 1]!;
+
+  return {
+    costUsd: tier.outputTokens * NANO_BANANA_USD_PER_OUTPUT_TOKEN,
+    costSource: "pricing_table",
+    tier: tier.tier,
+  };
+}
+
 /** Codex 백엔드가 이 모델에 허용하는 최대 effort. 카탈로그에 없는 모델은 xhigh 까지다. */
 export function openaiModelMaxEffort(model: string): OpenAIEffort {
   return OPENAI_COSTS.get(model)?.maxEffort ?? "xhigh";

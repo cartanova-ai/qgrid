@@ -471,6 +471,14 @@ export const MediaImageRef = z
 
 const GrokModelId = z.string().regex(/^grok\/[A-Za-z0-9._-]+$/, "model must be grok/<id>");
 
+// generateImages: Grok 이미지 모델 또는 agy 경로의 antigravity/nano-banana(ANTIGRAVITY_IMAGE_MODEL).
+const ImageModelId = z
+  .string()
+  .regex(
+    /^(?:grok\/[A-Za-z0-9._-]+|antigravity\/nano-banana)$/,
+    "model must be grok/<id> or antigravity/nano-banana",
+  );
+
 const MediaCallOptions = {
   // Exact token address (grok/<name>), same contract as QueryInput.tokenName.
   tokenName: z.string().optional(),
@@ -481,7 +489,7 @@ const MediaCallOptions = {
 
 export const GenerateImagesInput = z
   .object({
-    model: GrokModelId,
+    model: ImageModelId,
     prompt: z.string().min(1),
     n: z.number().int().min(1).max(3).optional(),
     aspectRatio: z.string().min(1).max(16).optional(),
