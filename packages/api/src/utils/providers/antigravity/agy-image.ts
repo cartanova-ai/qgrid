@@ -333,7 +333,7 @@ function replyExcerpt(text: string): string {
  * 호출자 텍스트는 resource 블록으로 따로 가고, 여기에는 qgrid 가 정한 값만 적는다. 구동 모델이 프롬프트를
  * 다듬지 않고 그대로 넘기게 해야 호출자가 쓴 이미지 지시가 바뀌지 않는다.
  */
-export function imageSystemPrompt(
+function imageSystemPrompt(
   req: Pick<AgyImageRequest, "aspectRatio">,
   refPaths: readonly string[],
 ): string {
@@ -461,53 +461,13 @@ export interface ImageSize {
   height: number;
 }
 
-/** PNG(IHDR)·JPEG(SOF)·WebP(VP8/VP8L/VP8X) 헤더의 가로·세로. 모르는 형식이면 undefined. */
-export function imageDimensions(bytes: Uint8Array): ImageSize | undefined {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/**
+ * PNG IHDR 의 가로·세로. 이미지 비용 등급을 고를 때만 쓴다. agy 는 PNG 만 저장했고(실측 agy 1.5.27), 다른 형식은
+ * undefined 라 1K 로 값을 매긴다.
+ */
+export function pngDimensions(bytes: Uint8Array): ImageSize | undefined {
+  if (sniffImageMediaType(bytes) !== "image/png" || bytes.length < 24) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, 24);
 
-  if (sniffImageMediaType(bytes) === "image/png" && bytes.length >= 24) {
-    return { width: view.getUint32(16), height: view.getUint32(20) };
-  }
-
-  if (sniffImageMediaType(bytes) === "image/jpeg") {
-    let offset = 2;
-
-    while (offset + 9 < bytes.length) {
-      if (bytes[offset] !== 0xff) return undefined;
-      const marker = bytes[offset + 1]!;
-      const length = view.getUint16(offset + 2);
-      const isSof = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
-
-      if (isSof) return { width: view.getUint16(offset + 7), height: view.getUint16(offset + 5) };
-      offset += 2 + length;
-    }
-
-    return undefined;
-  }
-
-  if (sniffImageMediaType(bytes) === "image/webp" && bytes.length >= 30) {
-    const chunk = String.fromCharCode(...bytes.subarray(12, 16));
-
-    if (chunk === "VP8X") {
-      const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
-      const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
-
-      return { width, height };
-    }
-
-    if (chunk === "VP8 ") {
-      return {
-        width: view.getUint16(26, true) & 0x3fff,
-        height: view.getUint16(28, true) & 0x3fff,
-      };
-    }
-
-    if (chunk === "VP8L") {
-      const bits = view.getUint32(21, true);
-
-      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
-    }
-  }
-
-  return undefined;
+  return { width: view.getUint32(16), height: view.getUint32(20) };
 }

@@ -72,7 +72,7 @@ Source files: `packages/api/src/utils/providers/antigravity/`
 - `agy-login.ts`: dashboard sign-in sessions (`AgyLoginSessions`, one waiting `agy acp --login` per
   token), login URL and callback parsing.
 - `agy-image.ts`: `runAgyImageTurn` (one `generate_image` call on the image pool), reference files,
-  reading the generated file from the session brain directory, `imageDimensions`.
+  reading the generated file from the session brain directory, `pngDimensions` for the cost tier.
 - `agy-input.ts` / `agy-result.ts`: history flattening; usage mapping and the quota-error pattern.
 - `antigravity-home.ts`: per-account HOME slots under `QGRID_ANTIGRAVITY_HOME_DIR`.
 - `antigravity-quota.ts`: per-HOME `/usage` snapshot with typed failure kinds; a non-probing peek for
@@ -486,8 +486,8 @@ Measured: generation 11–19 s, a 16:9 reference edit 21–39 s; outputs 1024×1
 SDK fetch's default 300 s header wait, so the server's timeout error reaches the caller first.
 
 Cost (`model-cost.ts` `antigravityImageCost`): the image is priced at the Nano Banana 3 Gemini API
-Standard rate by output pixel count ($30/M image tokens; 1K 1,120 tokens = $0.0336, 2K $0.0504, 4K
-$0.1134, 8K $0.3402), unknown size as 1K, method `catalog:antigravity/nano-banana:<tier>`. Driver
+Standard rate by the PNG's pixel count ($30/M image tokens; 1K 1,120 tokens = $0.0336, 2K $0.0504, 4K
+$0.1134, 8K $0.3402), a non-PNG output as 1K, method `catalog:antigravity/nano-banana:<tier>`. Driver
 tokens are logged as the row's tokens and `cost_usd` at Gemini 4 Hydrogen rates. Reference input
 tokens are not reported by agy and are not priced. Both are comparison aids; the image model is not
 verified.
@@ -633,8 +633,9 @@ Gemini 4 Carbon $4.00/$20.00/$0.20 (https://aistudio.google.com/docs/pricing, ch
   session. A settings-file change made after the last check can apply for up to 60 seconds before
   the gate sees it.
 - `permissions.allow` rules in the account's `~/.gemini/antigravity-cli/settings.json` apply; qgrid
-  surfaces them as a status warning rather than blocking. The agent has no tools, permission
-  requests are always cancelled, and any tool call aborts the request. Whether the executor would run
+  surfaces them as a status warning rather than blocking. The text agent has no tools and the image
+  agent only `generate_image`; permission requests are always cancelled, and any other tool call
+  aborts the request. Whether the executor would run
   a tool the model names outside its list is unmeasured.
 - A dead process is replaced on the next request, but the request that saw it die fails; there is no
   automatic retry. Releasing a HOME (reconnect, removal, deactivation, auth failure) fails any turn

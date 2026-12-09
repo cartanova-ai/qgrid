@@ -26,7 +26,7 @@ import {
   checkAgyCli,
   probeAgyUsage,
 } from "../../utils/providers/antigravity/agy-cli";
-import { imageDimensions } from "../../utils/providers/antigravity/agy-image";
+import { pngDimensions } from "../../utils/providers/antigravity/agy-image";
 import { agyLogins } from "../../utils/providers/antigravity/agy-login";
 import {
   ANTIGRAVITY_IMAGE_ASPECT_RATIOS,
@@ -1235,7 +1235,7 @@ async function generateAntigravityImages(
 
     const { result } = dispatched;
     const b64 = Buffer.from(result.bytes).toString("base64");
-    const cost = antigravityImageCost(imageDimensions(result.bytes));
+    const cost = antigravityImageCost(pngDimensions(result.bytes));
     const driverCostUsd = calculateCostUsd(ANTIGRAVITY_IMAGE_DRIVER_MODEL, result.usage);
     const image: GeneratedImage = { b64, mimeType: result.mediaType };
 

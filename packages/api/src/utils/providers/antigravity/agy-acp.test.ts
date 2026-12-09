@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
 import { AntigravityIsolationError, AntigravityModelUnavailableError } from "./agy-agent";
-import { AGY_IMAGE_TOOL, agyBrainDir, AgyImageTurnError, imageDimensions, runAgyImageTurn } from "./agy-image";
+import { AGY_IMAGE_TOOL, agyBrainDir, AgyImageTurnError, pngDimensions, runAgyImageTurn } from "./agy-image";
 import { AGY_HISTORY_HEADER } from "./agy-input";
 import { ANTIGRAVITY_ACP_AGENT_NAME, ANTIGRAVITY_IMAGE_AGENT_NAME } from "./antigravity-constants";
 
@@ -797,19 +797,11 @@ describe("runAgyImageTurn", () => {
   });
 });
 
-describe("imageDimensions", () => {
-  it("PNG·JPEG·WebP(VP8X) 헤더에서 가로·세로를 읽고 모르는 형식은 undefined", () => {
+describe("pngDimensions", () => {
+  it("PNG IHDR 의 가로·세로를 읽고 PNG 가 아니면 undefined", () => {
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
-    // SOI, APP0(len 4), SOF0(len 17) height 756 width 1344
-    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0xf4, 0x05, 0x40, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    const webp = new Uint8Array(30);
-    webp.set([...Buffer.from("RIFF")], 0);
-    webp.set([...Buffer.from("WEBPVP8X")], 8);
-    webp.set([0xff, 0x03, 0x00, 0xff, 0x03, 0x00], 24); // 1024 x 1024 (stored minus one)
 
-    expect(imageDimensions(png)).toEqual({ width: 1, height: 1 });
-    expect(imageDimensions(jpeg)).toEqual({ width: 1344, height: 756 });
-    expect(imageDimensions(webp)).toEqual({ width: 1024, height: 1024 });
-    expect(imageDimensions(Uint8Array.from([1, 2, 3]))).toBeUndefined();
+    expect(pngDimensions(png)).toEqual({ width: 1, height: 1 });
+    expect(pngDimensions(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]))).toBeUndefined();
   });
 });
