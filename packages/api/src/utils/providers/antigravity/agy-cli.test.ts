@@ -208,6 +208,16 @@ describe("parseAgyUsageOutput (/usage JSON, fixture 기반)", () => {
     expect(utilizationPctFromBucket(bucket!)).toBe(0);
   });
 
+  it("Pro 계정의 weekly 와 5h Gemini 버킷을 둘 다 돌려준다", () => {
+    const snapshot = parseAgyUsageOutput(fixture("usage-5h.json"));
+    expect(
+      geminiQuotaBuckets(snapshot).map((b) => [b.id, b.window, utilizationPctFromBucket(b), b.resetTime]),
+    ).toEqual([
+      ["gemini-weekly", "weekly", 38.2, "2026-12-13T05:24:19Z"],
+      ["gemini-5h", "5h", 69.2, "2026-12-09T05:59:27Z"],
+    ]);
+  });
+
   it("remaining_fraction 을 사용률 % 로 바꾼다(소수 첫째 자리)", () => {
     expect(
       utilizationPctFromBucket({

@@ -29,6 +29,7 @@ import {
 import { pngDimensions, sniffImageMediaType } from "../../utils/providers/antigravity/agy-image";
 import { agyLogins } from "../../utils/providers/antigravity/agy-login";
 import {
+  ANTIGRAVITY_FIVE_HOUR_WINDOW_MINS,
   ANTIGRAVITY_IMAGE_ASPECT_RATIOS,
   ANTIGRAVITY_IMAGE_DRIVER_MODEL,
   ANTIGRAVITY_IMAGE_MODEL,
@@ -3658,12 +3659,20 @@ class QgridFrameClass extends BaseFrameClass {
 
       return {
         provider: ANTIGRAVITY_PROVIDER,
-        fiveHour: null,
-        sevenDay: {
-          utilization: quota.utilizationPct,
-          resetsAt: quota.resetsAt,
-          windowDurationMins: ANTIGRAVITY_WEEKLY_WINDOW_MINS,
-        },
+        fiveHour: quota.fiveHour
+          ? {
+              utilization: quota.fiveHour.utilizationPct,
+              resetsAt: quota.fiveHour.resetsAt,
+              windowDurationMins: ANTIGRAVITY_FIVE_HOUR_WINDOW_MINS,
+            }
+          : null,
+        sevenDay: quota.weekly
+          ? {
+              utilization: quota.weekly.utilizationPct,
+              resetsAt: quota.weekly.resetsAt,
+              windowDurationMins: ANTIGRAVITY_WEEKLY_WINDOW_MINS,
+            }
+          : null,
         keepaliveApplicable: false,
       };
     }

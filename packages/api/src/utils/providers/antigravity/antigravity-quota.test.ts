@@ -40,7 +40,8 @@ describe("readAntigravityQuota (60초 캐시)", () => {
     expect(first).toEqual({
       kind: "ok",
       utilizationPct: 25,
-      resetsAt: "2026-09-08T08:58:43Z",
+      fiveHour: null,
+      weekly: { utilizationPct: 25, resetsAt: "2026-09-08T08:58:43Z" },
       cacheAgeMs: 0,
     });
     now += 30_000;
@@ -109,7 +110,7 @@ describe("readAntigravityQuota (60초 캐시)", () => {
     expect(result).toEqual({ kind: "lookup_failed", reason: "gemini quota buckets unavailable" });
   });
 
-  it("창이 여러 개면 가장 소진된 창을 게이트 값으로 삼는다", async () => {
+  it("창이 여러 개면 가장 소진된 창을 게이트 값으로 삼고, 5h 와 weekly 는 창별로 따로 싣는다", async () => {
     const multi: AgyUsageSnapshot = {
       groups: [
         {
@@ -126,7 +127,8 @@ describe("readAntigravityQuota (60초 캐시)", () => {
     expect(result).toEqual({
       kind: "ok",
       utilizationPct: 60,
-      resetsAt: "2026-09-04T12:00:00Z",
+      fiveHour: { utilizationPct: 60, resetsAt: "2026-09-04T12:00:00Z" },
+      weekly: { utilizationPct: 25, resetsAt: "2026-09-08T08:58:43Z" },
       cacheAgeMs: 0,
     });
   });

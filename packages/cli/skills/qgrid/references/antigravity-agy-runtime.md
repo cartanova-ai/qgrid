@@ -148,7 +148,8 @@ login, it shows the sign-in flow (`AntigravityLogin.tsx`): `Google 로그인 열
 the URL in a new tab, then a code input and `연결` call `completeAntigravityLogin`. Errors show inline.
 A collapsed `서버 터미널에서 로그인` section keeps the login command and a `로그인 확인` button that calls
 `registerAntigravity(tokenId)`. Leaving the flow cancels its waiting login. Each account card has its
-own 7d quota bar and the weight and threshold controls; `antigravity/local` keeps a `연결` button that
+own 5h and 7d quota bars (5h only when the plan has that window) and the weight and threshold
+controls; `antigravity/local` keeps a `연결` button that
 calls `registerAntigravity()` for its row. The token table's credential preview shows
 `agy login slot` or `host agy login`.
 
@@ -549,11 +550,18 @@ on non-JSON stdout lines and on stderr, kills the child, and returns the sign-in
 `agy -p "/usage" --output-format json` is read-only (`num_turns: 0`, zero usage). It returns
 `command.data.groups[].buckets[]` with `remaining_fraction`, `reset_time`, and `window`
 (`agy-cli.ts` parses it with a zod schema; a bucket without `remaining_fraction` is an error). The
-tested account exposed one Gemini bucket (`gemini-weekly`, `window: "weekly"`). qgrid takes every
-bucket in the Gemini group (`id` prefix `gemini-` or the group named "Gemini") without assuming
-window kinds, and the most-used one drives `utilizationPct` and the gate. `UsageResponse` reports
-that value as `sevenDay` (`windowDurationMins = 10080`); `fiveHour` is always null. Each account's
-dashboard card shows one 7d row and no plan badge, because agy exposes no plan or tier in its official output.
+Hydrogen-only account measured in September exposed one Gemini bucket (`gemini-weekly`, `window:
+"weekly"`). A Pro account on agy 1.5.27 (2026-12-09, `__fixtures__/usage-5h.json`) exposed
+`gemini-weekly` and `gemini-5h` (`window: "5h"`); an unused bucket omits `reset_time`. qgrid takes
+every bucket in the Gemini group (`id` prefix `gemini-` or the group named "Gemini") without assuming
+window kinds, and the most-used one drives `utilizationPct` and the gate. For display, the quota
+result also carries each window separately: `UsageResponse.fiveHour` is the `5h` bucket
+(`windowDurationMins = 300`) and `sevenDay` the `weekly` bucket (`10080`), each null when absent. A
+bucket with any other window still counts for the gate but is not displayed. Each account's dashboard
+card shows a 5h row (when present) and a 7d row, both with the threshold line because the gate uses
+whichever is higher, and no plan badge, because agy exposes no plan or tier in its official output.
+Until 2026-12-09 the most-used bucket was shown under a fixed "7d" label, so a Pro account's card
+switched to the 5h value and reset time whenever 5h usage exceeded weekly usage.
 
 - Snapshot: refreshed every 60 seconds per account HOME in the background; a failed probe keeps the
   last good snapshot. A quota-style generation error drops that HOME's snapshot and re-probes at once,
@@ -617,8 +625,9 @@ Gemini 4 Carbon $4.00/$20.00/$0.20 (https://aistudio.google.com/docs/pricing, ch
 - `--json-schema` + `result.structured_output` → prompt-delivered contract (permission gate).
 - Suffixed model slugs → base slug + separate effort.
 - `inputTokens = input_tokens` → `input_tokens + cache_read_tokens` (exclusive categories).
-- Five-hour window → not observed on the test account; the gate uses the most-used Gemini bucket
-  and the dashboard shows a single weekly row.
+- Five-hour window → absent on the September Hydrogen-only account, present on a Pro account
+  (2026-12-09); the gate uses the most-used Gemini bucket and the dashboard shows 5h and weekly rows
+  separately.
 - Account metadata → none available; credentials hold the login location only.
 - One host login (`antigravity/local`) → account pool with a HOME slot per account (2026-12-03).
 - Terminal-only slot login ("agy reads the code only from a terminal") → dashboard sign-in over piped

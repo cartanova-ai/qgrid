@@ -90,6 +90,8 @@ export function antigravityImageRefsDir(cwd: string = ANTIGRAVITY_CWD): string {
 
 export const ANTIGRAVITY_REQUIRED_PERMISSION_MODE = "request-review";
 
+export const ANTIGRAVITY_FIVE_HOUR_WINDOW_MINS = 5 * 60;
+
 export const ANTIGRAVITY_WEEKLY_WINDOW_MINS = 7 * 24 * 60;
 
 /**

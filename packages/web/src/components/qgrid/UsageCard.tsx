@@ -333,15 +333,30 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
         )
       ) : usage.isLoading ? (
         <div className="animate-pulse h-2 w-full bg-sand-200 rounded-full" />
-      ) : usage.data?.sevenDay ? (
-        <UsageRow
-          label="7d"
-          utilization={usage.data.sevenDay.utilization}
-          resetsAt={usage.data.sevenDay.resetsAt}
-          windowDurationMins={usage.data.sevenDay.windowDurationMins}
-          theme={theme}
-          threshold={token.quota_threshold}
-        />
+      ) : usage.data?.fiveHour || usage.data?.sevenDay ? (
+        // 게이트는 두 창 중 더 소진된 쪽을 보므로 임계선은 두 줄 모두에 긋는다.
+        <>
+          {usage.data.fiveHour && (
+            <UsageRow
+              label="5h"
+              utilization={usage.data.fiveHour.utilization}
+              resetsAt={usage.data.fiveHour.resetsAt}
+              windowDurationMins={usage.data.fiveHour.windowDurationMins}
+              theme={theme}
+              threshold={token.quota_threshold}
+            />
+          )}
+          {usage.data.sevenDay && (
+            <UsageRow
+              label="7d"
+              utilization={usage.data.sevenDay.utilization}
+              resetsAt={usage.data.sevenDay.resetsAt}
+              windowDurationMins={usage.data.sevenDay.windowDurationMins}
+              theme={theme}
+              threshold={token.quota_threshold}
+            />
+          )}
+        </>
       ) : problem === null ? (
         <p className="text-[11px] text-sand-400">
           {usage.data?.error ? `Quota 조회 실패: ${usage.data.error}` : "No usage data"}
