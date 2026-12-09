@@ -780,7 +780,7 @@ describe("runAgyImageTurn", () => {
   ])("구동 모델이 %s 요청과 다른 이미지가 되므로 턴을 취소하고 실패한다", async (_label, args, expected) => {
     const { pool } = imagePool(
       acpServer((msg, server) => {
-        const rawInput = { ...args, ...(args.ImagePaths ? { ImagePaths: systemRefPaths(server) } : {}) };
+        const rawInput = { ...args, ...("ImagePaths" in args ? { ImagePaths: systemRefPaths(server) } : {}) };
         server.update(SID, { sessionUpdate: "tool_call", toolCallId: "call-1", name: AGY_IMAGE_TOOL, status: "in_progress", rawInput });
         setTimeout(() => server.reply(msg, { stopReason: "cancelled" }), 5);
       }),
