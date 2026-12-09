@@ -12,10 +12,12 @@ import {
   type RequestLogStepSubsetKey,
   type SettingSubsetKey,
   type TokenSubsetKey,
+  type TokenLeaseSubsetKey,
   type RequestLogBaseSchema,
   type RequestLogStepBaseSchema,
   type SettingBaseSchema,
   type TokenBaseSchema,
+  type TokenLeaseBaseSchema,
 } from "./sonamu.generated";
 
 // SubsetQuery: RequestLog
@@ -233,8 +235,54 @@ export const tokenLoaderQueries = {
   A: [],
 } as const satisfies PuriLoaderQueries<TokenSubsetKey>;
 
+// SubsetQuery: TokenLease
+export const tokenLeaseSubsetQueries = {
+  A: (qbWrapper: PuriWrapper<DatabaseSchemaExtend>) => {
+    return qbWrapper.from("token_leases").select({
+      id: "token_leases.id",
+      created_at: "token_leases.created_at",
+      token_name: "token_leases.token_name",
+      borrower: "token_leases.borrower",
+      hostname: "token_leases.hostname",
+      cwd: "token_leases.cwd",
+      session_id: "token_leases.session_id",
+      status: "token_leases.status",
+      started_at: "token_leases.started_at",
+      last_reported_at: "token_leases.last_reported_at",
+      ended_at: "token_leases.ended_at",
+      expires_at: "token_leases.expires_at",
+      start_five_hour_pct: "token_leases.start_five_hour_pct",
+      end_five_hour_pct: "token_leases.end_five_hour_pct",
+      start_five_hour_resets_at: "token_leases.start_five_hour_resets_at",
+      end_five_hour_resets_at: "token_leases.end_five_hour_resets_at",
+      start_seven_day_pct: "token_leases.start_seven_day_pct",
+      end_seven_day_pct: "token_leases.end_seven_day_pct",
+      start_seven_day_resets_at: "token_leases.start_seven_day_resets_at",
+      end_seven_day_resets_at: "token_leases.end_seven_day_resets_at",
+      input_tokens: "token_leases.input_tokens",
+      output_tokens: "token_leases.output_tokens",
+      cache_read_tokens: "token_leases.cache_read_tokens",
+      cache_creation_tokens: "token_leases.cache_creation_tokens",
+      cache_creation_5m_tokens: "token_leases.cache_creation_5m_tokens",
+      cache_creation_1h_tokens: "token_leases.cache_creation_1h_tokens",
+      cost_usd: "token_leases.cost_usd",
+      turn_count: "token_leases.turn_count",
+      model_usage: "token_leases.model_usage",
+      exit_code: "token_leases.exit_code",
+      token_id: "token_leases.token_id",
+    });
+  },
+};
+
+// LoaderQuery: TokenLease
+export const tokenLeaseLoaderQueries = {
+  A: [],
+} as const satisfies PuriLoaderQueries<TokenLeaseSubsetKey>;
+
 // ForeignKey Types
 export type RequestLogStepForeignKeys = "request_log_id";
+
+export type TokenLeaseForeignKeys = "token_id";
 
 // DatabaseSchema
 declare module "sonamu" {
@@ -243,9 +291,11 @@ declare module "sonamu" {
     request_log_steps: RequestLogStepBaseSchema;
     settings: SettingBaseSchema;
     tokens: TokenBaseSchema;
+    token_leases: TokenLeaseBaseSchema;
   }
 
   export interface DatabaseForeignKeys {
     request_log_steps: RequestLogStepForeignKeys;
+    token_leases: TokenLeaseForeignKeys;
   }
 }

@@ -9,6 +9,7 @@ import { drivers as cacheDrivers, store } from "sonamu/cache";
 import { z } from "zod";
 
 import { monitLogSink } from "./application/monit/log-buffer";
+import { claudeLauncherHandler } from "./application/qgrid/claude-launcher";
 import {
   rescheduleExpiredTokenReminder,
   startExpiredTokenReminder,
@@ -142,6 +143,7 @@ export default defineConfig({
       custom: (server) => {
         server.get("/callback", oauthCallback);
         server.get("/auth/callback", oauthCallback);
+        server.get("/api/qgrid/claudeLauncher", claudeLauncherHandler);
         server.post("/v1/chat/completions", chatCompletionsHandler);
       },
     },

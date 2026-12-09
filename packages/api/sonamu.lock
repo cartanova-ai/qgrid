@@ -17,7 +17,7 @@
   },
   {
     "path": "api/src/application/queries.generated.ts",
-    "checksum": "d591244872a7e6ce3a58c5d4e88033ac277e9e10"
+    "checksum": "2c40745211b4492cc467cafdc8089a4f54ce0a2c"
   },
   {
     "path": "api/src/application/request-log-step/request-log-step.entity.json",
@@ -57,15 +57,27 @@
   },
   {
     "path": "api/src/application/sonamu.generated.http",
-    "checksum": "8cd18e58a2a1e5dd09f80e2f2df7622de166143e"
+    "checksum": "361e2e9a395c2d16eaf8e58a15dcd68a8aa6d069"
   },
   {
     "path": "api/src/application/sonamu.generated.sso.ts",
-    "checksum": "d9b4269fe062ed6d7b2d89e101c4b9647ccce496"
+    "checksum": "b62b350099151cdf44337da7c0b2cf2c81e01534"
   },
   {
     "path": "api/src/application/sonamu.generated.ts",
-    "checksum": "0143631028c70287054c74320ef779f174c2a92d"
+    "checksum": "6f1093e7fa98c37e44e772799dd63ae05273f70a"
+  },
+  {
+    "path": "api/src/application/token-lease/token-lease.entity.json",
+    "checksum": "6620cdbf1b2f66b062dae2057d6103c94415e022"
+  },
+  {
+    "path": "api/src/application/token-lease/token-lease.model.ts",
+    "checksum": "562cb5b6e81db6afda25a1aeee069409b462287a"
+  },
+  {
+    "path": "api/src/application/token-lease/token-lease.types.ts",
+    "checksum": "a0f208c8b9ea5b9ed67469ef7ac36e8eda862dae"
   },
   {
     "path": "api/src/application/token/token.entity.json",
@@ -89,11 +101,11 @@
   },
   {
     "path": "api/src/i18n/sd.generated.ts",
-    "checksum": "e6ee7a1eac999a807d300227170a1beef6d68046"
+    "checksum": "4ba45e71ea445a9a964db453ad53fc34db564eda"
   },
   {
     "path": "api/src/sonamu.config.ts",
-    "checksum": "b50d6887b27f165050662228e6fc6fe2f3cd9499"
+    "checksum": "ebeda25af40ba8c8a5af15a4bdd743b3ab7e82ed"
   },
   {
     "path": "web/src/i18n/en.ts",
@@ -105,7 +117,7 @@
   },
   {
     "path": "web/src/i18n/sd.generated.ts",
-    "checksum": "0cd5b8d2d796aef228621325377b0a7e7e8adf2b"
+    "checksum": "ba7df9495837693c3f7080051c91df95d785daee"
   },
   {
     "path": "web/src/services/monit/monit.types.ts",
@@ -125,7 +137,7 @@
   },
   {
     "path": "web/src/services/services.generated.ts",
-    "checksum": "df47c5cd1448a10547f84f89bf52d94727818518"
+    "checksum": "f941ecefcd30632a56104df5afc29792b810deb0"
   },
   {
     "path": "web/src/services/setting/setting.types.ts",
@@ -133,7 +145,11 @@
   },
   {
     "path": "web/src/services/sonamu.generated.ts",
-    "checksum": "e45805fae18293bf6a42b1d1e69e8754f99ff0fe"
+    "checksum": "a7d784259241db9c228806b4ada4fcf93769a240"
+  },
+  {
+    "path": "web/src/services/token-lease/token-lease.types.ts",
+    "checksum": "72840fdf97b0c56fec05dca68b8f8ace04746c7b"
   },
   {
     "path": "web/src/services/token/token.types.ts",

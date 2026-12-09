@@ -1,6 +1,95 @@
 # @generated
 # 직접 수정하지 마세요.
 
+GET {{baseUrl}}/api/tokenLease/findMany
+	?subset=A
+	&rawParams[num]=24
+	&rawParams[page]=1
+	&rawParams[search]=id
+	&rawParams[keyword]=KEYWORD
+	&rawParams[orderBy]=id-desc
+	&rawParams[queryMode]=both
+	&rawParams[id]=0
+	&rawParams[sonamuFilter]=unknown-custom
+	&rawParams[token_name]=TOKEN_NAME
+	&rawParams[borrower]=BORROWER
+	&rawParams[status]=active
+Content-Type: application/json
+
+###
+
+GET {{baseUrl}}/api/tokenLease/summary
+	?rawParams[days]=1
+Content-Type: application/json
+
+###
+
+POST {{baseUrl}}/api/tokenLease/start
+Content-Type: application/json
+
+{
+  "input": {
+    "borrower": "BORROWER",
+    "tokenName": "TOKENNAME",
+    "hostname": "HOSTNAME",
+    "cwd": "CWD",
+    "sessionId": "SESSIONID"
+  }
+}
+
+###
+
+POST {{baseUrl}}/api/tokenLease/report
+Content-Type: application/json
+
+{
+  "input": {
+    "leaseId": 0,
+    "sessionId": "SESSIONID",
+    "modelUsages": [
+      {
+        "model": "MODEL",
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheCreationTokens": 0,
+        "cacheCreation5mTokens": 0,
+        "cacheCreation1hTokens": 0,
+        "turnCount": 0,
+        "costUsd": 0
+      }
+    ]
+  }
+}
+
+###
+
+POST {{baseUrl}}/api/tokenLease/finish
+Content-Type: application/json
+
+{
+  "input": {
+    "leaseId": 0,
+    "sessionId": "SESSIONID",
+    "modelUsages": [
+      {
+        "model": "MODEL",
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheCreationTokens": 0,
+        "cacheCreation5mTokens": 0,
+        "cacheCreation1hTokens": 0,
+        "turnCount": 0,
+        "costUsd": 0
+      }
+    ],
+    "exitCode": null
+  }
+}
+
+###
+
 GET {{baseUrl}}/api/token/findById
 	?subset=A
 	&id=0

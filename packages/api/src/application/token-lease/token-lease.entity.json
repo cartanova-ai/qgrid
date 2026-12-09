@@ -1,0 +1,270 @@
+{
+  "id": "TokenLease",
+  "table": "token_leases",
+  "title": "TokenLease",
+  "props": [
+    { "name": "id", "type": "integer", "desc": "ID" },
+    { "name": "created_at", "type": "date", "desc": "등록일시", "dbDefault": "CURRENT_TIMESTAMP" },
+    {
+      "type": "relation",
+      "name": "token",
+      "with": "Token",
+      "nullable": true,
+      "desc": "대여한 토큰 ID",
+      "relationType": "BelongsToOne",
+      "onUpdate": "CASCADE",
+      "onDelete": "SET NULL"
+    },
+    {
+      "name": "token_name",
+      "type": "string",
+      "length": 100,
+      "toFilter": true,
+      "desc": "대여 시점 토큰 이름"
+    },
+    {
+      "name": "borrower",
+      "type": "string",
+      "length": 100,
+      "toFilter": true,
+      "desc": "대여 사용자 이름"
+    },
+    {
+      "name": "hostname",
+      "type": "string",
+      "length": 120,
+      "nullable": true,
+      "desc": "대여 기기 호스트명"
+    },
+    {
+      "name": "cwd",
+      "type": "string",
+      "length": 500,
+      "nullable": true,
+      "desc": "실행 작업 디렉토리"
+    },
+    {
+      "name": "session_id",
+      "type": "string",
+      "length": 120,
+      "nullable": true,
+      "desc": "Claude Code 세션 ID"
+    },
+    {
+      "name": "status",
+      "type": "enum",
+      "id": "TokenLeaseStatus",
+      "toFilter": true,
+      "dbDefault": "\"active\"",
+      "desc": "대여 상태"
+    },
+    {
+      "name": "started_at",
+      "type": "date",
+      "dbDefault": "CURRENT_TIMESTAMP",
+      "desc": "대여 시작 시각"
+    },
+    {
+      "name": "last_reported_at",
+      "type": "date",
+      "nullable": true,
+      "desc": "마지막 사용량 보고 시각"
+    },
+    {
+      "name": "ended_at",
+      "type": "date",
+      "nullable": true,
+      "desc": "대여 종료 시각"
+    },
+    {
+      "name": "expires_at",
+      "type": "date",
+      "nullable": true,
+      "desc": "대여 토큰 만료 시각"
+    },
+    {
+      "name": "start_five_hour_pct",
+      "type": "integer",
+      "nullable": true,
+      "desc": "시작 시점 5시간 사용률(%)"
+    },
+    {
+      "name": "end_five_hour_pct",
+      "type": "integer",
+      "nullable": true,
+      "desc": "종료 시점 5시간 사용률(%)"
+    },
+    {
+      "name": "start_five_hour_resets_at",
+      "type": "string",
+      "length": 64,
+      "nullable": true,
+      "desc": "시작 시점 5시간 리셋 시각(ISO)"
+    },
+    {
+      "name": "end_five_hour_resets_at",
+      "type": "string",
+      "length": 64,
+      "nullable": true,
+      "desc": "종료 시점 5시간 리셋 시각(ISO)"
+    },
+    {
+      "name": "start_seven_day_pct",
+      "type": "integer",
+      "nullable": true,
+      "desc": "시작 시점 7일 사용률(%)"
+    },
+    {
+      "name": "end_seven_day_pct",
+      "type": "integer",
+      "nullable": true,
+      "desc": "종료 시점 7일 사용률(%)"
+    },
+    {
+      "name": "start_seven_day_resets_at",
+      "type": "string",
+      "length": 64,
+      "nullable": true,
+      "desc": "시작 시점 7일 리셋 시각(ISO)"
+    },
+    {
+      "name": "end_seven_day_resets_at",
+      "type": "string",
+      "length": 64,
+      "nullable": true,
+      "desc": "종료 시점 7일 리셋 시각(ISO)"
+    },
+    {
+      "name": "input_tokens",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "누적 입력 토큰 (전체 입력)"
+    },
+    {
+      "name": "output_tokens",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "누적 출력 토큰"
+    },
+    {
+      "name": "cache_read_tokens",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "누적 캐시 읽기 토큰"
+    },
+    {
+      "name": "cache_creation_tokens",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "누적 캐시 생성 토큰"
+    },
+    {
+      "name": "cache_creation_5m_tokens",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "누적 5분 TTL 캐시 생성 토큰"
+    },
+    {
+      "name": "cache_creation_1h_tokens",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "누적 1시간 TTL 캐시 생성 토큰"
+    },
+    {
+      "name": "cost_usd",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "누적 추정 비용 (micro-USD)"
+    },
+    {
+      "name": "turn_count",
+      "type": "integer",
+      "dbDefault": "0",
+      "desc": "관측된 assistant 턴 수"
+    },
+    {
+      "name": "model_usage",
+      "type": "json",
+      "id": "TokenLeaseModelUsages",
+      "nullable": true,
+      "desc": "모델별 사용량 breakdown"
+    },
+    {
+      "name": "exit_code",
+      "type": "integer",
+      "nullable": true,
+      "desc": "claude 프로세스 종료 코드"
+    }
+  ],
+  "indexes": [
+    {
+      "type": "index",
+      "name": "token_leases_token_name_started_at_index",
+      "columns": [{ "name": "token_name" }, { "name": "started_at" }],
+      "using": "btree"
+    },
+    {
+      "type": "index",
+      "name": "token_leases_borrower_started_at_index",
+      "columns": [{ "name": "borrower" }, { "name": "started_at" }],
+      "using": "btree"
+    },
+    {
+      "type": "index",
+      "name": "token_leases_status_index",
+      "columns": [{ "name": "status" }],
+      "using": "btree"
+    }
+  ],
+  "subsets": {
+    "A": [
+      "id",
+      "created_at",
+      "token.id",
+      "token_name",
+      "borrower",
+      "hostname",
+      "cwd",
+      "session_id",
+      "status",
+      "started_at",
+      "last_reported_at",
+      "ended_at",
+      "expires_at",
+      "start_five_hour_pct",
+      "end_five_hour_pct",
+      "start_five_hour_resets_at",
+      "end_five_hour_resets_at",
+      "start_seven_day_pct",
+      "end_seven_day_pct",
+      "start_seven_day_resets_at",
+      "end_seven_day_resets_at",
+      "input_tokens",
+      "output_tokens",
+      "cache_read_tokens",
+      "cache_creation_tokens",
+      "cache_creation_5m_tokens",
+      "cache_creation_1h_tokens",
+      "cost_usd",
+      "turn_count",
+      "model_usage",
+      "exit_code"
+    ]
+  },
+  "enums": {
+    "TokenLeaseStatus": {
+      "active": "진행중",
+      "ended": "종료",
+      "abandoned": "미보고 종료"
+    },
+    "TokenLeaseOrderBy": {
+      "id-desc": "최신순",
+      "started_at-desc": "시작시각순"
+    },
+    "TokenLeaseSearchField": {
+      "id": "ID",
+      "borrower": "사용자",
+      "token_name": "토큰명"
+    }
+  }
+}

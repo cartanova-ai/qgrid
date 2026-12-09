@@ -21,12 +21,35 @@ import { RequestLogStepListParams } from "./request-log-step/request-log-step.ty
 import { RequestLogListParams } from "./request-log/request-log.types";
 import { SettingListParams } from "./setting/setting.types";
 import {
+  TokenLeaseSubsetKey,
   TokenSubsetKey,
   SettingSubsetKey,
   RequestLogStepSubsetKey,
   RequestLogSubsetKey,
 } from "./sonamu.generated";
+import { TokenLeaseListParams, TokenLeaseSummaryParams } from "./token-lease/token-lease.types";
 import { TokenListParams } from "./token/token.types";
+
+export namespace TokenLeaseService {
+  export const getTokenLeases = <T extends TokenLeaseSubsetKey, LP extends TokenLeaseListParams>(
+    subset: T,
+    rawParams?: LP,
+  ): SSRQuery =>
+    createSSRQuery(
+      "TokenLeaseModel",
+      "findMany",
+      [subset, rawParams],
+      ["TokenLease", "getTokenLeases"],
+    );
+
+  export const getTokenLeaseSummary = (rawParams?: TokenLeaseSummaryParams): SSRQuery =>
+    createSSRQuery(
+      "TokenLeaseModel",
+      "summary",
+      [rawParams],
+      ["TokenLease", "getTokenLeaseSummary"],
+    );
+}
 
 export namespace TokenService {
   export const getToken = <T extends TokenSubsetKey>(subset: T, id: number): SSRQuery =>

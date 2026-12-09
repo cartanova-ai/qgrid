@@ -75,6 +75,22 @@ const TokenCredentials = z.union([
 ]);
 type TokenCredentials = z.infer<typeof TokenCredentials>;
 
+// CustomScalar: TokenLeaseModelUsages
+const TokenLeaseModelUsages = z.array(
+  z.object({
+    model: z.string(),
+    inputTokens: z.number(),
+    outputTokens: z.number(),
+    cacheReadTokens: z.number().default(0),
+    cacheCreationTokens: z.number().default(0),
+    cacheCreation5mTokens: z.number().default(0),
+    cacheCreation1hTokens: z.number().default(0),
+    turnCount: z.number().default(0),
+    costUsd: z.number().optional(),
+  }),
+);
+type TokenLeaseModelUsages = z.infer<typeof TokenLeaseModelUsages>;
+
 // CustomScalar: ToolDefinitions
 const ToolDefinitions = z.array(
   z.object({
@@ -187,6 +203,23 @@ export const TokenOrderByLabel = { "id-desc": "ID최신순", "ord-asc": "순서�
 export const TokenSearchField = z.enum(["id", "name"]).describe("TokenSearchField");
 export type TokenSearchField = z.infer<typeof TokenSearchField>;
 export const TokenSearchFieldLabel = { id: "ID", name: "이름" };
+
+// Enums: TokenLease
+export const TokenLeaseStatus = z
+  .enum(["active", "ended", "abandoned"])
+  .describe("TokenLeaseStatus");
+export type TokenLeaseStatus = z.infer<typeof TokenLeaseStatus>;
+export const TokenLeaseStatusLabel = { active: "진행중", ended: "종료", abandoned: "미보고 종료" };
+export const TokenLeaseOrderBy = z
+  .enum(["id-desc", "started_at-desc"])
+  .describe("TokenLeaseOrderBy");
+export type TokenLeaseOrderBy = z.infer<typeof TokenLeaseOrderBy>;
+export const TokenLeaseOrderByLabel = { "id-desc": "최신순", "started_at-desc": "시작시각순" };
+export const TokenLeaseSearchField = z
+  .enum(["id", "borrower", "token_name"])
+  .describe("TokenLeaseSearchField");
+export type TokenLeaseSearchField = z.infer<typeof TokenLeaseSearchField>;
+export const TokenLeaseSearchFieldLabel = { id: "ID", borrower: "사용자", token_name: "토큰명" };
 
 // BaseSchema: RequestLog
 export const RequestLogBaseSchema = z.object({
@@ -370,6 +403,75 @@ export type TokenBaseSchema = z.infer<typeof TokenBaseSchema> & {
   readonly __json__: readonly ["credentials"];
 };
 
+// BaseSchema: TokenLease
+export const TokenLeaseBaseSchema = z.object({
+  id: z.int(),
+  created_at: z.date(),
+  token_id: z.int().nullable(),
+  token_name: z.string().max(100),
+  borrower: z.string().max(100),
+  hostname: z.string().max(120).nullable(),
+  cwd: z.string().max(500).nullable(),
+  session_id: z.string().max(120).nullable(),
+  status: TokenLeaseStatus,
+  started_at: z.date(),
+  last_reported_at: z.date().nullable(),
+  ended_at: z.date().nullable(),
+  expires_at: z.date().nullable(),
+  start_five_hour_pct: z.int().nullable(),
+  end_five_hour_pct: z.int().nullable(),
+  start_five_hour_resets_at: z.string().max(64).nullable(),
+  end_five_hour_resets_at: z.string().max(64).nullable(),
+  start_seven_day_pct: z.int().nullable(),
+  end_seven_day_pct: z.int().nullable(),
+  start_seven_day_resets_at: z.string().max(64).nullable(),
+  end_seven_day_resets_at: z.string().max(64).nullable(),
+  input_tokens: z.int(),
+  output_tokens: z.int(),
+  cache_read_tokens: z.int(),
+  cache_creation_tokens: z.int(),
+  cache_creation_5m_tokens: z.int(),
+  cache_creation_1h_tokens: z.int(),
+  cost_usd: z.int(),
+  turn_count: z.int(),
+  model_usage: TokenLeaseModelUsages.nullable(),
+  exit_code: z.int().nullable(),
+});
+export type TokenLeaseBaseSchema = z.infer<typeof TokenLeaseBaseSchema> & {
+  readonly __hasDefault__: readonly [
+    "created_at",
+    "token_id",
+    "hostname",
+    "cwd",
+    "session_id",
+    "status",
+    "started_at",
+    "last_reported_at",
+    "ended_at",
+    "expires_at",
+    "start_five_hour_pct",
+    "end_five_hour_pct",
+    "start_five_hour_resets_at",
+    "end_five_hour_resets_at",
+    "start_seven_day_pct",
+    "end_seven_day_pct",
+    "start_seven_day_resets_at",
+    "end_seven_day_resets_at",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "cache_creation_5m_tokens",
+    "cache_creation_1h_tokens",
+    "cost_usd",
+    "turn_count",
+    "model_usage",
+    "exit_code",
+    "id",
+  ];
+  readonly __json__: readonly ["model_usage"];
+};
+
 // BaseListParams: RequestLog
 export const RequestLogBaseListParams = z
   .object({
@@ -434,6 +536,24 @@ export const TokenBaseListParams = z
   })
   .partial();
 export type TokenBaseListParams = z.infer<typeof TokenBaseListParams>;
+
+// BaseListParams: TokenLease
+export const TokenLeaseBaseListParams = z
+  .object({
+    num: z.number().int().nonnegative(),
+    page: z.number().int().min(1),
+    search: TokenLeaseSearchField,
+    keyword: z.string(),
+    orderBy: TokenLeaseOrderBy,
+    queryMode: SonamuQueryMode,
+    id: zArrayable(z.number().int().positive()),
+    sonamuFilter: z.custom<ApplySonamuFilter<TokenLeaseBaseSchema, never, never>>(),
+    token_name: z.string().max(100),
+    borrower: z.string().max(100),
+    status: TokenLeaseStatus,
+  })
+  .partial();
+export type TokenLeaseBaseListParams = z.infer<typeof TokenLeaseBaseListParams>;
 
 // Subsets: RequestLog
 export const RequestLogSubsetA = z.object({
@@ -633,3 +753,44 @@ export type TokenSubsetMapping = {
 };
 export const TokenSubsetKey = z.enum(["A"]);
 export type TokenSubsetKey = z.infer<typeof TokenSubsetKey>;
+
+// Subsets: TokenLease
+export const TokenLeaseSubsetA = z.object({
+  id: z.int(),
+  created_at: z.date(),
+  token_name: z.string().max(100),
+  borrower: z.string().max(100),
+  hostname: z.string().max(120).nullable(),
+  cwd: z.string().max(500).nullable(),
+  session_id: z.string().max(120).nullable(),
+  status: TokenLeaseStatus,
+  started_at: z.date(),
+  last_reported_at: z.date().nullable(),
+  ended_at: z.date().nullable(),
+  expires_at: z.date().nullable(),
+  start_five_hour_pct: z.int().nullable(),
+  end_five_hour_pct: z.int().nullable(),
+  start_five_hour_resets_at: z.string().max(64).nullable(),
+  end_five_hour_resets_at: z.string().max(64).nullable(),
+  start_seven_day_pct: z.int().nullable(),
+  end_seven_day_pct: z.int().nullable(),
+  start_seven_day_resets_at: z.string().max(64).nullable(),
+  end_seven_day_resets_at: z.string().max(64).nullable(),
+  input_tokens: z.int(),
+  output_tokens: z.int(),
+  cache_read_tokens: z.int(),
+  cache_creation_tokens: z.int(),
+  cache_creation_5m_tokens: z.int(),
+  cache_creation_1h_tokens: z.int(),
+  cost_usd: z.int(),
+  turn_count: z.int(),
+  model_usage: TokenLeaseModelUsages.nullable(),
+  exit_code: z.int().nullable(),
+  token_id: z.int().nullable(),
+});
+export type TokenLeaseSubsetA = z.infer<typeof TokenLeaseSubsetA>;
+export type TokenLeaseSubsetMapping = {
+  A: TokenLeaseSubsetA;
+};
+export const TokenLeaseSubsetKey = z.enum(["A"]);
+export type TokenLeaseSubsetKey = z.infer<typeof TokenLeaseSubsetKey>;

@@ -6,8 +6,10 @@ const ROUTE_TITLES = new Map<string, string>(
   Object.entries({
     "/": "Dashboard",
     "/tokens": "Tokens",
+    "/leases": "Claude Leases",
     "/logs": "Request Logs",
     "/monit": "Server Logs",
+    "/settings": "Settings",
     "/voice": "Voice",
   }),
 );

@@ -63,6 +63,8 @@ import {
 } from "./request-log/request-log.types";
 import { SettingListParams, SettingsResponse, SettingApplies } from "./setting/setting.types";
 import {
+  TokenLeaseSubsetKey,
+  TokenLeaseSubsetMapping,
   TokenSubsetKey,
   TokenSubsetMapping,
   SettingSubsetKey,
@@ -85,7 +87,158 @@ import {
   dedupeAndFlatten,
   useRefreshable,
 } from "./sonamu.shared";
+import {
+  TokenLeaseListParams,
+  TokenLeaseSummaryParams,
+  TokenLeaseSummaryOutput,
+  StartTokenLeaseInput,
+  StartTokenLeaseOutput,
+  ReportTokenLeaseInput,
+  TokenLeaseReportOutput,
+  FinishTokenLeaseInput,
+} from "./token-lease/token-lease.types";
 import { TokenListParams, TokenCredentials } from "./token/token.types";
+
+export namespace TokenLeaseService {
+  export async function getTokenLeases<
+    T extends TokenLeaseSubsetKey,
+    LP extends TokenLeaseListParams,
+  >(subset: T, rawParams?: LP): Promise<ListResult<LP, TokenLeaseSubsetMapping[T]>> {
+    return fetch({
+      method: "GET",
+      url: `/api/tokenLease/findMany?${qs.stringify({ subset, rawParams })}`,
+    });
+  }
+
+  export const getTokenLeasesQueryOptions = <
+    T extends TokenLeaseSubsetKey,
+    LP extends TokenLeaseListParams,
+  >(
+    subset: T,
+    rawParams?: LP,
+  ) =>
+    queryOptions({
+      queryKey: ["TokenLease", "getTokenLeases", subset, rawParams],
+      queryFn: () => getTokenLeases(subset, rawParams),
+    });
+
+  export const useTokenLeases = <T extends TokenLeaseSubsetKey, LP extends TokenLeaseListParams>(
+    subset: T,
+    rawParams?: LP,
+    options?: { enabled?: boolean },
+  ) =>
+    useRefreshable(
+      useQuery({
+        ...getTokenLeasesQueryOptions(subset, rawParams),
+        ...options,
+      }),
+    );
+
+  export const getTokenLeasesInfiniteQueryOptions = <
+    T extends TokenLeaseSubsetKey,
+    LP extends TokenLeaseListParams,
+  >(
+    subset: T,
+    rawParams?: LP,
+  ) =>
+    infiniteQueryOptions({
+      queryKey: ["TokenLease", "getTokenLeases", "infinite", subset, rawParams],
+      queryFn: ({ pageParam }) => getTokenLeases(subset, { ...rawParams, page: pageParam }),
+      initialPageParam: 1 as number,
+      getNextPageParam: (lastPage, allPages) => {
+        const total = (lastPage as { total?: number })?.total ?? 0;
+        const loaded = allPages.reduce(
+          (sum, p) => sum + ((p as { rows?: unknown[] })?.rows?.length ?? 0),
+          0,
+        );
+        return loaded < total ? allPages.length + 1 : undefined;
+      },
+      select: dedupeAndFlatten,
+    });
+
+  export const useTokenLeasesInfinite = <
+    T extends TokenLeaseSubsetKey,
+    LP extends TokenLeaseListParams,
+  >(
+    subset: T,
+    rawParams?: LP,
+    options?: { enabled?: boolean },
+  ) =>
+    useRefreshable(
+      useInfiniteQuery({
+        ...getTokenLeasesInfiniteQueryOptions(subset, rawParams),
+        ...options,
+      }),
+    );
+
+  export async function getTokenLeaseSummary(
+    rawParams?: TokenLeaseSummaryParams,
+  ): Promise<TokenLeaseSummaryOutput> {
+    return fetch({
+      method: "GET",
+      url: `/api/tokenLease/summary?${qs.stringify({ rawParams })}`,
+    });
+  }
+
+  export const getTokenLeaseSummaryQueryOptions = (rawParams?: TokenLeaseSummaryParams) =>
+    queryOptions({
+      queryKey: ["TokenLease", "getTokenLeaseSummary", rawParams],
+      queryFn: () => getTokenLeaseSummary(rawParams),
+    });
+
+  export const useTokenLeaseSummary = (
+    rawParams?: TokenLeaseSummaryParams,
+    options?: { enabled?: boolean },
+  ) =>
+    useRefreshable(
+      useQuery({
+        ...getTokenLeaseSummaryQueryOptions(rawParams),
+        ...options,
+      }),
+    );
+
+  export async function start(input: StartTokenLeaseInput): Promise<StartTokenLeaseOutput> {
+    return fetch({
+      method: "POST",
+      url: `/api/tokenLease/start`,
+      data: { input },
+    });
+  }
+
+  export const useStartMutation = () =>
+    useMutation({
+      mutationFn: (params: { input: StartTokenLeaseInput }) =>
+        TokenLeaseService.start(params.input),
+    });
+
+  export async function report(input: ReportTokenLeaseInput): Promise<TokenLeaseReportOutput> {
+    return fetch({
+      method: "POST",
+      url: `/api/tokenLease/report`,
+      data: { input },
+    });
+  }
+
+  export const useReportMutation = () =>
+    useMutation({
+      mutationFn: (params: { input: ReportTokenLeaseInput }) =>
+        TokenLeaseService.report(params.input),
+    });
+
+  export async function finish(input: FinishTokenLeaseInput): Promise<TokenLeaseReportOutput> {
+    return fetch({
+      method: "POST",
+      url: `/api/tokenLease/finish`,
+      data: { input },
+    });
+  }
+
+  export const useFinishMutation = () =>
+    useMutation({
+      mutationFn: (params: { input: FinishTokenLeaseInput }) =>
+        TokenLeaseService.finish(params.input),
+    });
+}
 
 export namespace TokenService {
   export async function getToken<T extends TokenSubsetKey>(
@@ -1526,4 +1679,15 @@ export const TokenAsyncIdConfig: AsyncIdConfig<
   placeholderKey: "entity.Token",
   useList: TokenService.useTokens,
   useListInfinite: TokenService.useTokensInfinite,
+};
+
+// AsyncIdConfig: TokenLease
+export const TokenLeaseAsyncIdConfig: AsyncIdConfig<
+  TokenLeaseSubsetKey,
+  TokenLeaseSubsetMapping,
+  TokenLeaseListParams
+> = {
+  placeholderKey: "entity.TokenLease",
+  useList: TokenLeaseService.useTokenLeases,
+  useListInfinite: TokenLeaseService.useTokenLeasesInfinite,
 };

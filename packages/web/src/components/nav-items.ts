@@ -4,6 +4,7 @@ import ActivityIcon from "~icons/lucide/file-text";
 import GaugeIcon from "~icons/lucide/home";
 import KeyRoundIcon from "~icons/lucide/key-round";
 import SettingsIcon from "~icons/lucide/settings";
+import Share2Icon from "~icons/lucide/share-2";
 import TerminalIcon from "~icons/lucide/terminal";
 
 /** Voice 플레이그라운드의 도구. 사이드바가 Voice 아래에 나열하고, 페이지는 `?tab=` 으로 고른다. */
@@ -42,6 +43,7 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "Manage",
     items: [
       { title: "Tokens", path: "/tokens", icon: KeyRoundIcon },
+      { title: "Claude Leases", shortTitle: "Leases", path: "/leases", icon: Share2Icon },
       { title: "Request Logs", shortTitle: "Logs", path: "/logs", icon: ActivityIcon },
       { title: "Server Logs", shortTitle: "Server", path: "/monit", icon: TerminalIcon },
       { title: "Settings", path: "/settings", icon: SettingsIcon },
