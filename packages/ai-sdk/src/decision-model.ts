@@ -12,7 +12,7 @@ import { z } from "zod";
 import {
   assertInlineMediaFits,
   parseNamespacedMediaOptions,
-  parseOpenAIQgridOptions,
+  parseQgridTokenOptions,
   postMediaEndpoint,
   type QgridMediaProviderConfig,
   resolveMediaConfig,
@@ -138,7 +138,7 @@ export function createQgridDecision(
     supportedQuestionTypes: ["choice", "score", "boolean"],
 
     async doDecide(options) {
-      const qgridOptions = parseOpenAIQgridOptions(options.providerOptions?.qgrid, LABEL);
+      const qgridOptions = parseQgridTokenOptions("openai", options.providerOptions?.qgrid, LABEL);
 
       const openai = parseNamespacedMediaOptions(
         "openai",

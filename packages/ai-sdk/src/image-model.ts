@@ -70,45 +70,6 @@ export function voiceProviderOf(modelId: string, label: string): VoiceProvider {
   throw new Error(`${label}: unsupported model ${modelId}; expected grok/<id> or openai/<id>`);
 }
 
-const openaiQgridOptionsSchema = z.object({
-  tokenName: z
-    .string()
-    .refine((value) => /^openai\/.+/.test(value.trim()), {
-      message: "tokenName must be a non-empty OpenAI token name with the openai/ prefix",
-    })
-    .optional(),
-  logger: z.boolean({ message: "logger must be a boolean" }).optional(),
-});
-
-/** `providerOptions.qgrid` accepted by OpenAI voice models. */
-export type QgridOpenAIMediaProviderOptions = z.infer<typeof openaiQgridOptionsSchema>;
-
-/** `providerOptions.qgrid` for an `openai/` voice model: tokenName must carry the openai/ prefix. */
-export function parseOpenAIQgridOptions(
-  raw: JSONValue | undefined,
-  label: string,
-): GrokQgridRequestOptions {
-  if (raw === undefined) return {};
-
-  if (!providerOptionsObjectSchema.safeParse(raw).success) {
-    throw new Error(`${label}: providerOptions.qgrid must be an object`);
-  }
-
-  const parsed = openaiQgridOptionsSchema.safeParse(raw);
-
-  if (!parsed.success) {
-    throw new Error(`${label}: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
-  }
-
-  const request: GrokQgridRequestOptions = {};
-
-  if (parsed.data.tokenName !== undefined) request.tokenName = parsed.data.tokenName;
-
-  if (parsed.data.logger === false) request.logger = false;
-
-  return request;
-}
-
 function formatMiB(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
 }
@@ -268,44 +229,67 @@ function formatIssues(error: z.ZodError): string {
     .join("; ");
 }
 
-const grokQgridOptionsSchema = z.object({
-  tokenName: z
-    .string()
-    .refine((value) => /^grok\/.+/.test(value.trim()), {
-      message: "tokenName must be a non-empty Grok token name with the grok/ prefix",
-    })
-    .optional(),
-  logger: z.boolean({ message: "logger must be a boolean" }).optional(),
-});
+/** Providers whose media models take only `tokenName` and `logger` under `providerOptions.qgrid`. */
+const QGRID_TOKEN_PROVIDERS = {
+  grok: "Grok",
+  openai: "OpenAI",
+  antigravity: "Antigravity",
+} as const;
+
+type QgridTokenProvider = keyof typeof QGRID_TOKEN_PROVIDERS;
+
+function qgridTokenOptionsSchema(provider: QgridTokenProvider) {
+  const prefix = new RegExp(`^${provider}/.+`);
+
+  return z.object({
+    tokenName: z
+      .string()
+      .refine((value) => prefix.test(value.trim()), {
+        message: `tokenName must be a non-empty ${QGRID_TOKEN_PROVIDERS[provider]} token name with the ${provider}/ prefix`,
+      })
+      .optional(),
+    logger: z.boolean({ message: "logger must be a boolean" }).optional(),
+  });
+}
+
+type QgridTokenProviderOptions = z.infer<ReturnType<typeof qgridTokenOptionsSchema>>;
 
 /** `providerOptions.qgrid` accepted by every Grok media model. */
-export type QgridGrokMediaProviderOptions = z.infer<typeof grokQgridOptionsSchema>;
+export type QgridGrokMediaProviderOptions = QgridTokenProviderOptions;
+
+/** `providerOptions.qgrid` accepted by OpenAI voice and decision models. */
+export type QgridOpenAIMediaProviderOptions = QgridTokenProviderOptions;
+
+/** `providerOptions.qgrid` accepted by `qgrid.image("antigravity/nano-banana")`. */
+export type QgridAntigravityImageProviderOptions = QgridTokenProviderOptions;
 
 /** Any non-null, non-array object; field validation happens in the option schemas. */
 const providerOptionsObjectSchema = z.looseObject({});
 
-export interface GrokQgridRequestOptions {
+export interface QgridTokenRequestOptions {
   tokenName?: string;
   logger?: false;
 }
 
-export function parseGrokQgridOptions(
+/** `providerOptions.qgrid` for a `provider` model: tokenName must carry that provider's prefix. */
+export function parseQgridTokenOptions(
+  provider: QgridTokenProvider,
   raw: JSONValue | undefined,
   label: string,
-): GrokQgridRequestOptions {
+): QgridTokenRequestOptions {
   if (raw === undefined) return {};
 
   if (!providerOptionsObjectSchema.safeParse(raw).success) {
     throw new Error(`${label}: providerOptions.qgrid must be an object`);
   }
 
-  const parsed = grokQgridOptionsSchema.safeParse(raw);
+  const parsed = qgridTokenOptionsSchema(provider).safeParse(raw);
 
   if (!parsed.success) {
     throw new Error(`${label}: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
   }
 
-  const request: GrokQgridRequestOptions = {};
+  const request: QgridTokenRequestOptions = {};
 
   if (parsed.data.tokenName !== undefined) request.tokenName = parsed.data.tokenName;
 
@@ -675,7 +659,7 @@ function createGrokImage(modelId: string, config?: QgridImageProviderConfig): Im
         throw new Error(`${label}: at most five reference images are supported`);
       }
 
-      const qgridOptions = parseGrokQgridOptions(options.providerOptions.qgrid, label);
+      const qgridOptions = parseQgridTokenOptions("grok", options.providerOptions.qgrid, label);
 
       const xai = parseXaiMediaOptions(
         options.providerOptions.xai,
@@ -805,44 +789,6 @@ const ANTIGRAVITY_IMAGE_ASPECT_RATIOS = [
   "16:9",
 ] as const;
 
-const antigravityQgridOptionsSchema = z.object({
-  tokenName: z
-    .string()
-    .refine((value) => /^antigravity\/.+/.test(value.trim()), {
-      message: "tokenName must be a non-empty Antigravity token name with the antigravity/ prefix",
-    })
-    .optional(),
-  logger: z.boolean({ message: "logger must be a boolean" }).optional(),
-});
-
-/** `providerOptions.qgrid` accepted by `qgrid.image("antigravity/nano-banana")`. */
-export type QgridAntigravityImageProviderOptions = z.infer<typeof antigravityQgridOptionsSchema>;
-
-function parseAntigravityQgridOptions(
-  raw: JSONValue | undefined,
-  label: string,
-): GrokQgridRequestOptions {
-  if (raw === undefined) return {};
-
-  if (!providerOptionsObjectSchema.safeParse(raw).success) {
-    throw new Error(`${label}: providerOptions.qgrid must be an object`);
-  }
-
-  const parsed = antigravityQgridOptionsSchema.safeParse(raw);
-
-  if (!parsed.success) {
-    throw new Error(`${label}: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
-  }
-
-  const request: GrokQgridRequestOptions = {};
-
-  if (parsed.data.tokenName !== undefined) request.tokenName = parsed.data.tokenName;
-
-  if (parsed.data.logger === false) request.logger = false;
-
-  return request;
-}
-
 /**
  * One image per call through the account's agy `generate_image` tool. agy takes only a prompt, an
  * aspect ratio, and reference images, so size and seed are reported as unsupported. References must
@@ -892,7 +838,11 @@ function createAntigravityImage(
         );
       }
 
-      const qgridOptions = parseAntigravityQgridOptions(options.providerOptions.qgrid, label);
+      const qgridOptions = parseQgridTokenOptions(
+        "antigravity",
+        options.providerOptions.qgrid,
+        label,
+      );
 
       const referenceImages = files.map((file) => {
         const ref = toImageRef(file, label);
