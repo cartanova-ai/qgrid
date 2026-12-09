@@ -145,8 +145,8 @@ async function promptImageSession(
   refPaths: readonly string[],
   startedAt: number,
 ): Promise<AgyImageResult> {
-  const allowedPaths = new Set(refPaths);
-  let violation: AntigravityIsolationError | null = null;
+  const expected = { refPaths: new Set(refPaths), aspectRatio: req.aspectRatio };
+  let rejected: Error | null = null;
   let toolCallId: string | undefined;
   let toolPrompt: string | undefined;
   let toolStatus: string | undefined;
@@ -155,13 +155,14 @@ async function promptImageSession(
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    if (req.abortSignal?.aborted) throw new Error("aborted");
-
     await configureSession(connection, sessionId, {
       model: ANTIGRAVITY_IMAGE_DRIVER_MODEL,
       thought_level: ANTIGRAVITY_IMAGE_DRIVER_EFFORT,
       mode: "default",
     });
+
+    // 세션을 여는 동안 끊긴 요청은 이미지를 그리기 전에 멈춘다. abort 리스너는 아래에서야 걸린다.
+    if (req.abortSignal?.aborted) throw new Error("aborted");
 
     const interrupted = new Promise<never>((_, reject) => {
       const stop = (error: Error) => {
@@ -169,9 +170,9 @@ async function promptImageSession(
         reject(error);
       };
 
-      const isolate = (error: AntigravityIsolationError) => {
-        violation ??= error;
-        stop(violation);
+      const fail = (error: Error) => {
+        rejected ??= error;
+        stop(rejected);
       };
 
       connection.attachSession(sessionId, {
@@ -186,9 +187,9 @@ async function promptImageSession(
 
           if (kind !== "tool_call" && kind !== "tool_call_update") return;
 
-          const blocked = toolCallViolation(update, toolCallId, allowedPaths);
+          const blocked = checkToolCall(update, toolCallId, expected);
 
-          if (blocked) return isolate(blocked);
+          if (blocked) return fail(blocked);
 
           toolCallId ??= jsonString(update.toolCallId);
           const args = toolArgs(update);
@@ -196,7 +197,7 @@ async function promptImageSession(
           toolStatus = jsonString(update.status) ?? toolStatus;
         },
         onPermissionRequest: (toolCall) =>
-          isolate(
+          fail(
             new AntigravityIsolationError(toolName(toolCall ?? {}), permissionMessage(toolCall)),
           ),
       });
@@ -219,7 +220,7 @@ async function promptImageSession(
         interrupted,
       ]);
     } catch (e) {
-      if (violation) throw violation;
+      if (rejected) throw rejected;
 
       if (isAuthRequired(e)) {
         pool.release(req.home);
@@ -233,7 +234,7 @@ async function promptImageSession(
       throw e;
     }
 
-    if (violation) throw violation;
+    if (rejected) throw rejected;
 
     const stopReason = jsonString(result.stopReason) ?? "unknown";
 
@@ -275,44 +276,56 @@ async function promptImageSession(
 
 /**
  * 허용하는 호출은 `generate_image` 한 번뿐이고, 읽을 수 있는 파일은 이 요청의 참조 이미지뿐이다. 호출자가
- * 프롬프트로 서버의 다른 파일을 참조 이미지로 올리게 만들 수 없게 한다.
+ * 프롬프트로 서버의 다른 파일을 참조 이미지로 올리게 만들 수 없게 한다(격리 위반). 구동 모델이 참조 이미지를
+ * 빠뜨리거나 비율을 바꾸면 요청과 다른 이미지라 실패로 돌린다.
  */
-function toolCallViolation(
+function checkToolCall(
   update: JsonObject,
   knownCallId: string | undefined,
-  allowedPaths: ReadonlySet<string>,
-): AntigravityIsolationError | null {
+  expected: { refPaths: ReadonlySet<string>; aspectRatio?: string },
+): Error | null {
   const name = toolName(update);
 
   if (name !== AGY_IMAGE_TOOL) return new AntigravityIsolationError(name);
 
-  const callId = jsonString(update.toolCallId);
-
-  if (knownCallId !== undefined && callId !== knownCallId) {
+  if (knownCallId !== undefined && jsonString(update.toolCallId) !== knownCallId) {
     return new AntigravityIsolationError(
       name,
       `agy called ${AGY_IMAGE_TOOL} more than once; qgrid image requests allow one call, so the request was aborted`,
     );
   }
 
-  const imagePaths = toolArgs(update)?.ImagePaths;
+  const args = toolArgs(update);
+  const rawPaths = args?.ImagePaths ?? [];
 
-  if (imagePaths === undefined || imagePaths === null) return null;
-
-  const outside = Array.isArray(imagePaths)
-    ? imagePaths.find((item) => {
-        const imagePath = jsonString(item);
-
-        return imagePath === undefined || !allowedPaths.has(imagePath);
-      })
-    : imagePaths;
-
-  if (outside === undefined) return null;
-
-  return new AntigravityIsolationError(
-    name,
-    `agy tried to read ${JSON.stringify(outside)} as a reference image; only the request's reference images are allowed, so the request was aborted`,
+  const paths = (Array.isArray(rawPaths) ? rawPaths : [rawPaths]).map(
+    (item) => jsonString(item) ?? JSON.stringify(item),
   );
+
+  const outside = paths.find((imagePath) => !expected.refPaths.has(imagePath));
+
+  if (outside !== undefined) {
+    return new AntigravityIsolationError(
+      name,
+      `agy tried to read ${JSON.stringify(outside)} as a reference image; only the request's reference images are allowed, so the request was aborted`,
+    );
+  }
+
+  if (new Set(paths).size !== expected.refPaths.size) {
+    return new AgyImageTurnError(
+      `agy passed ${new Set(paths).size} of the request's ${expected.refPaths.size} reference images to ${AGY_IMAGE_TOOL}`,
+    );
+  }
+
+  const aspectRatio = jsonString(args?.AspectRatio);
+
+  if (expected.aspectRatio !== undefined && aspectRatio !== expected.aspectRatio) {
+    return new AgyImageTurnError(
+      `agy passed AspectRatio ${aspectRatio ?? "<none>"} instead of ${expected.aspectRatio}`,
+    );
+  }
+
+  return null;
 }
 
 function toolArgs(update: JsonObject): JsonObject | null {
@@ -333,14 +346,14 @@ function replyExcerpt(text: string): string {
  * 호출자 텍스트는 resource 블록으로 따로 가고, 여기에는 qgrid 가 정한 값만 적는다. 구동 모델이 프롬프트를
  * 다듬지 않고 그대로 넘기게 해야 호출자가 쓴 이미지 지시가 바뀌지 않는다.
  */
-export function imageSystemPrompt(
+function imageSystemPrompt(
   req: Pick<AgyImageRequest, "aspectRatio">,
   refPaths: readonly string[],
 ): string {
   const lines = [
     "You are an image generation endpoint, not an assistant.",
     `For every request, call ${AGY_IMAGE_TOOL} exactly once, then reply with the single word "done".`,
-    "- Prompt: the request text, verbatim. Do not rewrite, translate, shorten, or extend it.",
+    '- Prompt: the text of the attached qgrid://input resource, verbatim, without the "Content of qgrid://input:" line. Do not rewrite, translate, shorten, or extend it.',
     "- ImageName: a short descriptive file name.",
     req.aspectRatio
       ? `- AspectRatio: "${req.aspectRatio}".`
@@ -443,7 +456,7 @@ function removeBrainDir(home: string, sessionId: string): void {
   }
 }
 
-function sniffImageMediaType(bytes: Uint8Array): string | undefined {
+export function sniffImageMediaType(bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
     return "image/png";
   }
@@ -461,53 +474,13 @@ export interface ImageSize {
   height: number;
 }
 
-/** PNG(IHDR)·JPEG(SOF)·WebP(VP8/VP8L/VP8X) 헤더의 가로·세로. 모르는 형식이면 undefined. */
-export function imageDimensions(bytes: Uint8Array): ImageSize | undefined {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/**
+ * PNG IHDR 의 가로·세로. 이미지 비용 등급을 고를 때만 쓴다. agy 는 PNG 만 저장했고(실측 agy 1.5.27), 다른 형식은
+ * undefined 라 1K 로 값을 매긴다.
+ */
+export function pngDimensions(bytes: Uint8Array): ImageSize | undefined {
+  if (sniffImageMediaType(bytes) !== "image/png" || bytes.length < 24) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, 24);
 
-  if (sniffImageMediaType(bytes) === "image/png" && bytes.length >= 24) {
-    return { width: view.getUint32(16), height: view.getUint32(20) };
-  }
-
-  if (sniffImageMediaType(bytes) === "image/jpeg") {
-    let offset = 2;
-
-    while (offset + 9 < bytes.length) {
-      if (bytes[offset] !== 0xff) return undefined;
-      const marker = bytes[offset + 1]!;
-      const length = view.getUint16(offset + 2);
-      const isSof = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
-
-      if (isSof) return { width: view.getUint16(offset + 7), height: view.getUint16(offset + 5) };
-      offset += 2 + length;
-    }
-
-    return undefined;
-  }
-
-  if (sniffImageMediaType(bytes) === "image/webp" && bytes.length >= 30) {
-    const chunk = String.fromCharCode(...bytes.subarray(12, 16));
-
-    if (chunk === "VP8X") {
-      const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
-      const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
-
-      return { width, height };
-    }
-
-    if (chunk === "VP8 ") {
-      return {
-        width: view.getUint16(26, true) & 0x3fff,
-        height: view.getUint16(28, true) & 0x3fff,
-      };
-    }
-
-    if (chunk === "VP8L") {
-      const bits = view.getUint32(21, true);
-
-      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
-    }
-  }
-
-  return undefined;
+  return { width: view.getUint32(16), height: view.getUint32(20) };
 }

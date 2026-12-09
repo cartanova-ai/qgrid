@@ -2,9 +2,8 @@ import { type JSONObject, type SharedV3Warning, type SpeechModelV3 } from "@ai-s
 import { z } from "zod";
 
 import {
-  parseGrokQgridOptions,
   parseNamespacedMediaOptions,
-  parseOpenAIQgridOptions,
+  parseQgridTokenOptions,
   parseXaiMediaOptions,
   postMediaEndpoint,
   type QgridMediaProviderConfig,
@@ -166,7 +165,7 @@ export function createQgridSpeech(
         throw new Error(`${LABEL}: text is limited to ${MAX_TEXT_CHARS} characters`);
       }
 
-      const qgridOptions = parseGrokQgridOptions(options.providerOptions?.qgrid, LABEL);
+      const qgridOptions = parseQgridTokenOptions("grok", options.providerOptions?.qgrid, LABEL);
 
       const xai = parseXaiMediaOptions(
         options.providerOptions?.xai,
@@ -275,7 +274,7 @@ function createOpenAISpeech(
         throw new Error(`${LABEL}: text is limited to ${MAX_TEXT_CHARS} characters`);
       }
 
-      const qgridOptions = parseOpenAIQgridOptions(options.providerOptions?.qgrid, LABEL);
+      const qgridOptions = parseQgridTokenOptions("openai", options.providerOptions?.qgrid, LABEL);
 
       const openai = parseNamespacedMediaOptions(
         "openai",

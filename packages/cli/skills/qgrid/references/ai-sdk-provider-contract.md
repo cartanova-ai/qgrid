@@ -37,7 +37,7 @@ Main files:
 
 - One image per call (`maxImagesPerCall: 1`); AI SDK batches `n`. The server rejects `n > 1`, `resolution`, `quality`, and `outputFormat` with 400.
 - `aspectRatio` is the agy enum (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`); anything else fails in the SDK and again on the server. `size` and `seed` are `unsupported` warnings; a mask throws.
-- At most five references, inline only (bytes or PNG/JPEG/WebP data URLs). HTTPS references throw in the SDK and are 400 on the server: the server writes references to files for agy and never fetches URLs for it.
+- At most five references, inline only (bytes or PNG/JPEG/WebP data URLs). HTTPS references throw in the SDK and are 400 on the server: the server writes references to files for agy and never fetches URLs for it. The server also returns 400 when a reference's bytes are not the declared image type.
 - `providerOptions.qgrid` takes `tokenName` (`antigravity/` prefix) and `logger` (`QgridAntigravityImageProviderOptions`).
 - `providerMetadata.qgrid.images[0]` carries `mediaType`, `tokenName`, `requestLogId`, `costUsd`, `costSource`, and `revisedPrompt` when the driver passed a different prompt to the tool. `costUsd` is the image estimate plus driver tokens; standard `usage` stays unknown.
 

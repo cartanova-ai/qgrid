@@ -2150,6 +2150,8 @@ describe("QgridFrame Grok media and voice (U11)", () => {
       [{ quality: "high", outputFormat: "png" as const }, "does not support option(s): quality, outputFormat"],
       [{ aspectRatio: "21:9" }, "aspectRatio must be one of 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9"],
       [{ referenceImages: ["https://example.com/a.png"] }, "reference images must be PNG, JPEG, or WebP data URLs"],
+      [{ referenceImages: ["data:image/png;base64,"] }, "whose bytes match the declared type"],
+      [{ referenceImages: ["data:image/png;base64," + Buffer.from("hello world!").toString("base64")] }, "whose bytes match the declared type"],
       [{ model: "antigravity/gemini-4-hydrogen" }, "model must be grok/<id> or antigravity/nano-banana"],
     ])("rejects what agy generate_image cannot carry before any agy call %#", async (overrides, message) => {
       await expect(

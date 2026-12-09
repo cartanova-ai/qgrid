@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
 import { AntigravityIsolationError, AntigravityModelUnavailableError } from "./agy-agent";
-import { AGY_IMAGE_TOOL, agyBrainDir, AgyImageTurnError, imageDimensions, runAgyImageTurn } from "./agy-image";
+import { AGY_IMAGE_TOOL, agyBrainDir, AgyImageTurnError, pngDimensions, runAgyImageTurn } from "./agy-image";
 import { AGY_HISTORY_HEADER } from "./agy-input";
 import { ANTIGRAVITY_ACP_AGENT_NAME, ANTIGRAVITY_IMAGE_AGENT_NAME } from "./antigravity-constants";
 
@@ -774,6 +774,40 @@ describe("runAgyImageTurn", () => {
     expect(readdirSync(refsDir)).toEqual([]);
   });
 
+  it.each([
+    ["참조 이미지를 빠뜨림", { AspectRatio: "16:9", Prompt: "x", ImageName: "x" }, "agy passed 0 of the request's 1 reference images"],
+    ["비율을 바꿈", { AspectRatio: "1:1", Prompt: "x", ImageName: "x", ImagePaths: "REFS" }, "agy passed AspectRatio 1:1 instead of 16:9"],
+  ])("구동 모델이 %s 요청과 다른 이미지가 되므로 턴을 취소하고 실패한다", async (_label, args, expected) => {
+    const { pool } = imagePool(
+      acpServer((msg, server) => {
+        const rawInput = { ...args, ...("ImagePaths" in args ? { ImagePaths: systemRefPaths(server) } : {}) };
+        server.update(SID, { sessionUpdate: "tool_call", toolCallId: "call-1", name: AGY_IMAGE_TOOL, status: "in_progress", rawInput });
+        setTimeout(() => server.reply(msg, { stopReason: "cancelled" }), 5);
+      }),
+    );
+    const error = await runAgyImageTurn({ ...imageReq, home }, { pool, refsDir }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(AgyImageTurnError);
+    expect(error.message).toContain(expected);
+    expect(servers[0]!.methods()).toContain("session/cancel");
+  });
+
+  it("세션을 설정하는 동안 끊긴 요청은 프롬프트를 보내지 않는다", async () => {
+    const controller = new AbortController();
+    const { pool } = imagePool(
+      acpServer(drawImage(() => ({ Prompt: "x", ImageName: "x" })), {
+        "session/set_config_option": (msg, server) => {
+          controller.abort();
+          server.reply(msg, configEcho(msg));
+        },
+      }),
+    );
+    const error = await runAgyImageTurn({ ...imageReq, referenceImages: [], home, abortSignal: controller.signal }, { pool, refsDir }).catch((e) => e);
+
+    expect(error.message).toBe("aborted");
+    expect(servers[0]!.methods()).not.toContain("session/prompt");
+  });
+
   it("generate_image 를 부르지 않고 끝난 턴은 agy 답을 담아 실패한다", async () => {
     const { pool } = imagePool(
       acpServer((msg, server) => {
@@ -797,19 +831,11 @@ describe("runAgyImageTurn", () => {
   });
 });
 
-describe("imageDimensions", () => {
-  it("PNG·JPEG·WebP(VP8X) 헤더에서 가로·세로를 읽고 모르는 형식은 undefined", () => {
+describe("pngDimensions", () => {
+  it("PNG IHDR 의 가로·세로를 읽고 PNG 가 아니면 undefined", () => {
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
-    // SOI, APP0(len 4), SOF0(len 17) height 756 width 1344
-    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0xf4, 0x05, 0x40, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    const webp = new Uint8Array(30);
-    webp.set([...Buffer.from("RIFF")], 0);
-    webp.set([...Buffer.from("WEBPVP8X")], 8);
-    webp.set([0xff, 0x03, 0x00, 0xff, 0x03, 0x00], 24); // 1024 x 1024 (stored minus one)
 
-    expect(imageDimensions(png)).toEqual({ width: 1, height: 1 });
-    expect(imageDimensions(jpeg)).toEqual({ width: 1344, height: 756 });
-    expect(imageDimensions(webp)).toEqual({ width: 1024, height: 1024 });
-    expect(imageDimensions(Uint8Array.from([1, 2, 3]))).toBeUndefined();
+    expect(pngDimensions(png)).toEqual({ width: 1, height: 1 });
+    expect(pngDimensions(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]))).toBeUndefined();
   });
 });

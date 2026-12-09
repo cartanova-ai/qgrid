@@ -264,7 +264,7 @@ export function checkAgySettings(settings: JsonObject | null): AgySettingsCheck 
 
   if (allowCount > 0) {
     warnings.push(
-      `permissions.allow has ${allowCount} rule(s); agy honors them — qgrid relies on the empty agent tool list and aborts the turn on any tool call`,
+      `permissions.allow has ${allowCount} rule(s); agy honors them — qgrid agents expose no tools except generate_image on the image route and abort the turn on any other tool call`,
     );
   }
 

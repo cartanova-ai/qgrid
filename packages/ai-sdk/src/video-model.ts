@@ -10,7 +10,7 @@ import { z } from "zod";
 import {
   assertGrokModelId,
   assertInlineMediaFits,
-  parseGrokQgridOptions,
+  parseQgridTokenOptions,
   parseXaiMediaOptions,
   postMediaEndpoint,
   QgridMediaHttpError,
@@ -352,7 +352,7 @@ export function createQgridVideo(
         throw new Error(`${LABEL}: duration must be an integer from 1 to 15 seconds`);
       }
 
-      const qgridOptions = parseGrokQgridOptions(options.providerOptions.qgrid, LABEL);
+      const qgridOptions = parseQgridTokenOptions("grok", options.providerOptions.qgrid, LABEL);
 
       const xai = parseXaiMediaOptions(
         options.providerOptions.xai,

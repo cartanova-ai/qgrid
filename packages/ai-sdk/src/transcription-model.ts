@@ -3,9 +3,8 @@ import { z } from "zod";
 
 import {
   assertInlineMediaFits,
-  parseGrokQgridOptions,
   parseNamespacedMediaOptions,
-  parseOpenAIQgridOptions,
+  parseQgridTokenOptions,
   parseXaiMediaOptions,
   postMediaEndpoint,
   type QgridMediaProviderConfig,
@@ -137,10 +136,7 @@ export function createQgridTranscription(
       if (audio.length === 0) throw new Error(`${LABEL}: audio is empty`);
       assertInlineMediaFits([audio], LABEL);
 
-      const qgridOptions =
-        provider === "openai"
-          ? parseOpenAIQgridOptions(options.providerOptions?.qgrid, LABEL)
-          : parseGrokQgridOptions(options.providerOptions?.qgrid, LABEL);
+      const qgridOptions = parseQgridTokenOptions(provider, options.providerOptions?.qgrid, LABEL);
 
       const warnings: SharedV3Warning[] = [];
       // Also throws before transport when the JSON body would exceed the 26 MiB body limit.

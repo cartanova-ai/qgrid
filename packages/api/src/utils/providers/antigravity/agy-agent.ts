@@ -52,7 +52,7 @@ export class AntigravityModelUnavailableError extends Error {
  * 없었다. 호출자 system 은 세션마다 `_meta` 로 붙으므로 본문은 비운다.
  *
  * 이미지 agent 는 `tools: [generate_image]` 만 연다. 이 구성으로 ACP 턴이 권한 요청 없이 이미지를 그렸다
- * (측정 agy 1.5.27, settings.json 의 toolPermission 미설정 — qgrid 설정 게이트가 받는 상태).
+ * (측정 agy 1.5.27, toolPermission 미설정과 명시적 request-review 모두 — qgrid 설정 게이트가 받는 두 상태).
  */
 export function buildAgentDefinition(agentName: string, tools: readonly string[] = []): string {
   return [
