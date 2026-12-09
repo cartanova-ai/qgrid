@@ -327,7 +327,7 @@ Other model types use their own factories:
 
 | Use | Factory | Models |
 |---|---|---|
-| Images | `qgrid.image()` | `openai/gpt-image-2`, `grok/grok-imagine-image`, `grok/grok-imagine-image-2.0` |
+| Images | `qgrid.image()` | `openai/gpt-image-2`, `grok/grok-imagine-image`, `grok/grok-imagine-image-2.0`, `antigravity/nano-banana` |
 | Video | `qgrid.video()` | `grok/grok-imagine-video`, `grok/grok-imagine-video-1.5`, `grok/grok-imagine-video-1.5-lite` |
 | Speech-to-text | `qgrid.transcription()` | `grok/grok-voice-transcribe-2.0`, `openai/gpt-transcribe` (recommended), and the other OpenAI ids in the SDK README |
 | Text-to-speech | `qgrid.speech()` | `grok/grok-tts`, `openai/gpt-realtime-2.1-mini`, `openai/gpt-realtime-2.1` |

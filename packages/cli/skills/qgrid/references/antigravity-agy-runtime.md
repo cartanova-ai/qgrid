@@ -19,6 +19,9 @@ History in brief:
   rationale and measurements are in `decision-rationale.md`.
 - 2026-12-03 (SON-735): a clean turn's session is kept for the next turn of the same conversation, so
   the Gemini conversation cache is reused. Any doubt falls back to a fresh session and full replay.
+- 2026-12-09: image generation (`generateImages` with `antigravity/nano-banana`) through a second
+  resident `agy acp` process per HOME whose agent has only `generate_image`. Verified live on agy
+  1.5.27 (macOS host login).
 - 2026-12-03 (SON-743): IDE-oriented harness trimmed. Input goes as a `resource` block (no slash
   command expansion), the base agent has `tools: []` and no preamble, `agy acp` runs with
   `--disable-telemetry`, and slot HOMEs are cleaned periodically.
@@ -34,6 +37,7 @@ History in brief:
 - Base agent definition
 - ACP turn protocol
 - Structured output and tools
+- Image generation
 - Errors
 - Quota and usage
 - Models, effort, and cost
@@ -67,6 +71,8 @@ Source files: `packages/api/src/utils/providers/antigravity/`
 - `agy-housekeeping.ts`: per-slot-HOME cleanup of saved conversations and log files.
 - `agy-login.ts`: dashboard sign-in sessions (`AgyLoginSessions`, one waiting `agy acp --login` per
   token), login URL and callback parsing.
+- `agy-image.ts`: `runAgyImageTurn` (one `generate_image` call on the image pool), reference files,
+  reading the generated file from the session brain directory, `imageDimensions`.
 - `agy-input.ts` / `agy-result.ts`: history flattening; usage mapping and the quota-error pattern.
 - `antigravity-home.ts`: per-account HOME slots under `QGRID_ANTIGRAVITY_HOME_DIR`.
 - `antigravity-quota.ts`: per-HOME `/usage` snapshot with typed failure kinds; a non-probing peek for
@@ -432,7 +438,59 @@ is rendered as text at the end of the caller system prompt (`schema-prompt.ts`, 
 contract as Anthropic), which reaches agy through the session `_meta` append. The server strips
 fences, and `parseEnvelope` or the consumer's zod validates.
 
-Tool calling is qgrid's emulation only; Antigravity native tools are never exposed.
+Tool calling is qgrid's emulation only; Antigravity native tools are never exposed on the text route.
+The image route below is the one exception, and it exposes only `generate_image`.
+
+## Image Generation
+
+`QgridFrame.generateImages` routes `antigravity/nano-banana` to `AntigravityDispatcher.generateImage`,
+which picks an account with the text route's rules (pool, gate, weighted selection, strict
+`tokenName`) and runs `runAgyImageTurn`. No session is kept or resumed.
+
+Process: `agyImagePool` holds a second resident process per account HOME,
+`agy acp --agent qgrid-image --disable-telemetry`, spawned lazily by the first image request (no
+prewarm). `--agent` is fixed per process, so the text process cannot carry the tool. The agent file
+is the base agent with `tools: [generate_image]`, rewritten before every spawn like `qgrid-acp`, and
+`sweepStaleAgentDirs` never removes it. Releasing a HOME (removal, deactivation, reconnect, auth
+failure, stop) closes both processes.
+
+Turn (measured on agy 1.5.27, 2026-12-09):
+
+1. References (at most five, decoded from data URLs by the frame) are written as `ref-<n>.<ext>` into a
+   fresh `0700` directory under `/tmp/qgrid-antigravity/image-refs/`, removed in `finally`.
+2. `session/new` appends a qgrid-written system prompt: call `generate_image` exactly once, pass the
+   request text verbatim as `Prompt`, the given `AspectRatio` (if any), and exactly the listed
+   `ImagePaths`. The caller text goes in the usual `resource` block, never in the system prompt.
+3. The session runs `gemini-4-hydrogen` at `low` effort in `default` mode (Hydrogen is on every plan).
+4. The tool's arguments, observed in `tool_call`: `Prompt`, `ImageName`, `AspectRatio` (enum above),
+   `ImagePaths` (local files to edit, combine, or reference). No size, transparency, model, or layer
+   argument was offered. With `tools: [generate_image]` the call needed no permission (measured
+   with `toolPermission` unset in the account's settings, which the settings gate accepts; an
+   explicit `request-review` value was not measured).
+5. Isolation is enforced on every `tool_call`/`tool_call_update`: another tool, a second
+   `generate_image` call, any `ImagePaths` entry outside the request's reference files, or any
+   permission request aborts the turn with `AntigravityIsolationError` and `session/cancel`. The
+   notification arrives after the tool started, so this is detection, not prevention.
+6. The completed `tool_call_update` carries no path or bytes. agy saves the image at the top level of
+   `<HOME>/.gemini/antigravity-cli/brain/<sessionId>/`; qgrid requires exactly one PNG/JPEG/WebP file
+   there, sniffs the bytes, awaits `session/close`, then deletes that brain directory (the
+   conversation `.db` is left to housekeeping).
+7. If the tool's `Prompt` differs from the request text, it is returned as `revisedPrompt`.
+
+Failures: no tool call or a non-`completed` tool status is `AgyImageTurnError` with agy's reply
+excerpt; a quota-pattern RPC error marks `quotaExhausted` (snapshot invalidated, as on text); auth
+failures follow the text route.
+
+Measured: generation 11–19 s, a 16:9 reference edit 21–39 s; outputs 1024×1024 (1:1) and 1344×756
+(16:9) PNG with real alpha when transparency was asked for. The frame's timeout is 240 s, under the
+SDK fetch's default 300 s header wait, so the server's timeout error reaches the caller first.
+
+Cost (`model-cost.ts` `antigravityImageCost`): the image is priced at the Nano Banana 3 Gemini API
+Standard rate by output pixel count ($30/M image tokens; 1K 1,120 tokens = $0.0336, 2K $0.0504, 4K
+$0.1134, 8K $0.3402), unknown size as 1K, method `catalog:antigravity/nano-banana:<tier>`. Driver
+tokens are logged as the row's tokens and `cost_usd` at Gemini 4 Hydrogen rates. Reference input
+tokens are not reported by agy and are not priced. Both are comparison aids; the image model is not
+verified.
 
 ## Errors
 
@@ -456,6 +514,9 @@ Each condition fails with a distinct message:
 | Unsupported model (400) | `Unsupported antigravity model: ...` |
 | Model not on the account's plan (400) | `antigravity/gemini-4-neon is not available on account antigravity/<name> (its Antigravity plan does not include this model); target an account whose plan includes it with tokenName` |
 | Tool attempt or permission request | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
+| Image: reference path outside the request | `agy tried to read "/etc/hosts" as a reference image; only the request's reference images are allowed` |
+| Image: no tool call or failed tool | `antigravity image error (<account>): agy did not call generate_image (agy replied: ...)` |
+| Image: option agy cannot carry (400) | `antigravity/nano-banana does not support option(s): n, quality; ...` / `... aspectRatio must be one of ...` / `... reference images must be PNG, JPEG, or WebP data URLs` |
 | Quota gate (every account over threshold) | `All antigravity tokens exceeded quota threshold: antigravity/a (threshold N%), antigravity/b (threshold M%)` |
 | Several accounts blocked for mixed reasons | `No antigravity account is available: <name>: <reason>; ...` |
 | Wrong target name | `Active token not found: antigravity/...` |
@@ -581,6 +642,9 @@ Gemini 4 Carbon $4.00/$20.00/$0.20 (https://aistudio.google.com/docs/pricing, ch
 - Prompt-cache reuse needs the caller to return the coordinate (tool follow-ups, or AI SDK
   `sessionKey`). Plain multi-turn without either opens a new session per request and reads no cache.
   Pinned sessions live in the process, so a restart, a release, or 10 minutes idle loses them.
+- `antigravity/nano-banana` cannot pin or verify the image model; it gets whatever Antigravity serves
+  the account. agy's other image features (layers, 2K+ output, upscaling, explicit transparency) are
+  not reachable through `generate_image` arguments, only through prompt text.
 - Housekeeping skips `antigravity/local`, so the operator HOME keeps growing with every session
   served by that row; clean it by hand with `agy conversations clean`. `agy conversations clean`
   leaves `brain/<id>/` behind (measured on 1.5.22 with a copied conversation), so that directory

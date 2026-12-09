@@ -1091,6 +1091,7 @@ export {
 export {
   QGRID_MAX_REQUEST_BODY_BYTES,
   QgridMediaHttpError,
+  type QgridAntigravityImageProviderOptions,
   type QgridGrokMediaProviderOptions,
   type QgridMediaProviderConfig,
   type QgridOpenAIMediaProviderOptions,

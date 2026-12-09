@@ -11,6 +11,7 @@ import { type AgyResult } from "./agy-result";
 import {
   ANTIGRAVITY_ACP_AGENT_NAME,
   ANTIGRAVITY_AGENT_NAME_PREFIX,
+  ANTIGRAVITY_IMAGE_AGENT_NAME,
   antigravityAgentsDir,
   type AntigravityEffort,
   type AntigravityModel,
@@ -18,9 +19,13 @@ import {
 
 export class AntigravityIsolationError extends Error {
   readonly code = "ANTIGRAVITY_ISOLATION_VIOLATION" as const;
-  constructor(readonly toolName: string) {
+  constructor(
+    readonly toolName: string,
+    detail?: string,
+  ) {
     super(
-      `agy attempted to call tool "${toolName}"; qgrid model calls must not use tools, so the request was aborted`,
+      detail ??
+        `agy attempted to call tool "${toolName}"; qgrid model calls must not use tools, so the request was aborted`,
     );
     this.name = "AntigravityIsolationError";
   }
@@ -45,8 +50,11 @@ export class AntigravityModelUnavailableError extends Error {
  * 상주 ACP 프로세스의 base agent. 기본 프롬프트 섹션과 내장 도구를 빼고 도구 목록도 비운다. ACP 턴은 도구 없이도
  * end_turn 으로 끝나고(측정 agy 1.5.22), 도구 없음 서문 없이도 도구를 부추기는 프롬프트에서 도구 호출이
  * 없었다. 호출자 system 은 세션마다 `_meta` 로 붙으므로 본문은 비운다.
+ *
+ * 이미지 agent 는 `tools: [generate_image]` 만 연다. 이 구성으로 ACP 턴이 권한 요청 없이 이미지를 그렸다
+ * (측정 agy 1.5.27, settings.json 의 toolPermission 미설정 — qgrid 설정 게이트가 받는 상태).
  */
-export function buildAgentDefinition(agentName: string): string {
+export function buildAgentDefinition(agentName: string, tools: readonly string[] = []): string {
   return [
     "---",
     `name: ${agentName}`,
@@ -56,11 +64,13 @@ export function buildAgentDefinition(agentName: string): string {
     "subagent: false",
     "inheritCustomizations: false",
     "excludeDefaultComponents: true",
-    "tools: []",
+    `tools: [${tools.join(", ")}]`,
     "---",
     "",
   ].join("\n");
 }
+
+const RESIDENT_AGENT_NAMES = new Set([ANTIGRAVITY_ACP_AGENT_NAME, ANTIGRAVITY_IMAGE_AGENT_NAME]);
 
 export function agentDirFor(agentsDir: string, agentName: string): string {
   return path.join(agentsDir, agentName);
@@ -101,8 +111,8 @@ export function sweepStaleAgentDirs(
   const removed: Array<string> = [];
 
   for (const entry of entries) {
-    // 상주 ACP 프로세스의 base agent 는 지우지 않는다(없으면 기본 agent 로 조용히 대체된다).
-    if (!entry.startsWith(ANTIGRAVITY_AGENT_NAME_PREFIX) || entry === ANTIGRAVITY_ACP_AGENT_NAME) {
+    // 상주 ACP 프로세스의 agent 는 지우지 않는다(없으면 기본 agent 로 조용히 대체된다).
+    if (!entry.startsWith(ANTIGRAVITY_AGENT_NAME_PREFIX) || RESIDENT_AGENT_NAMES.has(entry)) {
       continue;
     }
 

@@ -345,6 +345,42 @@ Images를 직접 호출하고 요청 로그에는 채팅과 이미지 usage의 �
 텍스트만 응답할 수도 있습니다. 공개 SDK 도구 팩토리는 제공하지 않으며, 자동 채팅 이미지도
 `generateImage`와 같이 PNG만 지원합니다.
 
+### Antigravity 이미지 (`antigravity/nano-banana`)
+
+`qgrid.image("antigravity/nano-banana")`는 qgrid에 등록된 Antigravity 계정에서 Antigravity CLI(`agy`)의
+이미지 도구로 호출당 이미지 한 장을 생성하거나 편집합니다. `nano-banana`는 qgrid가 붙인 이름입니다.
+agy는 이미지 모델을 고르거나 어떤 모델이 그렸는지 알려 주지 않으므로, 계정에 Antigravity가 제공하는
+이미지 모델이 그대로 쓰입니다.
+
+```typescript
+import { generateImage } from "ai";
+import { qgrid, type QgridAntigravityImageProviderOptions } from "@cartanova/qgrid-ai-sdk";
+
+const { image } = await generateImage({
+  model: qgrid.image("antigravity/nano-banana"),
+  prompt: { text: "사과를 초록색으로 바꿔 줘", images: [appleBytes] },
+  aspectRatio: "16:9",
+  providerOptions: {
+    qgrid: { tokenName: "antigravity/main" } satisfies QgridAntigravityImageProviderOptions,
+  },
+});
+```
+
+- `aspectRatio`는 `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`만 받고, 다른 값은 요청 전에
+  실패합니다. 크기는 agy가 정합니다(테스트에서 약 1K: 1:1은 1024×1024, 16:9는 1344×756). `size`와
+  `seed`는 `unsupported` 경고를 내고 mask는 실패합니다. 투명 배경·색·글꼴은 프롬프트로 요청하세요.
+- 참조 이미지는 최대 5장이며 바이트나 data URL로 보냅니다. 서버가 agy 대신 URL을 받아 오지 않으므로
+  URL은 실패합니다.
+- `n`이 1보다 크면 이미지마다 요청을 하나씩 보냅니다.
+- 계정의 Gemini 모델(Gemini 4 Hydrogen, low effort)이 도구를 부르며, 프롬프트를 바꾸지 말고 그대로
+  넘기도록 지시받습니다. 그래도 바꿨다면 도구에 넘긴 프롬프트가
+  `providerMetadata.qgrid.images[].revisedPrompt`에 담깁니다.
+- `providerMetadata.qgrid.images[].costUsd`는 비교용 추정치입니다. 출력 해상도에 따른 Nano Banana 3
+  Gemini API 단가(1K 이미지 $0.0336)와 구동 모델 토큰 비용을 더한 값이며, 요청 로그에는 둘을 나눠
+  기록합니다.
+- `providerOptions.qgrid`는 `tokenName`(`antigravity/<name>`)과 `logger`를 받습니다.
+- 요청 하나에 10~40초쯤 걸리고, 계정의 첫 이미지 요청은 agy가 뜨는 동안 더 걸립니다.
+
 ## Grok 사용
 
 qgrid는 `grok/*` 모델을 qgrid 대시보드에 등록한 xAI 구독 토큰(요금제: Plus, Premium, Super, Ultra)(Grok 로그인)으로 라우팅합니다.
@@ -790,7 +826,7 @@ type QgridSupportedModel =
 `antigravity/*` 모델은 qgrid 서버에서 하나 이상의 Antigravity 계정으로 로그인된 Antigravity CLI(`agy`)로
 실행됩니다. base slug이므로 추론 단계는 `providerOptions.qgrid.effort`(`low | medium | high | xhigh`, `gemini-4-carbon`은 `high`까지)로 고릅니다.
 요청은 다른 provider처럼 활성 계정 사이에서 weight로 라우팅되고, `tokenName`은 활성 Antigravity 계정 하나를
-이름으로 지정합니다(예: `antigravity/local`, `antigravity/<name>`). `sessionKey`는 다음 턴을 같은 `agy` 세션에 잇습니다([위](#멀티턴-prompt-cache-sessionkey) 참조). 텍스트 입력만 받으며 `thinking: false`, 이미지 생성, 웹 검색은 거부합니다.
+이름으로 지정합니다(예: `antigravity/local`, `antigravity/<name>`). `sessionKey`는 다음 턴을 같은 `agy` 세션에 잇습니다([위](#멀티턴-prompt-cache-sessionkey) 참조). 텍스트 입력만 받으며 `thinking: false`, 이미지 생성, 웹 검색은 거부합니다. Antigravity 계정으로 이미지를 만들 때는 `qgrid.image("antigravity/nano-banana")`를 쓰세요([Antigravity 이미지](#antigravity-이미지-antigravitynano-banana) 참조).
 
 계정이 쓸 수 있는 Gemini 모델은 Antigravity 플랜에 따라 다릅니다. `gemini-4-hydrogen`은 모든 플랜에서,
 `gemini-4-neon`과 `gemini-4-carbon`은 Pro 이상에서 쓸 수 있습니다. qgrid는 계정 플랜을 알 수 없어 세 모델을 모두

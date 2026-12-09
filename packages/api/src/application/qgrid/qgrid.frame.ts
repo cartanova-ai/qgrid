@@ -26,8 +26,12 @@ import {
   checkAgyCli,
   probeAgyUsage,
 } from "../../utils/providers/antigravity/agy-cli";
+import { imageDimensions } from "../../utils/providers/antigravity/agy-image";
 import { agyLogins } from "../../utils/providers/antigravity/agy-login";
 import {
+  ANTIGRAVITY_IMAGE_ASPECT_RATIOS,
+  ANTIGRAVITY_IMAGE_DRIVER_MODEL,
+  ANTIGRAVITY_IMAGE_MODEL,
   ANTIGRAVITY_PROVIDER,
   ANTIGRAVITY_TOKEN_NAME,
   ANTIGRAVITY_WEEKLY_WINDOW_MINS,
@@ -48,6 +52,9 @@ import {
   getRefreshToken,
 } from "../../utils/providers/common/credentials";
 import {
+  type AntigravityImageCost,
+  antigravityImageCost,
+  calculateCostUsd,
   type GrokMediaCost,
   grokImageCost,
   grokReportedCost,
@@ -797,7 +804,7 @@ async function resolveGrokTokenSelection(
 }
 
 async function resolveMediaTokenSelection(
-  provider: VoiceProvider,
+  provider: VoiceProvider | typeof ANTIGRAVITY_PROVIDER,
   tokenName: string | undefined,
 ): Promise<MediaTokenSelection> {
   if (!tokenName) return {};
@@ -919,6 +926,8 @@ type ImageStepArgs = {
   model: string;
   requestedOptions: MediaLogArgs;
   imageCount: number;
+  /** antigravity/nano-banana: generate_image 를 부른 Gemini 모델. */
+  driverModel?: string;
   costSource?: string;
   costInUsdTicks?: number;
   inputImages?: ImageRefLog[];
@@ -942,7 +951,9 @@ type MediaLogSuccess = {
   durationMs: number;
   response: string;
   steps: MediaLogSteps;
-  cost?: GrokMediaCost | VoiceCost;
+  cost?: GrokMediaCost | VoiceCost | AntigravityImageCost;
+  /** antigravity/nano-banana: 구동 모델 토큰 비용. 이미지 행의 cost_usd 이고, 이미지 비용은 따로 둔다. */
+  driverCostUsd?: number;
   /** Speech only: time to the first audio byte, measured from the same start as `durationMs`. */
   ttftMs?: number;
   /** Token-billed media (Decisions); other media keep zero token counts. */
@@ -994,24 +1005,31 @@ function mediaToolSteps(
 type MediaCostFields = Pick<FinishRunParams, "cost_usd" | "cost_source"> &
   Partial<Pick<FinishRunParams, "is_image_generation" | "image_cost_usd" | "image_cost_method">>;
 
-function mediaCostFields(
-  kind: MediaKind,
-  model: string,
-  cost: GrokMediaCost | VoiceCost | undefined,
-): MediaCostFields {
+function mediaCostFields({
+  kind,
+  model,
+  cost,
+  driverCostUsd,
+}: Omit<MediaLogSuccess, "steps">): MediaCostFields {
   if (kind === "image") {
     return {
-      cost_usd: 0,
+      cost_usd: microUsd(driverCostUsd) ?? 0,
       cost_source: cost?.costSource ?? null,
       is_image_generation: true,
       image_cost_usd: microUsd(cost?.costUsd) ?? null,
-      image_cost_method: cost
-        ? `${cost.costSource === "provider" ? "reported" : "catalog"}:${model}:ticks=${cost.ticks}`
-        : null,
+      image_cost_method: imageCostMethod(model, cost),
     };
   }
 
   return { cost_usd: microUsd(cost?.costUsd) ?? null, cost_source: cost?.costSource ?? null };
+}
+
+function imageCostMethod(model: string, cost: MediaLogSuccess["cost"]): string | null {
+  if (!cost) return null;
+
+  if ("tier" in cost) return `catalog:${model}:${cost.tier}`;
+
+  return `${cost.costSource === "provider" ? "reported" : "catalog"}:${model}:ticks=${cost.ticks}`;
 }
 
 function mediaFinishFields(success: Omit<MediaLogSuccess, "steps">): FinishRunParams {
@@ -1028,7 +1046,7 @@ function mediaFinishFields(success: Omit<MediaLogSuccess, "steps">): FinishRunPa
     ...success.usage,
     duration_ms: success.durationMs,
     ...(success.ttftMs !== undefined && { ttft_ms: success.ttftMs }),
-    ...mediaCostFields(success.kind, success.model, success.cost),
+    ...mediaCostFields(success),
     ...(success.errorMessage !== undefined && {
       status: "error",
       error_message: success.errorMessage,
@@ -1133,6 +1151,143 @@ async function runMediaEndpoint<T>(
   });
 
   return output;
+}
+
+// 실측 11~40초. SDK 의 fetch(undici)는 응답 헤더를 기본 300초까지만 기다리므로, 서버의 시간 초과 오류가 그보다
+// 먼저 닿도록 텍스트 기본값과 같은 240초로 둔다.
+const ANTIGRAVITY_IMAGE_TIMEOUT_MS = 240_000;
+
+const IMAGE_DATA_URL_PARTS = /^data:(image\/(?:png|jpeg|webp));base64,(.*)$/;
+
+/**
+ * antigravity/nano-banana: 계정의 이미지 전용 agy 프로세스가 generate_image 를 한 번 부른다. agy 도구가 받는
+ * 값은 프롬프트·비율·참조 이미지뿐이라 나머지 옵션은 400 으로 거부한다. 서버가 호출자 대신 URL 을 받으러 가지
+ * 않도록 참조 이미지는 data URL 만 받는다.
+ */
+async function generateAntigravityImages(
+  input: GenerateImagesInput,
+): Promise<GenerateImagesOutput> {
+  const route = `${ANTIGRAVITY_PROVIDER}/${ANTIGRAVITY_IMAGE_MODEL}`;
+  const unsupported: string[] = [];
+
+  if (input.n !== undefined && input.n !== 1) unsupported.push("n");
+
+  if (input.resolution !== undefined) unsupported.push("resolution");
+
+  if (input.quality !== undefined) unsupported.push("quality");
+
+  if (input.outputFormat !== undefined) unsupported.push("outputFormat");
+
+  if (unsupported.length) {
+    throw new BadRequestException(
+      SD("error.detail")(
+        `${route} does not support option(s): ${unsupported.join(", ")}; it returns one image per call at the size agy chooses`,
+      ),
+    );
+  }
+
+  const aspectRatio = ANTIGRAVITY_IMAGE_ASPECT_RATIOS.find((ratio) => ratio === input.aspectRatio);
+
+  if (input.aspectRatio !== undefined && aspectRatio === undefined) {
+    throw new BadRequestException(
+      SD("error.detail")(
+        `${route} aspectRatio must be one of ${ANTIGRAVITY_IMAGE_ASPECT_RATIOS.join(", ")}`,
+      ),
+    );
+  }
+
+  const refs = input.referenceImages ?? [];
+
+  const referenceImages = refs.map((ref) => {
+    const match = IMAGE_DATA_URL_PARTS.exec(ref);
+
+    if (!match) {
+      throw new BadRequestException(
+        SD("error.detail")(`${route} reference images must be PNG, JPEG, or WebP data URLs`),
+      );
+    }
+
+    return { mediaType: match[1]!, bytes: new Uint8Array(Buffer.from(match[2]!, "base64")) };
+  });
+
+  const dispatcher = QgridDispatcher.antigravityDispatcher;
+
+  if (!dispatcher) throw QgridDispatcher.notReadyError(ANTIGRAVITY_PROVIDER);
+  const selection = await resolveMediaTokenSelection(ANTIGRAVITY_PROVIDER, input.tokenName);
+
+  const start = {
+    kind: "image",
+    model: route,
+    prompt: input.prompt,
+    projectName: input.projectName,
+    logger: input.logger,
+  } as const;
+
+  return runMediaEndpoint(start, async (signal, requestLogId) => {
+    const dispatched = await dispatcher.generateImage({
+      prompt: input.prompt,
+      aspectRatio,
+      referenceImages,
+      timeoutMs: ANTIGRAVITY_IMAGE_TIMEOUT_MS,
+      abortSignal: signal,
+      ...selection,
+    });
+
+    const { result } = dispatched;
+    const b64 = Buffer.from(result.bytes).toString("base64");
+    const cost = antigravityImageCost(imageDimensions(result.bytes));
+    const driverCostUsd = calculateCostUsd(ANTIGRAVITY_IMAGE_DRIVER_MODEL, result.usage);
+    const image: GeneratedImage = { b64, mimeType: result.mediaType };
+
+    if (result.revisedPrompt !== undefined) image.revisedPrompt = result.revisedPrompt;
+
+    // 호출자가 보는 비용은 이미지 추정과 구동 모델 토큰의 합이다. 요청 로그에는 둘을 나눠 기록한다.
+    const output: GenerateImagesOutput = {
+      model: route,
+      tokenName: dispatched.tokenName,
+      images: [image],
+      usage: { imageCount: 1 },
+      costUsd: cost.costUsd + driverCostUsd,
+      costSource: cost.costSource,
+    };
+
+    if (requestLogId !== undefined) output.requestLogId = requestLogId;
+
+    const args: ImageStepArgs = {
+      kind: "image",
+      prompt: input.prompt,
+      model: route,
+      requestedOptions: { aspectRatio },
+      imageCount: 1,
+      driverModel: `${ANTIGRAVITY_PROVIDER}/${ANTIGRAVITY_IMAGE_DRIVER_MODEL}`,
+      costSource: cost.costSource,
+    };
+
+    if (refs.length) args.inputImages = describeImageRefs(refs, true);
+
+    const log: MediaRunLog = {
+      tokenName: dispatched.tokenName,
+      cost,
+      driverCostUsd,
+      usage: {
+        input_tokens: result.usage.inputTokens,
+        output_tokens: result.usage.outputTokens,
+        cache_read_tokens: result.usage.cachedInputTokens,
+        cache_creation_tokens: 0,
+      },
+      response: imageTagForLog(b64, result.mediaType, result.revisedPrompt),
+      steps: [
+        {
+          toolCallId: "image_generation:0:0",
+          args,
+          // The run's response already holds this image.
+          result: imagePlaceholderForLog(result.mediaType, b64),
+        },
+      ],
+    };
+
+    return { output, log };
+  });
 }
 
 // Video jobs (plan 5.7): an unguessable handle maps to the token that started the job. Polls go
@@ -2660,11 +2815,14 @@ class QgridFrameClass extends BaseFrameClass {
     return { status: "added", name: pending.name };
   }
 
-  // Grok image generation (grok/* only; OpenAI images stay on query/qgrid.image()). With
-  // referenceImages the request goes to /images/edits.
+  // Grok image generation, plus antigravity/nano-banana through agy (OpenAI images stay on
+  // query/qgrid.image()). With referenceImages Grok goes to /images/edits.
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async generateImages(params: GenerateImagesInput): Promise<GenerateImagesOutput> {
     const input = parseMediaInput(GenerateImagesInput, params);
+
+    if (input.model.startsWith(`${ANTIGRAVITY_PROVIDER}/`)) return generateAntigravityImages(input);
+
     const media = grokMedia();
     const selection = await resolveGrokTokenSelection(input.tokenName);
     const { id, route } = routeModelId(input.model, GROK_IMAGE_DEFAULT_MODEL);

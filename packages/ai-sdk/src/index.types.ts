@@ -34,11 +34,16 @@ type QgridCommonProviderConfig = {
   projectName?: string;
 };
 
-/** Codex Images request ID, not a guaranteed serving version; does not select a chat model. */
+/**
+ * Image model ids. `openai/gpt-image-2` is the Codex Images request id, not a guaranteed serving
+ * version. `antigravity/nano-banana` is qgrid's name for image generation through the Antigravity
+ * CLI (`agy`); agy does not let callers pick or verify the image model.
+ */
 export type QgridImageModel =
   | "openai/gpt-image-2"
   | "grok/grok-imagine-image"
-  | "grok/grok-imagine-image-2.0";
+  | "grok/grok-imagine-image-2.0"
+  | "antigravity/nano-banana";
 
 /** Grok video generation model ids (xAI subscription; not yet wired to a provider factory). */
 export type QgridVideoModel =

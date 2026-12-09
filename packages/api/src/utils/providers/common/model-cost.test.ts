@@ -4,6 +4,7 @@ import {
   calculateCostUsd,
   getModelCosts,
   grokImageCost,
+  antigravityImageCost,
   grokReportedCost,
   openaiSpeechCost,
   sttCost,
@@ -459,6 +460,14 @@ describe("Antigravity(Gemini via agy) 단가", () => {
 
     expect(calculateCostUsd("antigravity/gemini-4-neon", usage)).toBeCloseTo(1.5 + 0.075 + 15, 6);
     expect(calculateCostUsd("antigravity/gemini-4-carbon", usage)).toBeCloseTo(2 + 0.1 + 20, 6);
+  });
+
+  it("antigravity/nano-banana 이미지는 출력 픽셀 수로 Nano Banana 3 해상도 등급 단가를 고르고, 크기를 모르면 1K 로 본다", () => {
+    expect(antigravityImageCost({ width: 1024, height: 1024 })).toEqual({ costUsd: 0.0336, costSource: "pricing_table", tier: "1k" });
+    expect(antigravityImageCost({ width: 1344, height: 756 }).tier).toBe("1k");
+    expect(antigravityImageCost({ width: 2048, height: 2048 }).costUsd).toBeCloseTo(0.0504, 10);
+    expect(antigravityImageCost({ width: 4096, height: 4096 }).costUsd).toBeCloseTo(0.1134, 10);
+    expect(antigravityImageCost(undefined).tier).toBe("1k");
   });
 
   it("agy 가 보고하지 않는 cache write 는 단가가 없다", () => {

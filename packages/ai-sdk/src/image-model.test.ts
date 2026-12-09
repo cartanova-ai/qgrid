@@ -348,3 +348,81 @@ describe("qgrid.image with Grok models", () => {
       .rejects.toThrow("unexpected generateImages response");
   });
 });
+
+describe("qgrid.image with antigravity/nano-banana", () => {
+  function antigravityOutput(overrides: Record<string, unknown> = {}) {
+    return {
+      requestLogId: 21,
+      model: "antigravity/nano-banana",
+      tokenName: "antigravity/main",
+      images: [{ b64: png, mimeType: "image/png" }],
+      usage: { imageCount: 1 },
+      costUsd: 0.0409,
+      costSource: "pricing_table",
+      ...overrides,
+    };
+  }
+
+  it("posts one image per call with inline references and maps the call metadata onto the image", async () => {
+    vi.stubEnv("QGRID_URL", "https://qgrid.example");
+    vi.stubEnv("QGRID_PROJECT_NAME", "deti");
+    const fetchMock = vi.fn(async () =>
+      Response.json(antigravityOutput({ images: [{ b64: png, mimeType: "image/png", revisedPrompt: "A green apple" }] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await generateImage({
+      model: qgrid.image("antigravity/nano-banana"),
+      prompt: { text: "Make it green", images: [Buffer.from(png, "base64")] },
+      aspectRatio: "16:9",
+      size: "1024x1024",
+      providerOptions: { qgrid: { tokenName: "antigravity/main", logger: false } },
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://qgrid.example/api/qgrid/generateImages");
+    expect(JSON.parse(String(init.body))).toEqual({
+      params: {
+        model: "antigravity/nano-banana",
+        prompt: "Make it green",
+        n: 1,
+        aspectRatio: "16:9",
+        referenceImages: [`data:image/png;base64,${png}`],
+        projectName: "deti",
+        tokenName: "antigravity/main",
+        logger: false,
+      },
+    });
+    expect(result.image.base64).toBe(png);
+    expect(result.warnings).toEqual([expect.objectContaining({ type: "unsupported", feature: "size" })]);
+    expect(result.providerMetadata.qgrid).toEqual({
+      images: [{
+        mediaType: "image/png",
+        tokenName: "antigravity/main",
+        requestLogId: 21,
+        costUsd: 0.0409,
+        costSource: "pricing_table",
+        revisedPrompt: "A green apple",
+      }],
+    });
+    expect(result.responses[0]).toMatchObject({ modelId: "antigravity/nano-banana" });
+  });
+
+  it("batches n as one call per image and rejects URL references, other ratios, and foreign tokens before transport", async () => {
+    const fetchMock = vi.fn(async () => Response.json(antigravityOutput()));
+    vi.stubGlobal("fetch", fetchMock);
+    const model = qgrid.image("antigravity/nano-banana", { serverUrl: "https://s.example" });
+
+    const result = await generateImage({ model, prompt: "A square", n: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.images).toHaveLength(2);
+
+    fetchMock.mockClear();
+    await expect(generateImage({ model, prompt: { text: "Edit", images: ["https://example.com/ref.png"] }, maxRetries: 0 }))
+      .rejects.toThrow("reference images must be inline image data");
+    await expect(generateImage({ model, prompt: "A square", aspectRatio: "21:9", maxRetries: 0 }))
+      .rejects.toThrow("aspectRatio must be one of 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9");
+    await expect(generateImage({ model, prompt: "A square", providerOptions: { qgrid: { tokenName: "grok/main" } }, maxRetries: 0 }))
+      .rejects.toThrow("antigravity/ prefix");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

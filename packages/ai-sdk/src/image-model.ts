@@ -433,6 +433,8 @@ export function createQgridImage(
 ): ImageModelV3 {
   if (modelId.startsWith("grok/")) return createGrokImage(modelId, config);
 
+  if (modelId === ANTIGRAVITY_IMAGE_MODEL) return createAntigravityImage(modelId, config);
+
   if (modelId !== "openai/gpt-image-2") {
     throw new Error(`qgrid.image: unsupported image model ${modelId}`);
   }
@@ -783,6 +785,188 @@ function createGrokImage(modelId: string, config?: QgridImageProviderConfig): Im
           xai: { images: xaiImages, ...xaiCallCost },
           qgrid: { images: qgridImages, ...qgridCallInfo, ...callCost },
         },
+      };
+    },
+  };
+}
+
+// --- Antigravity images (POST /api/qgrid/generateImages, agy generate_image) ---
+
+const ANTIGRAVITY_IMAGE_MODEL = "antigravity/nano-banana";
+
+/** agy `generate_image` AspectRatio values (agy 1.5.27). Omitted, agy draws 1:1. */
+const ANTIGRAVITY_IMAGE_ASPECT_RATIOS = [
+  "1:1",
+  "2:3",
+  "3:2",
+  "3:4",
+  "4:3",
+  "9:16",
+  "16:9",
+] as const;
+
+const antigravityQgridOptionsSchema = z.object({
+  tokenName: z
+    .string()
+    .refine((value) => /^antigravity\/.+/.test(value.trim()), {
+      message: "tokenName must be a non-empty Antigravity token name with the antigravity/ prefix",
+    })
+    .optional(),
+  logger: z.boolean({ message: "logger must be a boolean" }).optional(),
+});
+
+/** `providerOptions.qgrid` accepted by `qgrid.image("antigravity/nano-banana")`. */
+export type QgridAntigravityImageProviderOptions = z.infer<typeof antigravityQgridOptionsSchema>;
+
+function parseAntigravityQgridOptions(
+  raw: JSONValue | undefined,
+  label: string,
+): GrokQgridRequestOptions {
+  if (raw === undefined) return {};
+
+  if (!providerOptionsObjectSchema.safeParse(raw).success) {
+    throw new Error(`${label}: providerOptions.qgrid must be an object`);
+  }
+
+  const parsed = antigravityQgridOptionsSchema.safeParse(raw);
+
+  if (!parsed.success) {
+    throw new Error(`${label}: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
+  }
+
+  const request: GrokQgridRequestOptions = {};
+
+  if (parsed.data.tokenName !== undefined) request.tokenName = parsed.data.tokenName;
+
+  if (parsed.data.logger === false) request.logger = false;
+
+  return request;
+}
+
+/**
+ * One image per call through the account's agy `generate_image` tool. agy takes only a prompt, an
+ * aspect ratio, and reference images, so size and seed are reported as unsupported. References must
+ * be inline: the server does not fetch URLs for agy.
+ */
+function createAntigravityImage(
+  modelId: typeof ANTIGRAVITY_IMAGE_MODEL,
+  config?: QgridImageProviderConfig,
+): ImageModelV3 {
+  const label = "qgrid.image";
+  const { serverUrl, projectName } = resolveMediaConfig(config);
+
+  return {
+    specificationVersion: "v3",
+    provider: QGRID_PROVIDER_NAME,
+    modelId,
+    maxImagesPerCall: 1,
+
+    async doGenerate(options) {
+      if (!options.prompt?.trim()) {
+        throw new Error(`${label}: a non-empty text prompt is required`);
+      }
+
+      if (options.n !== 1) {
+        throw new Error(
+          `${label}: ${modelId} returns one image per call; omit maxImagesPerCall so AI SDK can batch n images`,
+        );
+      }
+
+      if (options.mask !== undefined) {
+        throw new Error(`${label}: ${modelId} does not support masks`);
+      }
+
+      const files = options.files ?? [];
+
+      if (files.length > 5) {
+        throw new Error(`${label}: at most five reference images are supported`);
+      }
+
+      const aspectRatio = ANTIGRAVITY_IMAGE_ASPECT_RATIOS.find(
+        (ratio) => ratio === options.aspectRatio,
+      );
+
+      if (options.aspectRatio !== undefined && aspectRatio === undefined) {
+        throw new Error(
+          `${label}: ${modelId} aspectRatio must be one of ${ANTIGRAVITY_IMAGE_ASPECT_RATIOS.join(", ")}`,
+        );
+      }
+
+      const qgridOptions = parseAntigravityQgridOptions(options.providerOptions.qgrid, label);
+
+      const referenceImages = files.map((file) => {
+        const ref = toImageRef(file, label);
+
+        if (/^https:\/\//i.test(ref)) {
+          throw new Error(
+            `${label}: ${modelId} reference images must be inline image data, not URLs`,
+          );
+        }
+
+        return ref;
+      });
+
+      assertInlineMediaFits(referenceImages, label);
+
+      const warnings: SharedV3Warning[] = [];
+
+      if (options.size !== undefined) {
+        warnings.push({
+          type: "unsupported",
+          feature: "size",
+          details: "agy chooses the output size. Use `aspectRatio` instead.",
+        });
+      }
+
+      if (options.seed !== undefined) warnings.push({ type: "unsupported", feature: "seed" });
+
+      const params: JSONObject = { model: modelId, prompt: options.prompt, n: 1 };
+
+      if (aspectRatio !== undefined) params.aspectRatio = aspectRatio;
+
+      if (referenceImages.length) params.referenceImages = referenceImages;
+
+      if (projectName) params.projectName = projectName;
+      const body = serializeMediaBody({ ...params, ...qgridOptions }, label);
+      const timestamp = new Date();
+
+      const { data, headers } = await postMediaEndpoint({
+        serverUrl,
+        endpoint: "generateImages",
+        body,
+        schema: generateImagesOutputSchema,
+        label,
+        signal: options.abortSignal,
+        headers: options.headers,
+      });
+
+      const image = data.images[0];
+
+      if (data.images.length !== 1 || !image) {
+        throw new Error(
+          `${label}: expected one image from ${modelId}; update the qgrid server and SDK together`,
+        );
+      }
+
+      // generateImage() keeps only `providerMetadata.qgrid.images` when it merges batched calls, so
+      // the call's cost and log id ride on its image entry too.
+      const callInfo: JSONObject = { tokenName: data.tokenName };
+
+      if (data.requestLogId !== undefined) callInfo.requestLogId = data.requestLogId;
+
+      if (data.costUsd !== undefined) callInfo.costUsd = data.costUsd;
+
+      if (data.costSource !== undefined) callInfo.costSource = data.costSource;
+
+      const imageInfo: JSONObject = { mediaType: image.mimeType, ...callInfo };
+
+      if (image.revisedPrompt) imageInfo.revisedPrompt = image.revisedPrompt;
+
+      return {
+        images: [image.b64],
+        warnings,
+        response: { timestamp, modelId: data.model, headers },
+        providerMetadata: { qgrid: { images: [imageInfo], ...callInfo } },
       };
     },
   };

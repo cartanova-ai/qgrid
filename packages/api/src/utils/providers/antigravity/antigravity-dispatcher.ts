@@ -20,6 +20,8 @@ import {
   type GenerateRequest,
   type GenerateResult,
   type GenerateStreamCallbacks,
+  type MediaDispatchResult,
+  type MediaTokenSelection,
   type ProviderDispatcher,
 } from "../common/provider-dispatcher";
 import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin";
@@ -33,6 +35,14 @@ import {
 } from "./agy-cli";
 import { housekeepAgyAccount } from "./agy-housekeeping";
 import {
+  type AgyImageRequest,
+  type AgyImageResult,
+  AgyImageTurnError,
+  agyImagePool,
+  runAgyImageTurn,
+} from "./agy-image";
+import {
+  ANTIGRAVITY_IMAGE_MODEL,
   ANTIGRAVITY_PROVIDER,
   AntigravityRequestError,
   assertSupportedAntigravityModel,
@@ -140,6 +150,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     this.pool.clear();
     this.weightedSelector.resetScores();
     agyAcpPool.releaseAll();
+    agyImagePool.releaseAll();
   }
 
   get tokenCount(): number {
@@ -198,15 +209,17 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     this.weightedSelector.removeToken(id);
 
     if (account && ![...this.pool.values()].some((other) => other.home === account.home)) {
-      agyAcpPool.release(account.home);
+      this.releaseHome(account.home);
     }
   }
 
   /**
-   * 슬롯 삭제 전에 부르지 않으면 살아 있는 agy 가 행 없는 디렉토리에 로그인 파일을 다시 쓸 수 있다.
+   * 슬롯 삭제 전에 부르지 않으면 살아 있는 agy 가 행 없는 디렉토리에 로그인 파일을 다시 쓸 수 있다. 텍스트와
+   * 이미지 상주 프로세스를 함께 내린다.
    */
   releaseHome(home: string): void {
     agyAcpPool.release(home);
+    agyImagePool.release(home);
   }
 
   // ── generation ───────────────────────────────────────────────────────
@@ -308,6 +321,54 @@ export class AntigravityDispatcher implements ProviderDispatcher {
         epoch: session.sessionTurns,
       },
     };
+  }
+
+  // ── image generation (generateImages, antigravity/nano-banana) ─────
+
+  /**
+   * 이미지 한 장. 텍스트와 같은 계정 선택·quota 게이트를 쓰고, 이미지 전용 상주 프로세스에서 새 세션 하나로
+   * 끝낸다. 세션을 이어 쓰지 않는다.
+   */
+  async generateImage(
+    request: Omit<AgyImageRequest, "home"> & MediaTokenSelection,
+  ): Promise<MediaDispatchResult<AgyImageResult>> {
+    const account = await this.selectAccount(request.preferredTokenId);
+    logger.info(`→ ${account.name} (image: ${ANTIGRAVITY_IMAGE_MODEL})`);
+
+    try {
+      const result = await runAgyImageTurn({
+        home: account.home,
+        prompt: request.prompt,
+        aspectRatio: request.aspectRatio,
+        referenceImages: request.referenceImages,
+        timeoutMs: request.timeoutMs,
+        abortSignal: request.abortSignal,
+      });
+
+      return { result, tokenId: account.id, tokenName: account.name };
+    } catch (e) {
+      if (e instanceof AntigravityAuthRequiredError) await this.markAuthRequired(account);
+
+      // 구동 모델(Hydrogen)은 모든 플랜에 있다. 거부되면 계정 쪽 문제라 원문을 남긴다.
+      if (e instanceof AntigravityModelUnavailableError) {
+        throw new Error(
+          `antigravity image error (${account.name}): agy rejected the image driver model ${e.model}: ${e.agyMessage}`,
+          { cause: e },
+        );
+      }
+
+      if (e instanceof AgyImageTurnError && e.quotaExhausted) {
+        invalidateAntigravityQuota(account.home);
+        void this.refreshQuota(account);
+        throw new Error(`quota exhausted (${account.name}): ${e.message}`, { cause: e });
+      }
+
+      if (e instanceof AgyImageTurnError) {
+        throw new Error(`antigravity image error (${account.name}): ${e.message}`, { cause: e });
+      }
+
+      throw e;
+    }
   }
 
   /**

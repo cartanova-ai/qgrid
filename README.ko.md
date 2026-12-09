@@ -326,7 +326,7 @@ QGRID_PROJECT_NAME=my-service   # request log 프로젝트 라벨
 
 | 용도 | Factory | 모델 |
 |---|---|---|
-| 이미지 | `qgrid.image()` | `openai/gpt-image-2`, `grok/grok-imagine-image`, `grok/grok-imagine-image-2.0` |
+| 이미지 | `qgrid.image()` | `openai/gpt-image-2`, `grok/grok-imagine-image`, `grok/grok-imagine-image-2.0`, `antigravity/nano-banana` |
 | 비디오 | `qgrid.video()` | `grok/grok-imagine-video`, `grok/grok-imagine-video-1.5`, `grok/grok-imagine-video-1.5-lite` |
 | 음성 인식 | `qgrid.transcription()` | `grok/grok-voice-transcribe-2.0`, `openai/gpt-transcribe`(권장), 그 밖의 OpenAI id는 SDK README 참고 |
 | 음성 합성 | `qgrid.speech()` | `grok/grok-tts`, `openai/gpt-realtime-2.1-mini`, `openai/gpt-realtime-2.1` |
