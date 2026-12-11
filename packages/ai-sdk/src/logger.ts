@@ -1,4 +1,6 @@
 import {
+  type Experimental_DecideEndEvent,
+  type Experimental_DecideStartEvent,
   type GenerateTextAbortEvent,
   type GenerateTextEndEvent,
   type GenerateTextStartEvent,
@@ -21,6 +23,7 @@ import {
   getErrorMessage,
   loggedPayloadText,
   serializeHistory,
+  toolPayloadText,
 } from "./utils";
 
 type PendingToolCall = {
@@ -66,6 +69,22 @@ type TextStartEvent = InferTelemetryEvent<GenerateTextStartEvent>;
 
 type TextEndEvent = InferTelemetryEvent<GenerateTextEndEvent>;
 
+type DecideStartEvent = InferTelemetryEvent<Experimental_DecideStartEvent>;
+
+type DecideEndEvent = InferTelemetryEvent<Experimental_DecideEndEvent>;
+
+type DecisionCall = {
+  startTime: number;
+  requestedModelName: string;
+  userPrompt: string;
+  systemPrompt: string;
+};
+
+type DecisionOutcome = Pick<
+  FinishRunInput,
+  "status" | "response" | "modelName" | "totalInputTokens" | "totalOutputTokens" | "errorMessage"
+>;
+
 const DEFAULT_STALE_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 const STALE_RUN_GRACE_MS = 5000;
 
@@ -106,6 +125,16 @@ function fullModelName(provider: string | undefined, modelId: string | undefined
   const prefix = `${baseProvider}/`;
 
   return modelId.startsWith(prefix) ? modelId : `${prefix}${modelId}`;
+}
+
+function decisionStateText(state: DecideStartEvent["state"]): string {
+  if (!Array.isArray(state)) return toolPayloadText.parse(state);
+
+  return loggedPayloadText.parse(
+    state.map((part: (typeof state)[number]) =>
+      part.type === "file" ? { type: "file", mediaType: part.mediaType } : part,
+    ),
+  );
 }
 
 function staleRunTimeout(config: QgridLoggerConfig, timeout: TextStartEvent["timeout"]): number {
@@ -189,7 +218,59 @@ export function createQgridLogger(config: QgridLoggerConfig = {}): TelemetryOpti
     );
   };
 
+  const decisions = new Map<string, DecisionCall>();
+
+  const logDecision = (callId: string, outcome: DecisionOutcome) => {
+    const call = decisions.get(callId);
+
+    if (!call) return;
+    decisions.delete(callId);
+    const totalDurationMs = Date.now() - call.startTime;
+
+    // AI SDK awaits every telemetry callback, so awaiting these writes would add qgrid round
+    // trips to the decision itself.
+    void (async () => {
+      const { requestLogId } = await createRun(serverUrl, {
+        userPrompt: call.userPrompt,
+        systemPrompt: call.systemPrompt,
+        modelName: call.requestedModelName,
+        projectName,
+      });
+
+      await finishRun(serverUrl, {
+        ...outcome,
+        requestLogId,
+        tokenName: config.tokenName ?? "external",
+        requestedModelName: call.requestedModelName,
+        totalDurationMs,
+      });
+    })().catch((e) => onLogError(e instanceof Error ? e : new Error(String(e))));
+  };
+
   const integration: Telemetry = {
+    experimental_onDecideStart(event: DecideStartEvent) {
+      if (event.provider === QGRID_PROVIDER_NAME) return;
+
+      if (event.providerOptions?.qgrid?.logger === false) return;
+
+      decisions.set(event.callId, {
+        startTime: Date.now(),
+        requestedModelName: fullModelName(event.provider, event.modelId) ?? event.modelId,
+        userPrompt: decisionStateText(event.state),
+        systemPrompt: JSON.stringify(event.questions),
+      });
+    },
+
+    experimental_onDecideEnd(event: DecideEndEvent) {
+      logDecision(event.callId, {
+        status: "succeeded",
+        response: JSON.stringify(event.answers),
+        modelName: fullModelName(event.provider, event.response.modelId),
+        totalInputTokens: event.usage.inputTokens ?? 0,
+        totalOutputTokens: event.usage.outputTokens ?? 0,
+      });
+    },
+
     async onStart(event) {
       if (!isTextStart(event)) return;
 
@@ -388,10 +469,18 @@ export function createQgridLogger(config: QgridLoggerConfig = {}): TelemetryOpti
       if (!parsed.success) return;
       const { callId, error } = parsed.data;
 
-      await finalizeRun(callId, {
+      const failure = {
         status: abortErrorSchema.safeParse(error).success ? "aborted" : "error",
         errorMessage: getErrorMessage(error),
-      });
+      } as const;
+
+      if (decisions.has(callId)) {
+        logDecision(callId, failure);
+
+        return;
+      }
+
+      await finalizeRun(callId, failure);
     },
 
     async onAbort(event: InferTelemetryEvent<GenerateTextAbortEvent>) {
