@@ -11,6 +11,25 @@ import {
   usdFromGrokTicks,
 } from "./model-cost";
 
+describe("Gemini API cost", () => {
+  // Standard paid tier, https://aistudio.google.com/docs/pricing read 2026-12-11.
+  it.each([
+    ["google/gemini-3.5-flash-lite", 0.3, 0.03, 2.5],
+    ["google/gemini-3.1-pro-preview", 2, 0.2, 12],
+    ["gemini-3-flash-preview", 0.5, 0.05, 3],
+  ])("prices %s from the list price", (model, input, cached, output) => {
+    expect(
+      calculateCostUsd(model, { inputTokens: 100_000, cachedInputTokens: 40_000, outputTokens: 10_000 }),
+    ).toBeCloseTo((60_000 * input + 40_000 * cached + 10_000 * output) / 1_000_000, 10);
+  });
+
+  it("bills a Gemini 3.1 Pro prompt over 200k tokens at the long-context rate", () => {
+    expect(
+      calculateCostUsd("google/gemini-3.1-pro-preview", { inputTokens: 200_001, outputTokens: 1_000 }),
+    ).toBeCloseTo((200_001 * 4 + 1_000 * 18) / 1_000_000, 10);
+  });
+});
+
 describe("external decision model cost", () => {
   it.each([
     ["google/gemini-decision-1", 0.1],

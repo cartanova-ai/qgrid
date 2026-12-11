@@ -476,15 +476,32 @@ export function openaiModelMaxEffort(model: string): OpenAIEffort {
   return OPENAI_COSTS.get(model)?.maxEffort ?? "xhigh";
 }
 
-// Gemini Decision 1: $0.10/1M input (blog.google Gemini Decisions API, 2026-11-11).
+// Gemini Developer API models called directly and recorded through createQgridLogger.
+// Standard paid tier from https://aistudio.google.com/docs/pricing, read 2026-12-11.
+// gemini-3-flash-preview bills audio input at $1.00; request logs carry no modality, so text applies.
+// Gemini Decision 1: $0.10/1M input, output not billed (blog.google Gemini Decisions API, 2026-11-11).
+const GEMINI_API_COSTS = new Map<string, ModelCosts>(
+  Object.entries({
+    "gemini-3.5-flash-lite": { inputTokens: 0.3, outputTokens: 2.5, cachedInputTokens: 0.03 },
+    // $4 / $18 / $0.40 for prompts over 200k tokens.
+    "gemini-3.1-pro-preview": {
+      inputTokens: 2,
+      outputTokens: 12,
+      cachedInputTokens: 0.2,
+      longContext: {
+        threshold: 200_000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    },
+    "gemini-3-flash-preview": { inputTokens: 0.5, outputTokens: 3, cachedInputTokens: 0.05 },
+    "gemini-decision-1": { inputTokens: 0.1, outputTokens: 0, cachedInputTokens: 0.1 },
+  }),
+);
+
 // TypeSafe Jev: $0.042/1M input (typesafe.ai/pricing, read 2026-12-11). Responses name a
 // versioned model (jev-1.14.0), so the whole jev- family shares the row.
-const GEMINI_DECISION_COSTS: ModelCosts = {
-  inputTokens: 0.1,
-  outputTokens: 0,
-  cachedInputTokens: 0.1,
-};
-
 const JEV_COSTS: ModelCosts = { inputTokens: 0.042, outputTokens: 0, cachedInputTokens: 0.042 };
 
 export function getModelCosts(model: string): ModelCosts {
@@ -495,7 +512,7 @@ export function getModelCosts(model: string): ModelCosts {
     ANTHROPIC_COSTS.get(normalizedModel) ??
     GROK_COSTS.get(normalizedModel) ??
     ANTIGRAVITY_COSTS.get(normalizedModel) ??
-    (normalizedModel === "gemini-decision-1" ? GEMINI_DECISION_COSTS : undefined) ??
+    GEMINI_API_COSTS.get(normalizedModel) ??
     (normalizedModel.startsWith("jev-") ? JEV_COSTS : undefined) ??
     DEFAULT_COSTS
   );
