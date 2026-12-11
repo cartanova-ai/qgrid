@@ -11,6 +11,16 @@ import {
   usdFromGrokTicks,
 } from "./model-cost";
 
+describe("external decision model cost", () => {
+  it.each([
+    ["google/gemini-decision-1", 0.1],
+    ["typesafe-ai/jev-1.14.0", 0.042],
+    ["typesafe-ai/jev-latest", 0.042],
+  ])("prices %s from input tokens only", (model, input) => {
+    expect(calculateCostUsd(model, { inputTokens: 1_000_000, outputTokens: 20 })).toBeCloseTo(input, 10);
+  });
+});
+
 describe("Grok cost", () => {
   it("converts provider ticks at 1e-10 USD", () => {
     expect(usdFromGrokTicks(500_000_000)).toBe(0.05);

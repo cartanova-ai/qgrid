@@ -739,6 +739,23 @@ const { text } = await generateText({
 
 Parallel calls, run separation, and telemetry activation are handled automatically.
 
+With SDK 3.3.0+, the logger also records `experimental_decide` calls on external decision models, such as Gemini Decisions or TypeSafe Jev. Each decision becomes one run that holds the state, the questions, and the answers. The logger writes the run only after the decision returns and does not wait for qgrid, so the decision's latency is unchanged. A run that is still being written when the process exits is lost.
+
+```typescript
+import { experimental_decide as decide } from "ai";
+import { google } from "@ai-sdk/google";
+import { createQgridLogger } from "@cartanova/qgrid-ai-sdk";
+
+const logger = createQgridLogger({ serverUrl: "http://localhost:44900" });
+
+const { answers } = await decide({
+  model: google.decisionModel("gemini-decision-1"),
+  state: "Learner is saying: Yes, I do.",
+  questions: { done: { type: "boolean", instructions: "Is the learner's turn finished?" } },
+  telemetry: logger,
+});
+```
+
 ### Logger configuration
 
 ```typescript

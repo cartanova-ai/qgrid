@@ -1,5 +1,13 @@
-import { generateText, isStepCount, Output, streamText, tool } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import {
+  experimental_decide as decide,
+  Experimental_DecisionRefusalError,
+  generateText,
+  isStepCount,
+  Output,
+  streamText,
+  tool,
+} from "ai";
+import { Experimental_DecisionMockModelV4, MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -93,6 +101,22 @@ function weatherModel() {
           },
   });
 }
+
+function decisionModel(provider = "google.decision", refuse = false) {
+  return new Experimental_DecisionMockModelV4({
+    provider,
+    modelId: "gemini-decision-1",
+    supportedQuestionTypes: ["boolean"],
+    doDecide: async () => ({
+      answers: { done: refuse ? { type: "refusal" } : { type: "boolean", probability: 0.9 } },
+      usage: { inputTokens: 120, outputTokens: 0 },
+      response: { modelId: "gemini-decision-1-001" },
+      warnings: [],
+    }),
+  });
+}
+
+const doneQuestion = { done: { type: "boolean", instructions: "Is the turn finished?" } } as const;
 
 // Never answers until aborted.
 function hangingModel() {
@@ -620,6 +644,95 @@ describe("createQgridLogger", () => {
     controller.abort();
     await generation;
     expect(server.finishes()).toHaveLength(1);
+  });
+
+  it("logs an external decision as one finished run", async () => {
+    const server = mockQgridServer();
+
+    await decide({
+      model: decisionModel(),
+      state: "Learner is saying: Yes, I do.",
+      questions: doneQuestion,
+      telemetry: createQgridLogger({ serverUrl: SERVER, projectName: "test" }),
+    });
+
+    await vi.waitFor(() => expect(server.finishes()).toHaveLength(1));
+    expect(server.createRuns()).toEqual([
+      {
+        userPrompt: "Learner is saying: Yes, I do.",
+        systemPrompt: JSON.stringify(doneQuestion),
+        modelName: "google/gemini-decision-1",
+        projectName: "test",
+      },
+    ]);
+    expect(server.steps()).toEqual([]);
+    expect(server.finishes()).toEqual([
+      expect.objectContaining({
+        requestLogId: 1,
+        status: "succeeded",
+        response: JSON.stringify({ done: { type: "boolean", probability: 0.9 } }),
+        tokenName: "external",
+        modelName: "google/gemini-decision-1-001",
+        requestedModelName: "google/gemini-decision-1",
+        totalInputTokens: 120,
+        totalOutputTokens: 0,
+      }),
+    ]);
+  });
+
+  it("returns a decision without waiting for the qgrid server", async () => {
+    let release = () => {};
+    const fetchMock = vi.fn(
+      (url: string) =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(url.endsWith("createRun") ? json({ requestLogId: 1 }) : json({ ok: true }));
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { answers } = await decide({
+      model: decisionModel(),
+      state: "Learner is saying: Yes, I do.",
+      questions: doneQuestion,
+      telemetry: createQgridLogger({ serverUrl: SERVER }),
+    });
+
+    expect(answers.done.probability).toBe(0.9);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    release();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  });
+
+  it("finishes a refused decision as an error run", async () => {
+    const server = mockQgridServer();
+
+    await expect(
+      decide({
+        model: decisionModel("google.decision", true),
+        state: "Learner is saying: Yes, I do.",
+        questions: doneQuestion,
+        telemetry: createQgridLogger({ serverUrl: SERVER }),
+      }),
+    ).rejects.toBeInstanceOf(Experimental_DecisionRefusalError);
+
+    await vi.waitFor(() => expect(server.finishes()).toHaveLength(1));
+    expect(server.finishes()[0]).toMatchObject({ status: "error", errorMessage: expect.any(String) });
+  });
+
+  it("does not log qgrid decisions or decisions with providerOptions.qgrid.logger false", async () => {
+    const server = mockQgridServer();
+    const telemetry = createQgridLogger({ serverUrl: SERVER });
+
+    await decide({ model: decisionModel("qgrid"), state: "s", questions: doneQuestion, telemetry });
+    await decide({
+      model: decisionModel(),
+      state: "s",
+      questions: doneQuestion,
+      providerOptions: { qgrid: { logger: false } },
+      telemetry,
+    });
+
+    expect(server.calls).toEqual([]);
   });
 
   it("uses the configured tokenName", async () => {
