@@ -85,6 +85,9 @@ type DecisionOutcome = Pick<
   "status" | "response" | "modelName" | "totalInputTokens" | "totalOutputTokens" | "errorMessage"
 >;
 
+// Bounds each background decision write so an unresponsive qgrid cannot pile up requests.
+const DECISION_LOG_TIMEOUT_MS = 5000;
+
 const DEFAULT_STALE_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 const STALE_RUN_GRACE_MS = 5000;
 
@@ -230,20 +233,28 @@ export function createQgridLogger(config: QgridLoggerConfig = {}): TelemetryOpti
     // AI SDK awaits every telemetry callback, so awaiting these writes would add qgrid round
     // trips to the decision itself.
     void (async () => {
-      const { requestLogId } = await createRun(serverUrl, {
-        userPrompt: call.userPrompt,
-        systemPrompt: call.systemPrompt,
-        modelName: call.requestedModelName,
-        projectName,
-      });
+      const { requestLogId } = await createRun(
+        serverUrl,
+        {
+          userPrompt: call.userPrompt,
+          systemPrompt: call.systemPrompt,
+          modelName: call.requestedModelName,
+          projectName,
+        },
+        AbortSignal.timeout(DECISION_LOG_TIMEOUT_MS),
+      );
 
-      await finishRun(serverUrl, {
-        ...outcome,
-        requestLogId,
-        tokenName: config.tokenName ?? "external",
-        requestedModelName: call.requestedModelName,
-        totalDurationMs,
-      });
+      await finishRun(
+        serverUrl,
+        {
+          ...outcome,
+          requestLogId,
+          tokenName: config.tokenName ?? "external",
+          requestedModelName: call.requestedModelName,
+          totalDurationMs,
+        },
+        AbortSignal.timeout(DECISION_LOG_TIMEOUT_MS),
+      );
     })().catch((e) => onLogError(e instanceof Error ? e : new Error(String(e))));
   };
 

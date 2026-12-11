@@ -23,8 +23,10 @@ const finishRunOutputSchema = z.object({ ok: z.boolean() });
 export async function createRun(
   serverUrl: string,
   body: CreateRunInput,
+  signal?: AbortSignal,
 ): Promise<{ requestLogId: number }> {
   const res = await fetch(`${serverUrl}/api/qgrid/createRun`, {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input: body }),
@@ -46,8 +48,13 @@ export async function appendStep(
   return appendStepOutputSchema.parse(await res.json());
 }
 
-export async function finishRun(serverUrl: string, body: FinishRunInput): Promise<{ ok: boolean }> {
+export async function finishRun(
+  serverUrl: string,
+  body: FinishRunInput,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean }> {
   const res = await fetch(`${serverUrl}/api/qgrid/finishRun`, {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input: body }),

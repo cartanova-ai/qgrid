@@ -703,6 +703,33 @@ describe("createQgridLogger", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   });
 
+  it("gives up a decision write that qgrid never answers", async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const errors: Error[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          }),
+      ),
+    );
+
+    await decide({
+      model: decisionModel(),
+      state: "Learner is saying: Yes, I do.",
+      questions: doneQuestion,
+      telemetry: createQgridLogger({ serverUrl: SERVER, onLogError: (e) => errors.push(e) }),
+    });
+    expect(timeout).toHaveBeenCalledWith(5000);
+    deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    timeout.mockRestore();
+
+    await vi.waitFor(() => expect(errors.map((e) => e.name)).toEqual(["TimeoutError"]));
+  });
+
   it("finishes a refused decision as an error run", async () => {
     const server = mockQgridServer();
 
