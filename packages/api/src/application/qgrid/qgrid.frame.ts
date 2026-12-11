@@ -2622,13 +2622,26 @@ class QgridFrameClass extends BaseFrameClass {
       pending.redirectUri,
     );
 
-    await TokenModel.replaceByAccount("anthropic", tokens.accountUuid, {
+    // 조직이 없으면 개인·팀을 가를 수 없어 저장하지 않는다. 빈 값으로 저장하면 조직 없는
+    // 다른 로그인과 같은 계정으로 묶여 서로를 지운다.
+    if (!tokens.organizationUuid) {
+      throw new BadRequestException(
+        SD("error.detail")("Anthropic login response did not include an organization"),
+      );
+    }
+
+    const identity = tokens.accountUuid
+      ? { accountUuid: tokens.accountUuid, organizationUuid: tokens.organizationUuid }
+      : undefined;
+
+    await TokenModel.replaceByAccount("anthropic", identity, {
       provider: "anthropic",
       credentials: {
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
         expiresAt: tokens.expiresAt ?? 0,
         accountUuid: tokens.accountUuid ?? "",
+        organizationUuid: tokens.organizationUuid,
       },
       name: pending.name,
     });
@@ -2638,7 +2651,8 @@ class QgridFrameClass extends BaseFrameClass {
 
   async completeOpenAILogin(code: string, pending: PendingOAuth): Promise<void> {
     const creds = await exchangeOpenAICode(code, pending.codeVerifier, pending.redirectUri);
-    await TokenModel.replaceByAccount("openai", creds.accountId, {
+    const identity = creds.accountId ? { accountId: creds.accountId } : undefined;
+    await TokenModel.replaceByAccount("openai", identity, {
       provider: "openai",
       credentials: creds,
       name: pending.name,
@@ -2672,7 +2686,8 @@ class QgridFrameClass extends BaseFrameClass {
       throw new BadRequestException(SD("qgrid.grokNotOAuthToken"));
     }
 
-    await TokenModel.replaceByAccount("grok", parsed.data.userId, {
+    const identity = parsed.data.userId ? { userId: parsed.data.userId } : undefined;
+    await TokenModel.replaceByAccount("grok", identity, {
       provider: "grok",
       credentials: parsed.data,
       name,

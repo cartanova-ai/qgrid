@@ -12,7 +12,9 @@ const {
   tokenDelMock,
   findByAccountMock,
   notifyMock,
+  replaceIdentityMock,
 } = vi.hoisted(() => ({
+  replaceIdentityMock: vi.fn(),
   exchangeMock: vi.fn(),
   openAIExchangeMock: vi.fn(),
   relayStartMock: vi.fn(async () => "http://localhost:1455/auth/callback"),
@@ -62,10 +64,11 @@ vi.mock("../token/token.model", () => ({
     // 실제 구현과 같은 순서(dedup → save)로 동작시켜 저장 payload 검증이 유지되게 한다.
     replaceByAccount: async (
       _provider: string,
-      accountId: string | undefined,
+      identity: Record<string, string> | undefined,
       saveParams: unknown,
     ) => {
-      if (accountId) {
+      replaceIdentityMock(identity);
+      if (identity) {
         const olds = (await findByAccountMock()) as unknown as { id: number; active: boolean }[];
         if (olds.length > 0) await tokenDelMock();
       }
@@ -151,6 +154,7 @@ describe("QgridFrame.oauthComplete code flow", () => {
     exchangeMock.mockReset();
     tokenSaveMock.mockClear();
     findByAccountMock.mockClear().mockResolvedValue([]);
+    replaceIdentityMock.mockClear();
   });
 
   it("exchanges a pasted code#state against the stored pending state and saves the token", async () => {
@@ -164,6 +168,7 @@ describe("QgridFrame.oauthComplete code flow", () => {
       expiresAt: 123,
       scope: "user:inference",
       accountUuid: "acc-1",
+      organizationUuid: "org-1",
     });
 
     await expect(QgridFrame.oauthComplete(`  the-code#${state} `)).resolves.toEqual({
@@ -181,9 +186,35 @@ describe("QgridFrame.oauthComplete code flow", () => {
       expect.objectContaining({
         provider: "anthropic",
         name: "test-token-2",
-        credentials: expect.objectContaining({ accessToken: "at", accountUuid: "acc-1" }),
+        credentials: expect.objectContaining({
+          accessToken: "at",
+          accountUuid: "acc-1",
+          organizationUuid: "org-1",
+        }),
       }),
     ]);
+    // 같은 사람이라도 조직이 다르면 다른 토큰이다: dedup 은 계정과 조직을 함께 본다.
+    expect(replaceIdentityMock).toHaveBeenCalledWith({
+      accountUuid: "acc-1",
+      organizationUuid: "org-1",
+    });
+  });
+
+  it("refuses to save an Anthropic login whose response has no organization", async () => {
+    mockHttpContext({ origin: "https://qgrid.example.com" });
+    const { authUrl } = await QgridFrame.oauthStart("no-org-token");
+    const state = authUrlParam(authUrl, "state")!;
+
+    exchangeMock.mockResolvedValueOnce({
+      accessToken: "at",
+      refreshToken: "rt",
+      expiresAt: 123,
+      scope: "user:inference",
+      accountUuid: "acc-1",
+    });
+
+    await expect(QgridFrame.oauthComplete(`the-code#${state}`)).rejects.toThrow(/organization/);
+    expect(tokenSaveMock).not.toHaveBeenCalled();
   });
 
   it("rejects input without a #state part", async () => {

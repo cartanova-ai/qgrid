@@ -32,6 +32,7 @@ describe("TokenLeaseModel", () => {
           refreshToken: `sk-ant-ort01-lease-test-${suffix}`,
           expiresAt: Date.now() + 6 * 60 * 60 * 1000,
           accountUuid: `acc-${suffix}`,
+          organizationUuid: `org-${suffix}`,
         },
       },
     ]);

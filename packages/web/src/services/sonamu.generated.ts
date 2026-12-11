@@ -41,6 +41,7 @@ const TokenCredentials = z.union([
     refreshToken: z.string(),
     expiresAt: z.number(),
     accountUuid: z.string(),
+    organizationUuid: z.string(),
   }),
   z.object({
     accessToken: z.string(),

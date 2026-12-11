@@ -27,6 +27,7 @@ const token = {
     refreshToken: "rt-current",
     expiresAt: 0,
     accountUuid: "acc-1",
+    organizationUuid: "org-1",
   },
 };
 

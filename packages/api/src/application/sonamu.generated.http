@@ -633,7 +633,8 @@ Content-Type: application/json
     "accessToken": "ACCESSTOKEN",
     "refreshToken": "REFRESHTOKEN",
     "expiresAt": 0,
-    "accountUuid": "ACCOUNTUUID"
+    "accountUuid": "ACCOUNTUUID",
+    "organizationUuid": "ORGANIZATIONUUID"
   },
   "name": "NAME"
 }

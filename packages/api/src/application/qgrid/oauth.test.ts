@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchUsageWithMeta, invalidateAnthropicQuotaUsage } from "./oauth";
+import { exchangeCodeForTokens, fetchUsageWithMeta, invalidateAnthropicQuotaUsage } from "./oauth";
 
 describe("Anthropic usage cache", () => {
   afterEach(() => {
@@ -24,5 +24,53 @@ describe("Anthropic usage cache", () => {
     invalidateAnthropicQuotaUsage(accessToken);
     await fetchUsageWithMeta(accessToken);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("exchangeCodeForTokens", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // 2026-12-11 팀 조직으로 로그인해 받은 실제 응답의 모양(값은 가짜).
+  const exchangeResponse = {
+    token_type: "Bearer",
+    access_token: "sk-ant-oat01-exchange",
+    expires_in: 28800,
+    refresh_token: "sk-ant-ort01-exchange",
+    scope: "user:file_upload user:inference user:mcp_servers user:profile user:sessions:claude_code",
+    token_uuid: "00000000-0000-0000-0000-000000000000",
+    refresh_token_expires_in: 2338337,
+    organization: { uuid: "org-team", name: "Team" },
+    account: { uuid: "acc-person", email_address: "person@example.com" },
+  };
+
+  function stubExchange(body: unknown) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+  }
+
+  it("reads the login organization separately from the person's account", async () => {
+    stubExchange(exchangeResponse);
+
+    await expect(exchangeCodeForTokens("code", "verifier", "state", "uri")).resolves.toMatchObject({
+      accountUuid: "acc-person",
+      organizationUuid: "org-team",
+    });
+  });
+
+  it("leaves the organization empty when the response omits it", async () => {
+    const { organization: _organization, ...withoutOrganization } = exchangeResponse;
+    stubExchange(withoutOrganization);
+
+    const tokens = await exchangeCodeForTokens("code", "verifier", "state", "uri");
+    expect(tokens.organizationUuid).toBeUndefined();
   });
 });

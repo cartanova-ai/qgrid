@@ -55,6 +55,7 @@ function creds(expiresInMs = 3_600_000, accountUuid = "acc-1"): AnthropicCredent
     refreshToken: "sk-ant-ort01-test",
     expiresAt: Date.now() + expiresInMs,
     accountUuid,
+    organizationUuid: "org-1",
   };
 }
 

@@ -30,16 +30,22 @@ export type TokenUpdateFields = {
   keepalive_enabled?: boolean;
 };
 
-// provider 별로 같은 계정을 식별하는 credentials JSONB 키. 재로그인 dedup 과 계정 조회가 함께 쓴다.
+// provider 별로 같은 계정을 식별하는 credentials JSONB 키들. 모든 키가 같아야 같은 계정이다.
+// 재로그인 dedup 과 계정 조회가 함께 쓴다.
 export const TOKEN_IDENTITY_KEYS = {
-  anthropic: "accountUuid",
-  openai: "accountId",
-  grok: "userId",
+  // Anthropic 의 account 는 사람 단위라 개인·팀 조직이 같은 값을 쓴다. 조직까지 맞아야 같은 계정이다.
+  anthropic: ["accountUuid", "organizationUuid"],
+  // ChatGPT 의 account 는 이미 워크스페이스 단위다(사람은 chatgpt_user_id).
+  openai: ["accountId"],
+  grok: ["userId"],
   // `agy` 가 계정 식별자를 주지 않아 로그인 위치(HOME 슬롯)를 키로 둔다. 호스트 로그인 행은 슬롯이 없다.
-  antigravity: "slot",
-} as const satisfies Record<ProviderId, string>;
+  antigravity: ["slot"],
+} as const satisfies Record<ProviderId, readonly string[]>;
 
-export type TokenIdentityKey = (typeof TOKEN_IDENTITY_KEYS)[ProviderId];
+export type TokenIdentityKey = (typeof TOKEN_IDENTITY_KEYS)[ProviderId][number];
+
+/** 식별 키 → 값. 키 목록은 provider 의 TOKEN_IDENTITY_KEYS 와 정확히 같아야 한다. */
+export type TokenIdentity = Readonly<Record<string, string>>;
 
 export class UnknownTokenProviderError extends Error {
   readonly provider: string;
@@ -51,10 +57,32 @@ export class UnknownTokenProviderError extends Error {
   }
 }
 
-export function tokenIdentityKey(provider: string): TokenIdentityKey {
+export function tokenIdentityKeys(provider: string): readonly TokenIdentityKey[] {
   if (!isProviderId(provider)) throw new UnknownTokenProviderError(provider);
 
   return TOKEN_IDENTITY_KEYS[provider];
+}
+
+/**
+ * identity 를 provider 의 키 순서대로 [키, 값] 쌍으로 펼친다. SQL 에 들어가는 키는 상수에서만
+ * 오고, 키가 빠지거나 남거나 값이 비면 호출부 버그라 던진다(빈 값으로 매칭하면 dedup 이 엉뚱한 행을 지운다).
+ */
+function identityPairs(provider: string, identity: TokenIdentity): [TokenIdentityKey, string][] {
+  const keys = tokenIdentityKeys(provider);
+  const known = new Set<string>(keys);
+  const extra = Object.keys(identity).filter((key) => !known.has(key));
+
+  if (extra.length > 0) {
+    throw new Error(`${provider} identity has unknown keys: ${extra.join(", ")}`);
+  }
+
+  return keys.map((key) => {
+    const value = identity[key];
+
+    if (!value) throw new Error(`${provider} identity is missing ${key}`);
+
+    return [key, value];
+  });
 }
 
 function applyCreateDefaults(sp: TokenSaveParams): TokenSaveParams {
@@ -149,12 +177,14 @@ class TokenModelClass extends BaseModelClass<
   async findByAccountIdentifier<T extends TokenSubsetKey>(
     subset: T,
     provider: string,
-    accountId: string,
+    identity: TokenIdentity,
   ): Promise<TokenSubsetMapping[T][]> {
     const { qb } = this.getSubsetQueries(subset);
-    const jsonKey = tokenIdentityKey(provider);
     qb.where("tokens.provider", provider);
-    qb.whereRaw(`tokens.credentials->>'${jsonKey}' = ?`, [accountId]);
+
+    for (const [key, value] of identityPairs(provider, identity)) {
+      qb.whereRaw(`tokens.credentials->>'${key}' = ?`, [value]);
+    }
 
     const result = await this.executeSubsetQuery({
       subset,
@@ -313,15 +343,15 @@ class TokenModelClass extends BaseModelClass<
    */
   async replaceByAccount(
     provider: string,
-    accountId: string | undefined,
+    identity: TokenIdentity | undefined,
     saveParams: TokenSaveParams,
   ): Promise<void> {
-    const jsonKey = tokenIdentityKey(provider);
+    const pairs = identity ? identityPairs(provider, identity) : undefined;
     await this.getPuri("w").transaction(async (trx) => {
       let replacement = saveParams;
 
-      if (accountId) {
-        const oldEntries = await trx
+      if (pairs) {
+        const query = trx
           .from("tokens")
           .select({
             id: "id",
@@ -330,10 +360,13 @@ class TokenModelClass extends BaseModelClass<
             ord: "ord",
             keepalive_enabled: "keepalive_enabled",
           })
-          .where("provider", provider)
-          .whereRaw(`credentials->>'${jsonKey}' = ?`, [accountId])
-          .orderBy("id", "asc")
-          .forUpdate();
+          .where("provider", provider);
+
+        for (const [key, value] of pairs) {
+          query.whereRaw(`credentials->>'${key}' = ?`, [value]);
+        }
+
+        const oldEntries = await query.orderBy("id", "asc").forUpdate();
 
         const first = oldEntries[0];
 
