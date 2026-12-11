@@ -37,10 +37,9 @@ export interface ModelCosts {
 // ── OpenAI ─────────────────────────────────────────────────────────
 //
 // Standard pricing re-verified 2026-11-23 for every OpenAI row below (변동 없음): https://developers.openai.com/api/docs/pricing
-// 신모델 출시마다 단가가 바뀌므로(5.2→5.4→5.5) 모델 추가 시 반드시 공식 페이지 재확인해야함
+// 신모델 출시마다 단가가 바뀌므로 모델 추가 시 반드시 공식 페이지 재확인해야함
 
-// GPT-5.4에서 처음 도입된 long-context 할증 (5.2/5.3-codex는 해당 없음, 5.4-mini/nano는 공식 표에서 long-context 단가 없음)
-// 272K 초과 시 input 2x / cached 2x / output 1.5x — 초과분만이 아닌 세션 전체에 적용됨
+// OpenAI long-context 할증: 272K 초과 시 input 2x / cached 2x / output 1.5x — 초과분만이 아닌 세션 전체에 적용됨
 // @see https://developers.openai.com/api/docs/models/gpt-5.5 ("prompts with >272K input tokens")
 const LONG_CONTEXT_272K: NonNullable<ModelCosts["longContext"]> = {
   threshold: 272_000,
@@ -164,28 +163,6 @@ const OPENAI_COSTS = new Map<string, OpenAIModelSpec>(
       cacheCreationInputTokens: 0.25,
       longContext: LONG_CONTEXT_272K,
     },
-    // https://openai.com/index/introducing-gpt-5-5/ (2026-04 출시)
-    "gpt-5.5": {
-      inputTokens: 5,
-      outputTokens: 30,
-      cachedInputTokens: 0.5,
-      longContext: LONG_CONTEXT_272K,
-    },
-    // 아래 gpt-5.4 / gpt-5.4-mini / gpt-5.3-codex / gpt-5.2 는 qgrid 가 쓰는 ChatGPT 구독 Codex 경로에서
-    // 더 이상 제공되지 않는다(5.4 계열은 2026-08-31 retired, 대체 gpt-5.6-terra / gpt-5.6-luna).
-    // 과거 request log 재산정(cost_source 없는 legacy 행)에 필요하므로 단가 행은 유지한다.
-    // https://openai.com/index/introducing-gpt-5-4/ (2026-03 출시)
-    "gpt-5.4": {
-      inputTokens: 2.5,
-      outputTokens: 15,
-      cachedInputTokens: 0.25,
-      longContext: LONG_CONTEXT_272K,
-    },
-    "gpt-5.4-mini": { inputTokens: 0.75, outputTokens: 4.5, cachedInputTokens: 0.075 },
-    // gpt-5.2와 동일 단가 (cached = input의 10%)
-    "gpt-5.3-codex": { inputTokens: 1.75, outputTokens: 14, cachedInputTokens: 0.175 },
-    // https://openai.com/index/introducing-gpt-5-2/ (cached input 90% 할인 명시)
-    "gpt-5.2": { inputTokens: 1.75, outputTokens: 14, cachedInputTokens: 0.175 },
   }),
 );
 
@@ -227,16 +204,8 @@ const ANTHROPIC_COSTS = new Map<string, ModelCosts>(
     "claude-fable-5-1": anthropicCosts(10, 50, { cachedInputTokens: 0.25 }),
     "claude-fable-5": anthropicCosts(10, 50),
     sonnet: anthropicCosts(3, 15),
-    "claude-3-5-haiku": anthropicCosts(0.8, 4),
     "claude-haiku-4-5": anthropicCosts(1, 5),
-    "claude-3-5-sonnet": anthropicCosts(3, 15),
-    "claude-3-7-sonnet": anthropicCosts(3, 15),
-    "claude-sonnet-4": anthropicCosts(3, 15),
-    "claude-sonnet-4-5": anthropicCosts(3, 15),
     "claude-sonnet-4-6": anthropicCosts(3, 15),
-    "claude-sonnet-4-7": anthropicCosts(3, 15),
-    "claude-opus-4": anthropicCosts(15, 75),
-    "claude-opus-4-1": anthropicCosts(15, 75),
     "claude-opus-4-5": anthropicCosts(5, 25),
     "claude-opus-4-6": anthropicCosts(5, 25),
     "claude-opus-4-7": anthropicCosts(5, 25),
@@ -268,9 +237,7 @@ const ANTHROPIC_COSTS = new Map<string, ModelCosts>(
   }),
 );
 
-// gpt-5.3-codex-spark 는 research preview 로 공식 token 단가가 아직 final 이 아니다.
-// 지원 타입은 유지하되, 공식 단가가 공개될 때까지 아래 generic estimate 로 계산한다.
-// @see https://help.openai.com/en/articles/20001106-codex-rate-card
+// 가격표에 없는 모델의 추정 단가.
 const DEFAULT_COSTS: ModelCosts = { inputTokens: 3, outputTokens: 15, cachedInputTokens: 0.3 };
 
 // -- Grok (xAI) --

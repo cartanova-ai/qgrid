@@ -246,8 +246,8 @@ Thinking 비활성화 정책 스냅샷(2026-10-10, Claude Code 조사 기준 2.1
 
 | Provider | 현재 정책에서 off를 허용하는 모델 ID |
 | --- | --- |
-| OpenAI | `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5` |
-| Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-haiku-4-5`, `claude-sonnet-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5` |
+| OpenAI | `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` |
+| Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-haiku-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5` |
 
 위 ID에 평소처럼 `openai/` 또는 `anthropic/` prefix를 붙입니다. 백엔드가 명시적으로 거부한 모델은 `gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5`, `claude-fable-5-1`, `claude-opus-5-5`입니다. Haiku 5.5와 Sonnet 5.5의 네이티브 전달은 Claude Code 2.1.295에서 검증했습니다. off 요청에서 서버는 CLI 버전을 확인하며 2.1.295 미만이거나 확인할 수 없으면 입력 오류를 반환합니다. 나머지 모델도 off 미확인으로 구분하며 모델 접근 실패를 thinking 강제의 근거로 보지 않습니다. 이 제한은 명시적 false에만 적용됩니다.
 
@@ -792,24 +792,13 @@ type QgridSupportedModel =
   | "openai/gpt-5.6-sol"
   | "openai/gpt-5.6-terra"
   | "openai/gpt-5.6-luna"
-  | "openai/gpt-5.5"
-  | "openai/gpt-5.4"
-  | "openai/gpt-5.2"
-  | "openai/gpt-5.4-mini"
-  | "openai/gpt-5.3-codex"
-  | "openai/gpt-5.3-codex-spark"
   // Anthropic
   | "anthropic/claude-fable-5-2"
   | "anthropic/claude-fable-5-1"
   | "anthropic/claude-fable-5"
   | "anthropic/claude-haiku-4-5"
-  | "anthropic/claude-sonnet-4"
-  | "anthropic/claude-sonnet-4-5"
   | "anthropic/claude-sonnet-4-6"
-  | "anthropic/claude-sonnet-4-7"
   | "anthropic/claude-sonnet-5"
-  | "anthropic/claude-opus-4"
-  | "anthropic/claude-opus-4-1"
   | "anthropic/claude-opus-4-5"
   | "anthropic/claude-opus-4-6"
   | "anthropic/claude-opus-4-7"
@@ -834,7 +823,7 @@ type QgridSupportedModel =
 400으로 실패하므로, `tokenName`으로 그 모델을 포함한 플랜의 계정을 지정하세요. Enterprise 전용 모델(Argon,
 Gemini 3.x Flash, Gemini 3.1 Pro)은 나열하지 않습니다.
 
-`openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.2`, `openai/gpt-5.3-codex`는 하위 호환을 위해 타입에 남아 있지만, qgrid가 사용하는 ChatGPT 구독 Codex 경로에서는 더 이상 제공되지 않습니다. `gpt-5.4`와 `gpt-5.4-mini`는 2026-08-31에 retire되었고(대체: `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`), `gpt-5.2`와 `gpt-5.3-codex`는 그보다 먼저 해당 경로에서 제거되었습니다. 이 id로 요청하면 백엔드에서 실패합니다. 서버의 서비스 목록(대시보드 모델 선택)에는 다음 id도 없습니다: `openai/gpt-5.5`(Codex/ChatGPT 경로에서 은퇴(2026-10-14로 예고됐고, 2026-11-13 실요청이 ChatGPT 계정에서 거부됨)), `openai/gpt-5.3-codex-spark`(ChatGPT 계정에서 거부됨, 2026-09-29 확인), `anthropic/claude-opus-4`와 `anthropic/claude-sonnet-4`(2026-06-15 retire), `anthropic/claude-opus-4-1`(2026-08-05 retire, Claude Code가 Opus 5.5로 대체 서빙), `anthropic/claude-sonnet-4-5`(deprecated, 2026-11-30 retire 예정), `anthropic/claude-sonnet-4-7`(Anthropic 카탈로그에 없음). Grok 텍스트 id(`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`)는 별도 타입 `QgridGrokModel`입니다. [Grok 사용](#grok-사용)을 참고하세요.
+SDK 3.3.0에서 구독 경로가 더 이상 제공하지 않는 id를 타입에서 뺐습니다: `openai/gpt-5.5`(대체 `openai/gpt-6.1-sol` 또는 `openai/gpt-6-luna`), `openai/gpt-5.4`와 `openai/gpt-5.4-mini`(대체 `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`), `openai/gpt-5.3-codex`, `openai/gpt-5.3-codex-spark`, `openai/gpt-5.2`, `anthropic/claude-sonnet-4-5`(대체 `anthropic/claude-sonnet-5-5`), `anthropic/claude-sonnet-4`, `anthropic/claude-opus-4-1`, `anthropic/claude-opus-4`, 그리고 Anthropic 카탈로그에 없던 `anthropic/claude-sonnet-4-7`. 이 id로 보낸 요청은 이미 백엔드에서 실패하고 있었습니다. Grok 텍스트 id(`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`)는 별도 타입 `QgridGrokModel`입니다. [Grok 사용](#grok-사용)을 참고하세요.
 
 ### GPT-6 사양
 
@@ -848,8 +837,7 @@ Gemini 3.x Flash, Gemini 3.1 Pro)은 나열하지 않습니다.
 | `openai/gpt-6-sol` | 272K | 128K | $2 / $0.20 / $2.50 / $10 |
 | `openai/gpt-6-luna` | 272K | 128K | $0.10 / $0.01 / $0.125 / $0.50 |
 
-2026-09-23에 조회한 Codex 카탈로그는 Astra, Sol, Luna 모두 272K context window를 제공합니다. Astra와 Sol은 `ultra`까지, Luna는 `max`까지 reasoning effort를 지원합니다. 백엔드 기본값은 세 모델 모두 `medium`이며, qgrid SDK의 기본값은 기존대로 `low`이니 다른 깊이가 필요하면 effort를 명시하세요. [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra), [Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)의 공개 API 문서는 별도로 1.05M context, 최대 입력 922K, 최대 출력 128K와 `max`까지의 effort를 명시하며 `ultra`는 포함하지 않습니다. 이 공개 API 한도를 구독 경로의 한도로 간주하지 않습니다. Qgrid 비용 추정에는 [표준 API 단가](https://developers.openai.com/api/docs/pricing)를 사용합니다. Cache write는 uncached input 단가의 1.25x이며, 입력이 272K tokens를 넘으면 요청 전체에 input/cache 2x, output 1.5x 단가가 적용됩니다. GPT-6 Sol과 Luna(2026-09-22 출시)는 GPT-5.6 Sol/Luna의 절반 단가이며, 기존 모델 단가는 2026-09-23에 재확인했고 변동이 없습니다. [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol)(2026-09-29 출시)은 GPT-6 Sol과 단가가 같고 cached input만 $0.10입니다. 2026-09-30에 조회한 Codex 카탈로그는 272K context window, `ultra`까지의 effort, 백엔드 기본값 `low`를 명시하며, 같은 날 qgrid 요청 형태로 라이브 생성에 성공했습니다. [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)(2026-10-26 출시)는 GPT-6.1 Sol의 정확히 절반 단가($1 / $0.05 / $1.25 / $5)이며 272K 할증 배율은 같습니다. 2026-10-27에 조회한 Codex 카탈로그는 500K context window, `ultra`까지의 effort, 백엔드 기본값 `low`를 명시하며, 같은 날 qgrid 경로로 라이브 생성, structured output, thinking off에 성공했습니다. 같은 카탈로그에서 GPT-6.1 Sol의 context window도 500K로 바뀌었습니다. `openai/gpt-5.5`는 Codex/ChatGPT 경로에서 은퇴(2026-10-14로 예고됐고, 2026-11-13 실요청이 ChatGPT 계정에서 거부됨)했으므로 `openai/gpt-6.1-sol` 또는 `openai/gpt-6-luna`로 옮기세요.
-
+2026-09-23에 조회한 Codex 카탈로그는 Astra, Sol, Luna 모두 272K context window를 제공합니다. Astra와 Sol은 `ultra`까지, Luna는 `max`까지 reasoning effort를 지원합니다. 백엔드 기본값은 세 모델 모두 `medium`이며, qgrid SDK의 기본값은 기존대로 `low`이니 다른 깊이가 필요하면 effort를 명시하세요. [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra), [Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)의 공개 API 문서는 별도로 1.05M context, 최대 입력 922K, 최대 출력 128K와 `max`까지의 effort를 명시하며 `ultra`는 포함하지 않습니다. 이 공개 API 한도를 구독 경로의 한도로 간주하지 않습니다. Qgrid 비용 추정에는 [표준 API 단가](https://developers.openai.com/api/docs/pricing)를 사용합니다. Cache write는 uncached input 단가의 1.25x이며, 입력이 272K tokens를 넘으면 요청 전체에 input/cache 2x, output 1.5x 단가가 적용됩니다. GPT-6 Sol과 Luna(2026-09-22 출시)는 GPT-5.6 Sol/Luna의 절반 단가이며, 기존 모델 단가는 2026-09-23에 재확인했고 변동이 없습니다. [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol)(2026-09-29 출시)은 GPT-6 Sol과 단가가 같고 cached input만 $0.10입니다. 2026-09-30에 조회한 Codex 카탈로그는 272K context window, `ultra`까지의 effort, 백엔드 기본값 `low`를 명시하며, 같은 날 qgrid 요청 형태로 라이브 생성에 성공했습니다. [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)(2026-10-26 출시)는 GPT-6.1 Sol의 정확히 절반 단가($1 / $0.05 / $1.25 / $5)이며 272K 할증 배율은 같습니다. 2026-10-27에 조회한 Codex 카탈로그는 500K context window, `ultra`까지의 effort, 백엔드 기본값 `low`를 명시하며, 같은 날 qgrid 경로로 라이브 생성, structured output, thinking off에 성공했습니다. 같은 카탈로그에서 GPT-6.1 Sol의 context window도 500K로 바뀌었습니다.
 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)와 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)은 2026-11-17에 출시됐습니다. Astra는 GPT-6 Astra보다 input, output, cache write 단가가 20% 낮고 cached input은 $0.40입니다. Sol은 GPT-6.1 Sol과 단가가 같습니다. 두 모델 모두 272K 할증 배율과 Fast 2x 단가가 같습니다. 2026-11-18에 조회한 Codex 카탈로그는 Astra 272K, Sol 500K context window와 `ultra`까지의 effort, 백엔드 기본값 `low`를 명시합니다. 같은 날 로컬 qgrid 서버로 두 모델의 `low`, `ultra`, structured output 생성에 성공했습니다. thinking off는 두 모델 모두 미확인이며, 공개 모델 문서는 API가 effort `none`을 거부한다고 명시합니다.
 
 ### GPT-5.6 사양
@@ -880,7 +868,6 @@ Qgrid 비용 추정에는 [표준 API 단가](https://developers.openai.com/api/
 
 Claude Code는 Fable의 safety refusal을 다른 Opus 모델로 자동 재시도할 수 있습니다. 현재 CLI는 refusal 카테고리에 따라 Opus 5 또는 Opus 4.8을 고릅니다. 이 경우 AI SDK 응답의 `response.modelId`와 `providerMetadata.qgrid.model`은 실제 serving 모델인 Opus를 가리킵니다. `providerMetadata.qgrid.requestedModel`은 Fable로 유지되고, `providerMetadata.qgrid.modelFallbacks`에 refusal fallback 이력이 담깁니다. 같은 metadata에서 `costSource`와 5분/1시간 cache-write 토큰 분해도 확인할 수 있습니다.
 
-`openai/gpt-5.3-codex-spark`는 token 단가가 공개되지 않았고, 구독 경로가 ChatGPT 계정에서 거부합니다(2026-09-29 확인). 요청이 서빙되는 경우에도 qgrid는 공식 단가가 아닌 generic fallback 추정치를 보고합니다.
 
 ## 설정
 

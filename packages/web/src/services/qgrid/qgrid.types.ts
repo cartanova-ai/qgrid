@@ -11,20 +11,7 @@ import { z } from "zod";
 // dispatcher 는 provider prefix 없는 모델을 라우팅하지 못하므로 항상 접두사를 포함한다.
 // ai-sdk 의 QgridSupportedModel union 중 실제로 서비스되는 모델만 provider 별로 최신순 나열한다.
 // sonamu sync 로 web 에 내려가 대시보드 채팅과 GPT-Live 위임 모델 선택이 쓰고, liveCall 이 위임 모델을
-// 이 목록으로 검사한다. ai-sdk 와 공유하지 않으므로 모델을 추가할 때 ai-sdk union 도 함께 갱신한다.
-// union 에는 남아 있지만 여기서 제외한 항목:
-//  - `gpt-5.4`, `gpt-5.4-mini`: qgrid 가 쓰는 ChatGPT 구독 Codex 경로에서 2026-08-31 retired
-//    (대체 gpt-5.6-terra / gpt-5.6-luna).
-//  - `gpt-5.2`, `gpt-5.3-codex`: 같은 경로에서 이미 제공 종료.
-//  - `gpt-5.3-codex-spark`: 같은 경로에서 400("not supported when using Codex with a ChatGPT account"),
-//    Codex 카탈로그에서도 빠짐(2026-09-29 확인).
-//  - `gpt-5.5`: Codex/ChatGPT 경로에서 은퇴(2026-10-14 예고, 2026-11-13 실요청이
-//    "not supported when using Codex with a ChatGPT account"로 거부).
-//    대체 gpt-6.1-sol / gpt-6-luna.
-//  - `claude-opus-4`, `claude-sonnet-4`: 2026-06-15 retired, Claude Code 에서 모델 오류.
-//  - `claude-opus-4-1`: 2026-08-05 retired, Claude Code 가 claude-opus-5-5 로 대체 서빙.
-//  - `claude-sonnet-4-5`: 2026-09-30 deprecated, 2026-11-30 retirement 예정(대체 claude-sonnet-5-5).
-//  - `claude-sonnet-4-7`: 공식 카탈로그에 없는 유령 항목.
+// 이 목록으로 검사한다. ai-sdk 와 공유하지 않으므로 모델을 추가하거나 퇴역시킬 때 ai-sdk union 도 함께 갱신한다.
 export const QGRID_MODEL_GROUPS: { label: string; models: string[] }[] = [
   {
     label: "OpenAI",

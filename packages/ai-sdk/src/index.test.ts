@@ -138,7 +138,7 @@ describe("qgrid AI SDK provider", () => {
         : new Response(body);
     }));
     const caller = new AbortController();
-    const result = await qgrid("openai/gpt-5.5").doStream({
+    const result = await qgrid("openai/gpt-6-luna").doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
       abortSignal: caller.signal,
     });
@@ -164,11 +164,11 @@ describe("qgrid AI SDK provider", () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
       lastArgs = JSON.parse(String(init?.body)).args;
       return Response.json({
-        text: "ok", model: "gpt-5.5", usage, durationMs: 1, costUsd: 0,
+        text: "ok", model: "gpt-6-luna", usage, durationMs: 1, costUsd: 0,
         runContext: { threadCoord: { threadId: lastArgs.cacheAffinityKey, workerId: 1, epoch: -1 } },
       });
     }));
-    const model = qgrid("openai/gpt-5.5");
+    const model = qgrid("openai/gpt-6-luna");
     const generate = (id: number) => model.doGenerate({
       prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
       providerOptions: { qgrid: { sessionKey: `bounded-cache-${id}` } },
@@ -307,7 +307,7 @@ describe("qgrid AI SDK provider", () => {
           return new Response(
             JSON.stringify({
               text: "ok",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 50,
               costUsd: 0.001,
@@ -319,7 +319,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    await qgrid("openai/gpt-5.5").doGenerate({
+    await qgrid("openai/gpt-6-luna").doGenerate({
       prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
     } as never);
 
@@ -341,7 +341,7 @@ describe("qgrid AI SDK provider", () => {
           return new Response(
             JSON.stringify({
               text: "ok",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 50,
               costUsd: 0.001,
@@ -353,7 +353,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    const result = await qgrid("openai/gpt-5.5", { defaultEffort: "low" }).doGenerate({
+    const result = await qgrid("openai/gpt-6-luna", { defaultEffort: "low" }).doGenerate({
       prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
       providerOptions: {
         qgrid: {
@@ -395,7 +395,7 @@ describe("qgrid AI SDK provider", () => {
         return new Response(
           JSON.stringify({
             text: "ok",
-            model: "claude-sonnet-4-7",
+            model: "claude-sonnet-5-5",
             usage,
             durationMs: 310_000,
             costUsd: 0.01,
@@ -407,7 +407,7 @@ describe("qgrid AI SDK provider", () => {
     );
     const { serverUrl, server } = await serveStubbedFetch();
 
-    const result = await qgrid("anthropic/claude-sonnet-4-7", { serverUrl }).doGenerate({
+    const result = await qgrid("anthropic/claude-sonnet-5-5", { serverUrl }).doGenerate({
       prompt: [{ role: "user", content: [{ type: "text", text: "slow request" }] }],
       providerOptions: { qgrid: { timeoutMs: 600_000 } },
     } as never);
@@ -452,7 +452,7 @@ describe("qgrid AI SDK provider", () => {
     await new Promise<void>((resolve) => closed.close(() => resolve()));
 
     await expect(
-      qgrid("anthropic/claude-sonnet-4-7", { serverUrl }).doGenerate({
+      qgrid("anthropic/claude-sonnet-5-5", { serverUrl }).doGenerate({
         prompt: [{ role: "user", content: [{ type: "text", text: "request" }] }],
       } as never),
     ).rejects.toThrow(`qgrid query transport failed: connection refused by ${serverUrl} (ECONNREFUSED)`);
@@ -478,7 +478,7 @@ describe("qgrid AI SDK provider", () => {
                 },
               ],
               finishReason: "tool-calls",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 100,
               costUsd: 0.01,
@@ -491,7 +491,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    const result = await qgrid("openai/gpt-5.5").doGenerate({
+    const result = await qgrid("openai/gpt-6-luna").doGenerate({
       prompt: [{ role: "user", content: [{ type: "text", text: "weather" }] }],
       tools: [tool()],
     } as never);
@@ -620,7 +620,7 @@ describe("qgrid AI SDK provider", () => {
                   },
                 ],
                 finishReason: "tool-calls",
-                model: "gpt-5.5",
+                model: "gpt-6-luna",
                 usage,
                 durationMs: 100,
                 costUsd: 0.01,
@@ -635,7 +635,7 @@ describe("qgrid AI SDK provider", () => {
               text: '{"result":"Seoul is 22°C"}',
               content: [{ type: "text", text: '{"result":"Seoul is 22°C"}' }],
               finishReason: "stop",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 80,
               costUsd: 0.005,
@@ -647,7 +647,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    const model = qgrid("openai/gpt-5.5", { defaultEffort: "high" });
+    const model = qgrid("openai/gpt-6-luna", { defaultEffort: "high" });
     const providerOptions = { qgrid: { thinking: false, effort: "high" } };
 
     // 턴 1: tool-calls
@@ -710,7 +710,7 @@ describe("qgrid AI SDK provider", () => {
                 text: `done ${toolCallId}`,
                 content: [{ type: "text", text: `done ${toolCallId}` }],
                 finishReason: "stop",
-                model: "gpt-5.5",
+                model: "gpt-6-luna",
                 usage,
                 durationMs: 80,
                 costUsd: 0.005,
@@ -733,7 +733,7 @@ describe("qgrid AI SDK provider", () => {
                 },
               ],
               finishReason: "tool-calls",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 100,
               costUsd: 0.01,
@@ -745,7 +745,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    const model = qgrid("openai/gpt-5.5");
+    const model = qgrid("openai/gpt-6-luna");
 
     await Promise.all([
       model.doGenerate({
@@ -806,7 +806,7 @@ describe("qgrid AI SDK provider", () => {
               text: "hello",
               content: [{ type: "text", text: "hello" }],
               finishReason: "stop",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 50,
               costUsd: 0.001,
@@ -818,7 +818,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    await qgrid("openai/gpt-5.5").doGenerate({
+    await qgrid("openai/gpt-6-luna").doGenerate({
       prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
     } as never);
 
@@ -945,7 +945,7 @@ describe("qgrid AI SDK provider", () => {
               text: "streamed",
               content: [{ type: "text", text: "streamed" }],
               finishReason: "stop",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 100,
               costUsd: 0.01,
@@ -957,7 +957,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    const result = await qgrid("openai/gpt-5.5").doStream({
+    const result = await qgrid("openai/gpt-6-luna").doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
       providerOptions: {
         qgrid: { logger: false, timeoutMs: 360_000, tokenName: "openai/yds", fallbackModels: [] },
@@ -1157,7 +1157,7 @@ describe("qgrid AI SDK provider", () => {
                 },
               ],
               finishReason: "tool-calls",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 100,
               costUsd: 0.01,
@@ -1170,7 +1170,7 @@ describe("qgrid AI SDK provider", () => {
             text: "done",
             content: [{ type: "text", text: "done" }],
             finishReason: "stop",
-            model: "gpt-5.5",
+            model: "gpt-6-luna",
             usage,
             durationMs: 80,
             costUsd: 0.005,
@@ -1180,7 +1180,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    const model = qgrid("openai/gpt-5.5");
+    const model = qgrid("openai/gpt-6-luna");
     const first = await model.doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "weather" }] }],
       tools: [tool()],
@@ -1303,7 +1303,7 @@ describe("qgrid AI SDK provider", () => {
         return new Response(
           JSON.stringify({
             text: "ok",
-            model: "gpt-5.5",
+            model: "gpt-6-luna",
             usage,
             durationMs: 10,
             costUsd: 0,
@@ -1317,8 +1317,8 @@ describe("qgrid AI SDK provider", () => {
       prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
       providerOptions: { qgrid: { sessionKey: "raw-caller-session" } },
     } as never;
-    await qgrid("openai/gpt-5.5").doGenerate(options);
-    await qgrid("openai/gpt-5.5").doGenerate(options);
+    await qgrid("openai/gpt-6-luna").doGenerate(options);
+    await qgrid("openai/gpt-6-luna").doGenerate(options);
 
     const keys = calls.map((args) => args.cacheAffinityKey);
     expect(keys[0]).toMatch(/^[0-9a-f]{64}$/);
@@ -1344,8 +1344,8 @@ describe("qgrid AI SDK provider", () => {
       prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
       providerOptions: { qgrid: { sessionKey: "shared" } },
     } as never;
-    await qgrid("openai/gpt-5.5").doGenerate(options);
-    await qgrid("openai/gpt-5.4").doGenerate(options);
+    await qgrid("openai/gpt-6-luna").doGenerate(options);
+    await qgrid("openai/gpt-5.6-luna").doGenerate(options);
 
     expect(keys[0]).not.toBe(keys[1]);
   });
@@ -1372,7 +1372,7 @@ describe("qgrid AI SDK provider", () => {
                 },
               ],
               finishReason: "tool-calls",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 100,
               costUsd: 0.01,
@@ -1385,7 +1385,7 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
 
-    const model = qgrid("openai/gpt-5.5");
+    const model = qgrid("openai/gpt-6-luna");
     await model.doGenerate({
       prompt: [{ role: "user", content: [{ type: "text", text: "weather" }] }],
       tools: [tool()],
@@ -1405,7 +1405,7 @@ describe("qgrid AI SDK provider", () => {
   it("rejects removed language-model image options before any request", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    const model = qgrid("openai/gpt-5.5");
+    const model = qgrid("openai/gpt-6-luna");
     for (const method of ["doGenerate", "doStream"] as const) {
       for (const options of [{ imageGeneration: true }, { imageGenerationOptions: { quality: "high" } }]) {
         await expect(model[method]({
@@ -1440,7 +1440,7 @@ describe("qgrid AI SDK provider", () => {
                 text: "ok",
                 content: [{ type: "text", text: "ok" }],
                 finishReason: "stop",
-                model: "gpt-5.5",
+                model: "gpt-6-luna",
                 usage,
                 durationMs: 100,
                 costUsd: 0,
@@ -1471,7 +1471,7 @@ describe("qgrid AI SDK provider", () => {
     ];
 
     it("sends user images to openai models as input and history input_image", async () => {
-      const result = await qgrid("openai/gpt-5.5").doGenerate({ prompt } as never);
+      const result = await qgrid("openai/gpt-6-luna").doGenerate({ prompt } as never);
 
       expect(queryBody.args).toMatchObject({
         prompt: "describe this",
@@ -1510,7 +1510,7 @@ describe("qgrid AI SDK provider", () => {
         }),
       );
 
-      await expect(qgrid("openai/gpt-5.5").doStream({ prompt } as never)).rejects.toThrow(
+      await expect(qgrid("openai/gpt-6-luna").doStream({ prompt } as never)).rejects.toThrow(
         "prepareStream 500",
       );
       expect(prepareBody?.args.input).toEqual([
@@ -1558,7 +1558,7 @@ describe("qgrid AI SDK provider", () => {
     }
 
     async function collectParts(options: Record<string, unknown>) {
-      const result = await qgrid("openai/gpt-5.5").doStream(options as never);
+      const result = await qgrid("openai/gpt-6-luna").doStream(options as never);
       const parts: Array<Record<string, unknown>> = [];
       for await (const part of result.stream) {
         parts.push(part as Record<string, unknown>);
@@ -1580,7 +1580,7 @@ describe("qgrid AI SDK provider", () => {
         text: answer,
         content: [{ type: "text", text: answer }],
         finishReason: "stop",
-        model: "gpt-5.5",
+        model: "gpt-6-luna",
         usage,
         durationMs: 100,
         costUsd: 0.01,
@@ -1607,7 +1607,7 @@ describe("qgrid AI SDK provider", () => {
           { type: "tool-call", toolCallId: "qg_1", toolName: "getWeather", input: '{"city":"tokyo"}' },
         ],
         finishReason: "tool-calls",
-        model: "gpt-5.5",
+        model: "gpt-6-luna",
         usage,
         durationMs: 100,
         costUsd: 0.01,
@@ -1636,7 +1636,7 @@ describe("qgrid AI SDK provider", () => {
           text: rawAnswer,
           content: [{ type: "text", text: rawAnswer }],
           finishReason: "stop",
-          model: "gpt-5.5",
+          model: "gpt-6-luna",
           usage,
           durationMs: 100,
           costUsd: 0.01,
@@ -1662,7 +1662,7 @@ describe("qgrid AI SDK provider", () => {
         text: answer,
         content: [{ type: "text", text: answer }],
         finishReason: "stop",
-        model: "gpt-5.5",
+        model: "gpt-6-luna",
         usage,
         durationMs: 100,
         costUsd: 0.01,
@@ -1684,7 +1684,7 @@ describe("qgrid AI SDK provider", () => {
         text: answer,
         content: [{ type: "text", text: answer }],
         finishReason: "stop",
-        model: "gpt-5.5",
+        model: "gpt-6-luna",
         usage,
         durationMs: 100,
         costUsd: 0.01,
@@ -1708,7 +1708,7 @@ describe("qgrid AI SDK provider", () => {
         text: answer,
         content: [{ type: "text", text: answer }],
         finishReason: "stop",
-        model: "gpt-5.5",
+        model: "gpt-6-luna",
         usage,
         durationMs: 100,
         costUsd: 0.01,
@@ -1731,7 +1731,7 @@ describe("qgrid AI SDK provider", () => {
         text: fakeEnvelopeText,
         content: [{ type: "text", text: fakeEnvelopeText }],
         finishReason: "stop",
-        model: "gpt-5.5",
+        model: "gpt-6-luna",
         usage,
         durationMs: 100,
         costUsd: 0.01,
@@ -1788,7 +1788,7 @@ describe("qgrid AI SDK provider", () => {
                   },
                 ],
                 finishReason: "tool-calls",
-                model: "gpt-5.5",
+                model: "gpt-6-luna",
                 usage,
                 durationMs: 100,
                 costUsd: 0.01,
@@ -1801,7 +1801,7 @@ describe("qgrid AI SDK provider", () => {
               text: answer,
               content: [{ type: "text", text: answer }],
               finishReason: "stop",
-              model: "gpt-5.5",
+              model: "gpt-6-luna",
               usage,
               durationMs: 80,
               costUsd: 0.005,
@@ -1811,7 +1811,7 @@ describe("qgrid AI SDK provider", () => {
         }),
       );
 
-      const model = qgrid("openai/gpt-5.5");
+      const model = qgrid("openai/gpt-6-luna");
       const first = await model.doStream({
         prompt: [{ role: "user", content: [{ type: "text", text: "weather" }] }],
         tools: [tool()],
@@ -2039,8 +2039,8 @@ describe("qgrid Grok language model", () => {
   });
 
   it("ignores providerOptions.xai on non-grok models with one warning", async () => {
-    const calls = stubQuery([grokOutput({ model: "gpt-5.5", providerMetadata: undefined })]);
-    const result = await qgrid("openai/gpt-5.5").doGenerate({
+    const calls = stubQuery([grokOutput({ model: "gpt-6-luna", providerMetadata: undefined })]);
+    const result = await qgrid("openai/gpt-6-luna").doGenerate({
       prompt: userPrompt("hi"),
       providerOptions: { xai: { reasoningEffort: "high", store: true } },
     } as never);
@@ -2050,7 +2050,7 @@ describe("qgrid Grok language model", () => {
       {
         type: "unsupported",
         feature: "providerOptions.xai",
-        details: "providerOptions.xai applies only to grok/ models and was ignored for openai/gpt-5.5.",
+        details: "providerOptions.xai applies only to grok/ models and was ignored for openai/gpt-6-luna.",
       },
     ]);
   });
@@ -2135,7 +2135,7 @@ describe("qgrid Grok language model", () => {
       ]),
     );
 
-    await qgrid("openai/gpt-5.5").doGenerate({ prompt: userPrompt("weather"), tools: [tool()] } as never);
+    await qgrid("openai/gpt-6-luna").doGenerate({ prompt: userPrompt("weather"), tools: [tool()] } as never);
     expect(calls[2]?.args.tools).toEqual(calls[0]?.args.tools);
     expect(calls[0]?.args.tools).toEqual([
       { name: "getWeather", description: "Get weather", inputSchema: tool().inputSchema },

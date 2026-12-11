@@ -248,8 +248,8 @@ Thinking-off policy snapshot (2026-10-10; Claude Code investigation baseline 2.1
 
 | Provider | Off-capable model IDs in the current policy |
 | --- | --- |
-| OpenAI | `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5` |
-| Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-haiku-4-5`, `claude-sonnet-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5` |
+| OpenAI | `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` |
+| Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-haiku-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5` |
 
 Use the usual `openai/` or `anthropic/` prefix with these IDs. Explicitly rejected by the backend: `gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5`, `claude-fable-5-1`, and `claude-opus-5-5`. Native delivery for Haiku 5.5 and Sonnet 5.5 was verified with Claude Code 2.1.295. For their off requests, the server checks the CLI version and returns an input error if it is older than 2.1.295 or cannot be determined. Other model IDs are unverified for off; model-access failures do not prove mandatory thinking. These restrictions apply only to explicit false.
 
@@ -816,24 +816,13 @@ type QgridSupportedModel =
   | "openai/gpt-5.6-sol"
   | "openai/gpt-5.6-terra"
   | "openai/gpt-5.6-luna"
-  | "openai/gpt-5.5"
-  | "openai/gpt-5.4"
-  | "openai/gpt-5.2"
-  | "openai/gpt-5.4-mini"
-  | "openai/gpt-5.3-codex"
-  | "openai/gpt-5.3-codex-spark"
   // Anthropic
   | "anthropic/claude-fable-5-2"
   | "anthropic/claude-fable-5-1"
   | "anthropic/claude-fable-5"
   | "anthropic/claude-haiku-4-5"
-  | "anthropic/claude-sonnet-4"
-  | "anthropic/claude-sonnet-4-5"
   | "anthropic/claude-sonnet-4-6"
-  | "anthropic/claude-sonnet-4-7"
   | "anthropic/claude-sonnet-5"
-  | "anthropic/claude-opus-4"
-  | "anthropic/claude-opus-4-1"
   | "anthropic/claude-opus-4-5"
   | "anthropic/claude-opus-4-6"
   | "anthropic/claude-opus-4-7"
@@ -863,7 +852,7 @@ request lands on does not include the model, the request fails with HTTP 400 nam
 use `tokenName` to target an account whose plan includes it. Enterprise-only models (Argon, Gemini
 3.x Flash, Gemini 3.1 Pro) are not listed.
 
-`openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.2`, and `openai/gpt-5.3-codex` remain in the type for backward compatibility, but the ChatGPT-subscription Codex route that qgrid uses no longer serves them. `gpt-5.4` and `gpt-5.4-mini` retired on 2026-08-31 (replacements: `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`); `gpt-5.2` and `gpt-5.3-codex` were removed from that route earlier. Requests for these ids fail at the backend. The server's served list (the dashboard model picker) also omits `openai/gpt-5.5` (retired from the Codex/ChatGPT route (announced for 2026-10-14; a live request on 2026-11-13 was rejected for ChatGPT accounts)), `openai/gpt-5.3-codex-spark` (rejected for ChatGPT accounts, checked 2026-09-29), `anthropic/claude-opus-4` and `anthropic/claude-sonnet-4` (retired 2026-06-15), `anthropic/claude-opus-4-1` (retired 2026-08-05; Claude Code serves Opus 5.5 instead), `anthropic/claude-sonnet-4-5` (deprecated, retirement scheduled for 2026-11-30), and `anthropic/claude-sonnet-4-7` (not in Anthropic's catalog). Grok text ids (`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`) are a separate type, `QgridGrokModel`; see [Using Grok](#using-grok).
+SDK 3.3.0 removed the ids the subscription routes no longer serve: `openai/gpt-5.5` (use `openai/gpt-6.1-sol` or `openai/gpt-6-luna`), `openai/gpt-5.4` and `openai/gpt-5.4-mini` (use `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`), `openai/gpt-5.3-codex`, `openai/gpt-5.3-codex-spark`, `openai/gpt-5.2`, `anthropic/claude-sonnet-4-5` (use `anthropic/claude-sonnet-5-5`), `anthropic/claude-sonnet-4`, `anthropic/claude-opus-4-1`, `anthropic/claude-opus-4`, and `anthropic/claude-sonnet-4-7`, which was never in Anthropic's catalog. Requests for them already failed at the backend. Grok text ids (`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`) are a separate type, `QgridGrokModel`; see [Using Grok](#using-grok).
 
 ### GPT-6 specifications
 
@@ -877,7 +866,7 @@ use `tokenName` to target an account whose plan includes it. Enterprise-only mod
 | `openai/gpt-6-sol` | 272K | 128K | $2 / $0.20 / $2.50 / $10 |
 | `openai/gpt-6-luna` | 272K | 128K | $0.10 / $0.01 / $0.125 / $0.50 |
 
-The Codex catalog fetched on 2026-09-23 advertises a 272K context window for Astra, Sol, and Luna. Astra and Sol support reasoning effort through `ultra`; Luna supports it through `max`. The backend default is `medium` for all three, while qgrid's SDK defaults to `low`; select an effort explicitly to override it. The public API model pages for [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra), [Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), and [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) separately list a 1.05M context window, 922K maximum input, 128K maximum output, and reasoning effort through `max` (no `ultra`). Those public limits do not establish the subscription route's limits. [Standard API pricing](https://developers.openai.com/api/docs/pricing) is used for qgrid's cost estimate: cache writes cost 1.25x the uncached input rate, and input over 272K tokens applies 2x input/cache and 1.5x output rates to the full request. GPT-6 Sol and Luna (released 2026-09-22) are priced at half of GPT-5.6 Sol and Luna; existing model prices were re-verified on 2026-09-23 and did not change. [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) (released 2026-09-29) keeps GPT-6 Sol's prices except cached input at $0.10; the Codex catalog fetched on 2026-09-30 lists a 272K context window, effort through `ultra`, and a `low` backend default, and a live generation through qgrid's request shape succeeded the same day. [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) (released 2026-10-26) costs exactly half of GPT-6.1 Sol ($1 / $0.05 / $1.25 / $5) with the same 272K multipliers; the Codex catalog fetched on 2026-10-27 lists a 500K context window, effort through `ultra`, and a `low` backend default, and live generation, structured output, and thinking off succeeded through qgrid the same day. The same catalog now lists a 500K context window for GPT-6.1 Sol as well. `openai/gpt-5.5` is retired from the Codex/ChatGPT route (announced for 2026-10-14; a live request on 2026-11-13 was rejected for ChatGPT accounts); migrate to `openai/gpt-6.1-sol` or `openai/gpt-6-luna`.
+The Codex catalog fetched on 2026-09-23 advertises a 272K context window for Astra, Sol, and Luna. Astra and Sol support reasoning effort through `ultra`; Luna supports it through `max`. The backend default is `medium` for all three, while qgrid's SDK defaults to `low`; select an effort explicitly to override it. The public API model pages for [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra), [Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), and [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) separately list a 1.05M context window, 922K maximum input, 128K maximum output, and reasoning effort through `max` (no `ultra`). Those public limits do not establish the subscription route's limits. [Standard API pricing](https://developers.openai.com/api/docs/pricing) is used for qgrid's cost estimate: cache writes cost 1.25x the uncached input rate, and input over 272K tokens applies 2x input/cache and 1.5x output rates to the full request. GPT-6 Sol and Luna (released 2026-09-22) are priced at half of GPT-5.6 Sol and Luna; existing model prices were re-verified on 2026-09-23 and did not change. [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) (released 2026-09-29) keeps GPT-6 Sol's prices except cached input at $0.10; the Codex catalog fetched on 2026-09-30 lists a 272K context window, effort through `ultra`, and a `low` backend default, and a live generation through qgrid's request shape succeeded the same day. [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) (released 2026-10-26) costs exactly half of GPT-6.1 Sol ($1 / $0.05 / $1.25 / $5) with the same 272K multipliers; the Codex catalog fetched on 2026-10-27 lists a 500K context window, effort through `ultra`, and a `low` backend default, and live generation, structured output, and thinking off succeeded through qgrid the same day. The same catalog now lists a 500K context window for GPT-6.1 Sol as well.
 
 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) were released on 2026-11-17. Astra costs 20% less than GPT-6 Astra on input, output, and cache writes, with cached input at $0.40; Sol keeps GPT-6.1 Sol's prices. Both use the same 272K long-context multipliers and the 2x Fast rate. The Codex catalog fetched on 2026-11-18 lists a 272K context window for Astra and 500K for Sol, effort through `ultra`, and a `low` backend default. On 2026-11-18, `low`, `ultra`, and structured output succeeded for both through a local qgrid server. Thinking off is unverified for both; the public model pages state that the API rejects effort `none`.
 
@@ -909,7 +898,6 @@ Qgrid uses [Standard API pricing](https://developers.openai.com/api/docs/pricing
 
 Claude Code may automatically retry a Fable safety refusal on another Opus model; the current CLI picks Opus 5 or Opus 4.8 by refusal category. In that case, the AI SDK response's `response.modelId` and `providerMetadata.qgrid.model` identify Opus as the actual serving model. `providerMetadata.qgrid.requestedModel` remains Fable, and `providerMetadata.qgrid.modelFallbacks` contains the refusal fallback history. The metadata also exposes `costSource` and the 5m/1h cache-write token split.
 
-`openai/gpt-5.3-codex-spark` has no published per-token rates and the subscription route rejects it for ChatGPT accounts (checked 2026-09-29). If a request is ever served, qgrid reports its generic fallback estimate rather than official pricing.
 
 ## Configuration
 

@@ -320,7 +320,7 @@ QGRID_PROJECT_NAME=my-service   # request log 프로젝트 라벨
 | Grok | `grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5` (그 밖의 `grok/<id>`는 그대로 전달) |
 | Antigravity | `antigravity/gemini-4-hydrogen`, `antigravity/gemini-4-neon`, `antigravity/gemini-4-carbon` (서버에 로그인된 `agy` CLI를 계정마다 상주 ACP 프로세스로 실행하며, 여러 계정을 weight로 라우팅. Neon과 Carbon은 Antigravity Pro 이상 플랜 전용이라 그 모델이 없는 계정은 400으로 응답. Enterprise 전용 모델은 나열하지 않음) |
 
-> 표는 서버가 실제로 서비스하는 텍스트 모델입니다. SDK 타입에는 구독 경로에서 더 이상 제공되지 않는 id도 남아 있습니다: `openai/gpt-5.5`(Codex/ChatGPT 경로에서 은퇴(2026-10-14로 예고됐고, 2026-11-13 실요청이 ChatGPT 계정에서 거부됨), `openai/gpt-6.1-sol` 또는 `openai/gpt-6-luna` 사용), `openai/gpt-5.4`와 `openai/gpt-5.4-mini`(2026-08-31 retire, `openai/gpt-5.6-terra`와 `openai/gpt-5.6-luna` 사용), `openai/gpt-5.2`, `openai/gpt-5.3-codex`, `openai/gpt-5.3-codex-spark`(ChatGPT 계정에서 거부됨, 2026-11-13 재확인), `anthropic/claude-opus-4`와 `anthropic/claude-sonnet-4`(2026-06-15 retire), `anthropic/claude-opus-4-1`(2026-08-05 retire, Claude Code가 Opus 5.5로 대체 서빙), `anthropic/claude-sonnet-4-5`(deprecated, 2026-11-30 retire 예정), `anthropic/claude-sonnet-4-7`(Anthropic 카탈로그에 없음).
+> 표는 서버가 실제로 서비스하는 텍스트 모델입니다. SDK 3.3.0에서 구독 경로가 더 이상 제공하지 않는 퇴역 id(`openai/gpt-5.5`, `openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.3-codex`, `openai/gpt-5.3-codex-spark`, `openai/gpt-5.2`, `anthropic/claude-sonnet-4-5`, `anthropic/claude-sonnet-4`, `anthropic/claude-opus-4-1`, `anthropic/claude-opus-4`, `anthropic/claude-sonnet-4-7`)를 타입에서 뺐습니다.
 
 다른 모델 종류는 전용 factory를 씁니다:
 

@@ -20,7 +20,7 @@ Use this reference before changing OpenAI transport, concurrency, routing, promp
 
 `providerOptions.qgrid.thinking` reaches the Responses builder as a boolean. False overrides request/default effort and sends `reasoning: { effort: "none" }` without a reasoning summary. True uses a valid resolved effort, or explicitly sends `low` when effort is absent or unsupported, so a raw API request cannot fall back to a non-thinking backend default. Omission preserves the existing behavior: valid effort is forwarded; absent or unsupported effort leaves the backend default in effect. True and omission retain the requested reasoning summary policy. `none` belongs only to the internal wire type, not the public effort enum.
 
-The 2026-10-10 subscription probe accepted off for `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, and `gpt-5.5`; a 2026-10-27 probe also accepted it for `gpt-6.1-terra`. `gpt-6-astra` and `gpt-6.1-sol` explicitly rejected it. Other model IDs are unverified for off and are rejected locally only when false is requested. Model-access failures are not evidence of mandatory thinking. Validate terminal success and response settings, not HTTP 200 alone: errors can arrive within SSE. The same policy applies to text-model requests driving image generation, not to the image model itself.
+The 2026-10-10 subscription probe accepted off for `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna` (and the since-removed `gpt-5.5`); a 2026-10-27 probe also accepted it for `gpt-6.1-terra`. `gpt-6-astra` and `gpt-6.1-sol` explicitly rejected it. Other model IDs are unverified for off and are rejected locally only when false is requested. Model-access failures are not evidence of mandatory thinking. Validate terminal success and response settings, not HTTP 200 alone: errors can arrive within SSE. The same policy applies to text-model requests driving image generation, not to the image model itself.
 
 ## Adding an OpenAI model
 
@@ -146,8 +146,8 @@ GPT-5.3-Codex-Spark has a 128K catalog context and effort through `xhigh`; its t
 remains an explicitly documented generic estimate. Retired model pricing rows remain for legacy logs.
 The catalog does not establish a maximum output size. GPT-5.6 public API specifications list 1.05M
 context, 922K maximum input and 128K maximum output; do not conflate them with the subscription limits.
-Codex default effort is `low` for GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra and GPT-5.6 Sol, `medium` for GPT-6 Astra/Sol/Luna, GPT-5.6 Terra/Luna and GPT-5.5, and `high` for Spark.
-GPT-5.5 is retired from the Codex/ChatGPT route (announced for 2026-10-14; on 2026-11-13 a live request through qgrid returned `The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.`; the API-key route is unaffected); it stays in the SDK type and price table but is excluded from chat presets.
+Codex default effort is `low` for GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra and GPT-5.6 Sol, `medium` for GPT-6 Astra/Sol/Luna, and GPT-5.6 Terra/Luna.
+SDK 3.3.0 removed the ids the Codex/ChatGPT route no longer serves from the SDK type, the price table, and the thinking-off list: GPT-5.5 (rejected for ChatGPT accounts on 2026-11-13), GPT-5.4 and GPT-5.4 mini (retired 2026-08-31; a 2026-12-11 request returned `The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.`, which qgrid surfaces as 500), GPT-5.3 Codex, GPT-5.3 Codex Spark, and GPT-5.2. Request logs keep their stored costs; the read path never reprices them.
 The SDK default remains `low` regardless of the backend default.
 
 Sol's promotional pricing ends 2026-11-30 (pricing page footnote, checked 2026-11-23; see the

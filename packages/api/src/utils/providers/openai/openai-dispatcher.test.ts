@@ -77,7 +77,7 @@ describe("OpenAIDispatcher direct runtime", () => {
     expect(seen[1]?.tools).toBeUndefined();
   });
 
-  it.each(["gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"])(
+  it.each(["gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"])(
     "disables thinking and omits summaries through generate/stream for %s",
     async (model) => {
       const run = vi.fn((options: OpenAIResponsesOptions) => {
@@ -99,7 +99,7 @@ describe("OpenAIDispatcher direct runtime", () => {
   it.each([
     ["gpt-6-astra", "requires thinking"],
     ["gpt-6.1-sol", "requires thinking"],
-    ["gpt-5.4", "has not been verified"],
+    ["gpt-unlisted", "has not been verified"],
   ])("rejects thinking:false for %s before token selection", async (model, reason) => {
     const run = vi.fn(() => events());
     // No tokens: validation must win over NO_OPENAI_WORKERS and never contact transport.
@@ -1102,8 +1102,8 @@ describe("effort 어휘 해석 (Codex 카탈로그 기준)", () => {
     await expect(mappedEffortFor("gpt-6-luna", "max")).resolves.toBe("max");
     await expect(mappedEffortFor("gpt-6-luna", "ultra")).resolves.toBeUndefined();
     await expect(mappedEffortFor("gpt-5.6-terra", "ultra")).resolves.toBe("max");
-    await expect(mappedEffortFor("gpt-5.5", "xhigh")).resolves.toBe("xhigh");
-    await expect(mappedEffortFor("gpt-5.5", "max")).resolves.toBeUndefined();
+    await expect(mappedEffortFor("gpt-unlisted", "xhigh")).resolves.toBe("xhigh");
+    await expect(mappedEffortFor("gpt-unlisted", "max")).resolves.toBeUndefined();
     await expect(mappedEffortFor("gpt-5.6-terra", "minimal")).resolves.toBeUndefined();
   });
 });

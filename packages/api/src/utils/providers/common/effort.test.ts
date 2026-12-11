@@ -18,7 +18,7 @@ describe("resolveOpenAIEffort", () => {
 
   it("Codex 카탈로그 어휘는 그대로 통과한다", () => {
     for (const effort of ["low", "medium", "high", "xhigh"]) {
-      expect(resolveOpenAIEffort("gpt-5.5", effort)).toBe(effort);
+      expect(resolveOpenAIEffort("gpt-unlisted", effort)).toBe(effort);
     }
     expect(resolveOpenAIEffort("gpt-5.6-terra", "max")).toBe("max");
     expect(resolveOpenAIEffort("gpt-5.6-terra", "ultra")).toBe("ultra");
@@ -39,11 +39,10 @@ describe("resolveOpenAIEffort", () => {
   });
 
   it("모델 상한을 넘는 값은 클램프하지 않고 미지정으로 바꾼다", () => {
-    expect(resolveOpenAIEffort("gpt-5.5", "max")).toBeUndefined();
-    expect(resolveOpenAIEffort("gpt-5.4", "ultra")).toBeUndefined();
+    expect(resolveOpenAIEffort("gpt-unlisted", "max")).toBeUndefined();
     expect(resolveOpenAIEffort("gpt-5.6-luna", "ultra")).toBeUndefined();
     expect(resolveOpenAIEffort("gpt-6-luna", "ultra")).toBeUndefined();
-    expect(resolveOpenAIEffort("gpt-5.3-codex-spark", "xhigh")).toBe("xhigh");
+    expect(resolveOpenAIEffort("gpt-unlisted", "xhigh")).toBe("xhigh");
   });
 
   it("어휘 순서가 클램프 판정의 기준이다", () => {
