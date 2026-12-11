@@ -9,6 +9,7 @@ const baseToken = {
     refreshToken: "sk-ant-ort01-test",
     expiresAt: Date.now() + 3_600_000,
     accountUuid: "acc-1",
+    organizationUuid: "org-1",
   },
   name: "tok-A",
 };

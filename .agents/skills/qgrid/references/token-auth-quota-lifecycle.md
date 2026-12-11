@@ -71,8 +71,11 @@ Anthropic credentials:
   refreshToken: string;
   expiresAt: number;
   accountUuid: string;
+  organizationUuid: string;
 }
 ```
+
+`accountUuid` identifies the person; `organizationUuid` identifies the organization chosen at login (personal plan or team). The same person signed into a personal and a team organization has one `accountUuid` and two `organizationUuid` values. Both come from the code-exchange response (`account.uuid`, `organization.uuid`). A login whose response has no organization is refused rather than stored.
 
 Grok credentials (`packages/api/src/utils/providers/grok/grok-types.ts`):
 
@@ -99,10 +102,10 @@ Antigravity credentials (no secret; the login lives in the `agy` HOME the row po
 | { authSource: "agy-home"; slot: string } // UUID slot under QGRID_ANTIGRAVITY_HOME_DIR
 ```
 
-Duplicate account replacement is account-identifier based (`packages/api/src/application/token/token.model.ts`):
+Duplicate account replacement is account-identifier based (`TOKEN_IDENTITY_KEYS` in `packages/api/src/application/token/token.model.ts`). Every listed key must match:
 
-- OpenAI: `credentials.accountId`.
-- Anthropic: `credentials.accountUuid`.
+- OpenAI: `credentials.accountId` (the ChatGPT workspace account, not the person).
+- Anthropic: `credentials.accountUuid` + `credentials.organizationUuid`. `accountUuid` alone would merge a person's personal and team logins into one row.
 - Grok: `credentials.userId`.
 - Antigravity: `credentials.slot` (agy exposes no account identifier; the host-login row has no slot).
 
@@ -129,7 +132,7 @@ Anthropic OAuth is implemented directly in qgrid.
 3. Pending state is cached under `oauth:state:<state>` for 5 minutes.
 4. `/callback` calls `handleOAuthCallback(code, state, reply)`.
 5. qgrid exchanges the code for tokens.
-6. Existing Anthropic tokens with the same `accountUuid` are deleted.
+6. Existing Anthropic tokens with the same `accountUuid` and `organizationUuid` are deleted.
 7. qgrid saves a new `provider: "anthropic"` token.
 
 The Anthropic OAuth client enforces a redirect-URI allowlist: loopback (`http://localhost:*/callback`) and the console callback (`https://console.anthropic.com/oauth/code/callback`) only — arbitrary public URLs cannot be registered. qgrid therefore picks the flow per request from the `Origin` header (falling back to `X-Forwarded-Host`/`Host`):

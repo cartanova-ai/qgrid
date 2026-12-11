@@ -31,6 +31,8 @@ const tokenExchangeResponseSchema = z.object({
   expires_in: z.number(),
   scope: z.string(),
   account: z.object({ uuid: z.string(), email_address: z.string() }).optional(),
+  // 로그인 때 고른 조직. account 는 사람 단위라 개인·팀 조직을 가르지 못한다.
+  organization: z.object({ uuid: z.string() }).optional(),
 });
 
 // A refresh response may omit refresh_token; the caller then keeps the current one.
@@ -113,6 +115,7 @@ export type OAuthTokens = {
   expiresAt: number;
   scope: string;
   accountUuid?: string;
+  organizationUuid?: string;
   emailAddress?: string;
 };
 
@@ -148,6 +151,7 @@ export async function exchangeCodeForTokens(
     expiresAt: Date.now() + data.expires_in * 1000,
     scope: data.scope,
     accountUuid: data.account?.uuid,
+    organizationUuid: data.organization?.uuid,
     emailAddress: data.account?.email_address,
   };
 }

@@ -12,6 +12,7 @@ const baseToken = {
     refreshToken: "sk-ant-ort01-test",
     expiresAt: Date.now() + 3_600_000,
     accountUuid: "acc-1",
+    organizationUuid: "org-1",
   },
   name: "tok-A",
 };
@@ -138,12 +139,15 @@ describe("TokenModel.replaceByAccount", () => {
     ]);
     const refreshed = { ...credentials, accessToken: "refreshed-access-token" };
     try {
-      await TokenModel.replaceByAccount("anthropic", accountUuid, {
+      await TokenModel.replaceByAccount("anthropic", { accountUuid, organizationUuid: "org-1" }, {
         ...baseToken,
         name: `replace-first-${accountUuid}`,
         credentials: refreshed,
       });
-      const rows = await TokenModel.findByAccountIdentifier("A", "anthropic", accountUuid);
+      const rows = await TokenModel.findByAccountIdentifier("A", "anthropic", {
+        accountUuid,
+        organizationUuid: "org-1",
+      });
       expect(rows).toHaveLength(1);
       expect(ids).not.toContain(rows[0]!.id);
       expect(rows[0]).toMatchObject({
@@ -156,8 +160,79 @@ describe("TokenModel.replaceByAccount", () => {
         keepalive_enabled: true,
       });
     } finally {
-      const rows = await TokenModel.findByAccountIdentifier("A", "anthropic", accountUuid);
+      const rows = await TokenModel.findByAccountIdentifier("A", "anthropic", {
+        accountUuid,
+        organizationUuid: "org-1",
+      });
       await TokenModel.del(rows.map((row) => row.id));
+    }
+  });
+
+  it("keeps the same person's logins to different organizations as separate tokens", async () => {
+    const accountUuid = randomUUID();
+    const personal = { ...baseToken.credentials, accountUuid, organizationUuid: `personal-${accountUuid}` };
+    const team = { ...baseToken.credentials, accountUuid, organizationUuid: `team-${accountUuid}` };
+    try {
+      await TokenModel.replaceByAccount(
+        "anthropic",
+        { accountUuid, organizationUuid: personal.organizationUuid },
+        { ...baseToken, name: `org-personal-${accountUuid}`, credentials: personal },
+      );
+      await TokenModel.replaceByAccount(
+        "anthropic",
+        { accountUuid, organizationUuid: team.organizationUuid },
+        { ...baseToken, name: `org-team-${accountUuid}`, credentials: team },
+      );
+
+      const personalRows = await TokenModel.findByAccountIdentifier("A", "anthropic", {
+        accountUuid,
+        organizationUuid: personal.organizationUuid,
+      });
+      const teamRows = await TokenModel.findByAccountIdentifier("A", "anthropic", {
+        accountUuid,
+        organizationUuid: team.organizationUuid,
+      });
+      expect(personalRows.map((row) => row.credentials)).toEqual([personal]);
+      expect(teamRows.map((row) => row.credentials)).toEqual([team]);
+    } finally {
+      for (const { organizationUuid } of [personal, team]) {
+        const rows = await TokenModel.findByAccountIdentifier("A", "anthropic", {
+          accountUuid,
+          organizationUuid,
+        });
+        await TokenModel.del(rows.map((row) => row.id));
+      }
+    }
+  });
+
+  it("keeps different people in the same organization as separate tokens", async () => {
+    const organizationUuid = randomUUID();
+    const first = { ...baseToken.credentials, accountUuid: `first-${organizationUuid}`, organizationUuid };
+    const second = { ...baseToken.credentials, accountUuid: `second-${organizationUuid}`, organizationUuid };
+    try {
+      for (const [label, credentials] of [["first", first], ["second", second]] as const) {
+        await TokenModel.replaceByAccount(
+          "anthropic",
+          { accountUuid: credentials.accountUuid, organizationUuid },
+          { ...baseToken, name: `member-${label}-${organizationUuid}`, credentials },
+        );
+      }
+
+      for (const credentials of [first, second]) {
+        const rows = await TokenModel.findByAccountIdentifier("A", "anthropic", {
+          accountUuid: credentials.accountUuid,
+          organizationUuid,
+        });
+        expect(rows.map((row) => row.credentials)).toEqual([credentials]);
+      }
+    } finally {
+      for (const { accountUuid } of [first, second]) {
+        const rows = await TokenModel.findByAccountIdentifier("A", "anthropic", {
+          accountUuid,
+          organizationUuid,
+        });
+        await TokenModel.del(rows.map((row) => row.id));
+      }
     }
   });
 
@@ -175,7 +250,7 @@ describe("TokenModel.replaceByAccount", () => {
     const [id] = await TokenModel.save([original]);
     try {
       await expect(
-        TokenModel.replaceByAccount("anthropic", accountUuid, {
+        TokenModel.replaceByAccount("anthropic", { accountUuid, organizationUuid: "org-1" }, {
           ...original,
           provider: "x".repeat(21),
         }),
@@ -201,7 +276,10 @@ describe("TokenModel.replaceByAccount", () => {
         await TokenModel.findActive("A"),
         await TokenModel.findActiveByProvider("A", "anthropic"),
         await TokenModel.findReauthRequired("A"),
-        await TokenModel.findByAccountIdentifier("A", "anthropic", suffix),
+        await TokenModel.findByAccountIdentifier("A", "anthropic", {
+          accountUuid: suffix,
+          organizationUuid: "org-1",
+        }),
       ]) {
         expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(ids));
       }

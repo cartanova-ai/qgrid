@@ -90,7 +90,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     findOneMock.mockResolvedValueOnce({
       ...openaiToken(true),
       provider: "anthropic",
-      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account" },
+      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
     });
 
     await subscriber.handleNotification(JSON.stringify({ op: "UPDATE", id: 1 }));
@@ -98,7 +98,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     expect(anthropicDispatcher.onTokenUpdated).toHaveBeenCalledWith(
       1,
       "tok-A",
-      { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account" },
+      { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
       80,
       4,
     );
@@ -120,7 +120,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     findOneMock.mockResolvedValueOnce({
       ...openaiToken(true),
       provider: "anthropic",
-      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account" },
+      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
     });
 
     await subscriber.handleNotification(JSON.stringify({ op: "INSERT", id: 1 }));
@@ -132,7 +132,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     const previous = {
       ...openaiToken(true),
       provider: "anthropic",
-      credentials: { accessToken: "old", refreshToken: "refresh", expiresAt: 0, accountUuid: "account" },
+      credentials: { accessToken: "old", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
     };
     const anthropicDispatcher = { onTokenUpdated: vi.fn() };
     const subscriber = new TokenSubscriber(
@@ -148,7 +148,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     subscriber.tokenChangeHandler = onTokensChanged;
     findOneMock.mockResolvedValueOnce({
       ...previous,
-      credentials: { accessToken: "new", refreshToken: "refresh", expiresAt: 0, accountUuid: "account" },
+      credentials: { accessToken: "new", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
     });
 
     await subscriber.handleNotification(JSON.stringify({ op: "UPDATE", id: previous.id }));
@@ -161,7 +161,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     const previous = {
       ...openaiToken(true),
       provider: "anthropic",
-      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account" },
+      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
     };
     const subscriber = new TokenSubscriber(
       {} as never,
@@ -185,7 +185,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     const anthropicToken = (weight: number) => ({
       ...openaiToken(true),
       provider: "anthropic",
-      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "a" },
+      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "a", organizationUuid: "org" },
       weight,
     });
     let resolveFirst!: (value: ReturnType<typeof anthropicToken>) => void;
@@ -246,7 +246,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
       {
         ...openaiToken(true),
         provider: "anthropic",
-        credentials: { accessToken: "access-a", refreshToken: "refresh-a", expiresAt: 0, accountUuid: "account" },
+        credentials: { accessToken: "access-a", refreshToken: "refresh-a", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
       },
       {
         ...openaiToken(true),
@@ -272,7 +272,7 @@ describe("TokenSubscriber OpenAI notifications", () => {
     const currentAnthropic = {
       ...openaiToken(true),
       provider: "anthropic",
-      credentials: { accessToken: "access-a", refreshToken: "refresh-a", expiresAt: 0, accountUuid: "account" },
+      credentials: { accessToken: "access-a", refreshToken: "refresh-a", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
     };
     const dispatcher = {
       tokens: new Map([[currentAnthropic.id, currentAnthropic]]),

@@ -5,7 +5,7 @@ import { type TokenCredentials } from "@/services/token/token.types";
 import { maskAccessToken } from "./token-label";
 
 function anthropicCredentials(accessToken: string): TokenCredentials {
-  return { accessToken, refreshToken: "refresh", expiresAt: 0, accountUuid: "account" };
+  return { accessToken, refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" };
 }
 
 describe("token credential labels", () => {

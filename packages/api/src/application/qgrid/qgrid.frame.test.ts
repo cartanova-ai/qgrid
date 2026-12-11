@@ -244,6 +244,7 @@ const tokenEntry = {
     refreshToken: "sk-ant-ort01-test",
     expiresAt: Date.now() + 3_600_000,
     accountUuid: "acc-1",
+    organizationUuid: "org-1",
   },
   name: "tok-A",
   active: true,
@@ -1515,7 +1516,7 @@ describe("QgridFrame.usage", () => {
   it("does not label transient refresh failures as expired sessions", async () => {
     findManyMock.mockResolvedValueOnce({
       rows: [{ ...tokenEntry, provider: "anthropic", credentials: {
-        accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account",
+        accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org",
       } }],
     });
     vi.spyOn(QgridFrame, "refreshToken").mockRejectedValueOnce(new Error("network timeout"));
@@ -1658,7 +1659,7 @@ describe("QgridFrame Grok registration and routing", () => {
         verifier: expect.any(String),
       }),
     );
-    expect(replaceByAccountMock).toHaveBeenCalledWith("grok", credentials.userId, {
+    expect(replaceByAccountMock).toHaveBeenCalledWith("grok", { userId: credentials.userId }, {
       provider: "grok",
       credentials,
       name: "grok-a",
@@ -1737,7 +1738,7 @@ describe("QgridFrame Grok registration and routing", () => {
     });
 
     expect(pollGrokDeviceCodeMock).toHaveBeenLastCalledWith({ deviceCode: "dev-1", interval: 10 });
-    expect(replaceByAccountMock).toHaveBeenCalledWith("grok", credentials.userId, {
+    expect(replaceByAccountMock).toHaveBeenCalledWith("grok", { userId: credentials.userId }, {
       provider: "grok",
       credentials,
       name: "grok-dev",

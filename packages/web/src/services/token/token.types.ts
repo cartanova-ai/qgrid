@@ -13,7 +13,9 @@ export const AnthropicCredentials = z.object({
   accessToken: z.string(),
   refreshToken: z.string(),
   expiresAt: z.number(),
+  // 같은 사람(account)이 개인·팀 조직에 각각 로그인하면 accountUuid 는 같고 조직만 다르다.
   accountUuid: z.string(),
+  organizationUuid: z.string(),
 });
 
 export type AnthropicCredentials = z.infer<typeof AnthropicCredentials>;
