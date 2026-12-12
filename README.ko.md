@@ -315,7 +315,7 @@ QGRID_PROJECT_NAME=my-service   # request log 프로젝트 라벨
 
 | Provider | 모델 |
 |---|---|
-| OpenAI | `openai/gpt-6.2-astra`, `openai/gpt-6.2-sol`, `openai/gpt-6-astra`, `openai/gpt-6.1-sol`, `openai/gpt-6.1-terra`, `openai/gpt-6-sol`, `openai/gpt-6-luna`, `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna` |
+| OpenAI | `openai/gpt-6.3-astra`, `openai/gpt-6.2-astra`, `openai/gpt-6.2-sol`, `openai/gpt-6-astra`, `openai/gpt-6.1-sol`, `openai/gpt-6.1-terra`, `openai/gpt-6-sol`, `openai/gpt-6-luna`, `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna` |
 | Anthropic | `anthropic/claude-fable-5-2`, `anthropic/claude-fable-5-1`, `anthropic/claude-fable-5`, `anthropic/claude-opus-5-5`, `anthropic/claude-opus-5`, `anthropic/claude-sonnet-5-5`, `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-5-5`, `anthropic/claude-opus-4-8`, `anthropic/claude-opus-4-7`, `anthropic/claude-opus-4-6`, `anthropic/claude-opus-4-5`, `anthropic/claude-sonnet-4-6`, `anthropic/claude-haiku-4-5` |
 | Grok | `grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5` (그 밖의 `grok/<id>`는 그대로 전달) |
 | Antigravity | `antigravity/gemini-4-hydrogen`, `antigravity/gemini-4-neon`, `antigravity/gemini-4-carbon` (서버에 로그인된 `agy` CLI를 계정마다 상주 ACP 프로세스로 실행하며, 여러 계정을 weight로 라우팅. Neon과 Carbon은 Antigravity Pro 이상 플랜 전용이라 그 모델이 없는 계정은 400으로 응답. Enterprise 전용 모델은 나열하지 않음) |
@@ -342,6 +342,7 @@ QGRID_PROJECT_NAME=my-service   # request log 프로젝트 라벨
 
 | 모델 | Context (Codex 카탈로그) | 최대 출력 (공개 API) | 1M tokens당 input / cached input / cache write / output |
 |---|---:|---:|---:|
+| `openai/gpt-6.3-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-sol` | 500K | 128K | $2 / $0.10 / $2.50 / $10 |
 | `openai/gpt-6-astra` | 272K | 128K | $10 / $1 / $12.50 / $50 |
@@ -354,17 +355,19 @@ QGRID_PROJECT_NAME=my-service   # request log 프로젝트 라벨
 
 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)와 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)은 2026-11-17에 출시됐습니다. Astra는 GPT-6 Astra보다 input, output, cache write 단가가 20% 낮고 cached input은 $0.40입니다. Sol은 GPT-6.1 Sol과 단가가 같습니다. 두 모델 모두 272K 할증 배율과 Fast 2x 단가가 같습니다. 2026-11-18에 조회한 Codex 카탈로그는 Astra 272K, Sol 500K context window와 `ultra`까지의 effort, 백엔드 기본값 `low`를 명시합니다. 같은 날 로컬 qgrid 서버로 두 모델의 `low`, `ultra`, structured output 생성에 성공했습니다. thinking off는 두 모델 모두 미확인이며, 공개 모델 문서는 API가 effort `none`을 거부한다고 명시합니다.
 
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)는 Standard, long-context, Fast 2x 단가가 GPT-6.2 Astra와 같고 Ultrafast는 없습니다. 2026-12-12에 client 0.177.3으로 조회한 Codex 카탈로그는 272K context window, `ultra`까지의 effort와 `persistent` 모드, 백엔드 기본값 `medium`을 명시합니다. 같은 날 client 0.176.0으로 조회한 카탈로그에는 이 모델이 없었습니다. qgrid는 `ultra`까지의 effort를 받고 `persistent`는 지원하지 않습니다. `persistent`는 effort 단계가 아니라 effort 없이 `reasoning.experimental.persistent`와 hosted `clock` tool을 보내는 24시간 deadline 모드입니다. 공개 모델 문서는 1.05M context, 최대 입력 922K, 최대 출력 128K, text·image·audio 입력을 명시하지만 qgrid는 text와 image 입력만 전달합니다. 2026-12-12에 로컬 qgrid 서버에서 qgrid가 고정해 보내는 `codex_cli_rs/0.147.0` 헤더 그대로 `low`, `ultra`, structured output, SDK 스트리밍 생성에 성공했습니다. thinking off는 확인하지 않았습니다.
+
 ### GPT-5.6 사양
 
 | 모델 | Context (Codex 카탈로그) | 최대 출력 (공개 API) | 1M tokens당 input / cached input / cache write / output |
 |---|---:|---:|---:|
-| `openai/gpt-5.6-sol` | 272K | 128K | $4 / $0.40 / $5 / $20 |
+| `openai/gpt-5.6-sol` | 272K | 128K | $5 / $0.50 / $6.25 / $30 |
 | `openai/gpt-5.6-terra` | 272K | 128K | $2 / $0.20 / $2.50 / $12 |
 | `openai/gpt-5.6-luna` | 272K | 128K | $0.20 / $0.02 / $0.25 / $1.20 |
 
 2026-09-07에 조회한 Codex 카탈로그는 세 모델 모두 272K context window를 제공합니다. Sol과 Terra는 `ultra`까지, Luna는 `max`까지 reasoning effort를 지원합니다. 백엔드 기본값은 Sol이 `low`, Terra와 Luna가 `medium`이며, qgrid SDK의 기본값은 세 모델 모두 `low`입니다. [Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol), [Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra), [Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna)의 공개 API 문서는 별도로 1.05M context, 최대 입력 922K, 최대 출력 128K를 명시합니다. 이 공개 API 한도를 구독 경로의 한도로 간주하지 않습니다.
 
-Qgrid 비용 추정에는 [표준 API 단가](https://developers.openai.com/api/docs/pricing)를 사용합니다. Sol의 표에 명시된 프로모션 가격은 2026-11-30에 끝나며, 이후 단가는 공시되기 전까지 가정하지 않습니다. 입력이 272K tokens를 넘으면 요청 전체에 input/cache 2x, output 1.5x 단가가 적용됩니다. Cache write는 uncached input 단가의 1.25x입니다.
+Qgrid 비용 추정에는 [표준 API 단가](https://developers.openai.com/api/docs/pricing)를 사용합니다. Sol의 프로모션 가격($4 / $0.40 / $5 / $20)은 2026-11-30에 끝났고, 표는 2026-12-12에 가격표에 게시된 단가입니다. 입력이 272K tokens를 넘으면 요청 전체에 input/cache 2x, output 1.5x 단가가 적용됩니다. Cache write는 uncached input 단가의 1.25x입니다.
 
 ---
 

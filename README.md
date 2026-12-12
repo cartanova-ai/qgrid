@@ -316,7 +316,7 @@ With server and AI SDK 2.10.0+, `generateText` returns the request-log ID at `re
 
 | Provider | Models |
 |---|---|
-| OpenAI | `openai/gpt-6.2-astra`, `openai/gpt-6.2-sol`, `openai/gpt-6-astra`, `openai/gpt-6.1-sol`, `openai/gpt-6.1-terra`, `openai/gpt-6-sol`, `openai/gpt-6-luna`, `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna` |
+| OpenAI | `openai/gpt-6.3-astra`, `openai/gpt-6.2-astra`, `openai/gpt-6.2-sol`, `openai/gpt-6-astra`, `openai/gpt-6.1-sol`, `openai/gpt-6.1-terra`, `openai/gpt-6-sol`, `openai/gpt-6-luna`, `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna` |
 | Anthropic | `anthropic/claude-fable-5-2`, `anthropic/claude-fable-5-1`, `anthropic/claude-fable-5`, `anthropic/claude-opus-5-5`, `anthropic/claude-opus-5`, `anthropic/claude-sonnet-5-5`, `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-5-5`, `anthropic/claude-opus-4-8`, `anthropic/claude-opus-4-7`, `anthropic/claude-opus-4-6`, `anthropic/claude-opus-4-5`, `anthropic/claude-sonnet-4-6`, `anthropic/claude-haiku-4-5` |
 | Grok | `grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5` (other `grok/<id>` values are forwarded unchanged) |
 | Antigravity | `antigravity/gemini-4-hydrogen`, `antigravity/gemini-4-neon`, `antigravity/gemini-4-carbon` (runs the server's signed-in `agy` CLI as a resident ACP process per account; several accounts are routed by weight. Neon and Carbon need a Pro or higher Antigravity plan, and an account without the model answers 400. Enterprise-only models are not listed) |
@@ -343,6 +343,7 @@ Other model types use their own factories:
 
 | Model | Context (Codex catalog) | Max output (public API) | Input / cached input / cache write / output per 1M tokens |
 |---|---:|---:|---:|
+| `openai/gpt-6.3-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-sol` | 500K | 128K | $2 / $0.10 / $2.50 / $10 |
 | `openai/gpt-6-astra` | 272K | 128K | $10 / $1 / $12.50 / $50 |
@@ -355,17 +356,19 @@ The Codex catalog fetched on 2026-09-23 advertises a 272K context window for Ast
 
 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) were released on 2026-11-17. Astra costs 20% less than GPT-6 Astra on input, output, and cache writes, with cached input at $0.40; Sol keeps GPT-6.1 Sol's prices. Both use the same 272K long-context multipliers and the 2x Fast rate. The Codex catalog fetched on 2026-11-18 lists a 272K context window for Astra and 500K for Sol, effort through `ultra`, and a `low` backend default. On 2026-11-18, `low`, `ultra`, and structured output succeeded for both through a local qgrid server. Thinking off is unverified for both; the public model pages state that the API rejects effort `none`.
 
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) has the same Standard, long-context, and 2x Fast prices as GPT-6.2 Astra; it has no Ultrafast tier. The Codex catalog fetched on 2026-12-12 with client 0.177.3 lists a 272K context window, effort through `ultra` plus a `persistent` mode, and a `medium` backend default; a fetch the same day with client 0.176.0 omitted the model. qgrid accepts effort through `ultra` and does not support `persistent`: it is not an effort level but a 24-hour deadline mode that sends `reasoning.experimental.persistent` with the hosted `clock` tool and no effort. The public model page lists 1.05M context, 922K maximum input, 128K maximum output, and text, image, and audio input; qgrid forwards only text and image parts. On 2026-12-12, `low`, `ultra`, structured output, and SDK streaming succeeded through a local qgrid server with qgrid's pinned `codex_cli_rs/0.147.0` headers; thinking off was not probed.
+
 ### GPT-5.6 specifications
 
 | Model | Context (Codex catalog) | Max output (public API) | Input / cached input / cache write / output per 1M tokens |
 |---|---:|---:|---:|
-| `openai/gpt-5.6-sol` | 272K | 128K | $4 / $0.40 / $5 / $20 |
+| `openai/gpt-5.6-sol` | 272K | 128K | $5 / $0.50 / $6.25 / $30 |
 | `openai/gpt-5.6-terra` | 272K | 128K | $2 / $0.20 / $2.50 / $12 |
 | `openai/gpt-5.6-luna` | 272K | 128K | $0.20 / $0.02 / $0.25 / $1.20 |
 
 The Codex catalog fetched on 2026-09-07 advertises a 272K context window for all three models. Sol and Terra support reasoning effort through `ultra`; Luna supports it through `max`. Backend defaults are `low` for Sol and `medium` for Terra and Luna, while qgrid's SDK defaults to `low` for all three. The public API model pages for [Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol), [Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra), and [Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) separately list 1.05M context, 922K maximum input, and 128K maximum output; these do not establish the subscription route's limits.
 
-Qgrid uses [Standard API pricing](https://developers.openai.com/api/docs/pricing) for cost estimates. Sol's listed promotional pricing ends on 2026-11-30; no later rate is assumed until one is published. Input over 272K tokens applies 2x input/cache and 1.5x output rates to the full request. Cache writes cost 1.25x the uncached input rate.
+Qgrid uses [Standard API pricing](https://developers.openai.com/api/docs/pricing) for cost estimates. Sol's promotional pricing ($4 / $0.40 / $5 / $20) ended on 2026-11-30; the table shows the rate listed on the pricing page on 2026-12-12. Input over 272K tokens applies 2x input/cache and 1.5x output rates to the full request. Cache writes cost 1.25x the uncached input rate.
 
 ---
 

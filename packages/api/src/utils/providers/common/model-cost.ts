@@ -36,7 +36,7 @@ export interface ModelCosts {
 
 // ── OpenAI ─────────────────────────────────────────────────────────
 //
-// Standard pricing re-verified 2026-11-23 for every OpenAI row below (변동 없음): https://developers.openai.com/api/docs/pricing
+// Standard pricing re-verified 2026-12-12 for every OpenAI row below (GPT-5.6 Sol 프로모션 종료 단가만 변경): https://developers.openai.com/api/docs/pricing
 // 신모델 출시마다 단가가 바뀌므로 모델 추가 시 반드시 공식 페이지 재확인해야함
 
 // OpenAI long-context 할증: 272K 초과 시 input 2x / cached 2x / output 1.5x — 초과분만이 아닌 세션 전체에 적용됨
@@ -50,11 +50,24 @@ const LONG_CONTEXT_272K: NonNullable<ModelCosts["longContext"]> = {
 
 // OpenAI 모델 카탈로그. 단가와 함께 Codex 백엔드가 모델별로 받는 최대 reasoning effort 를 한 곳에 둔다.
 // maxEffort 출처: ~/.codex/models_cache.json 의 supported_reasoning_levels (2026-09-07 확인).
-// 미기재 모델은 xhigh 까지만 받는다.
+// 미기재 모델은 xhigh 까지만 받는다. 카탈로그의 `persistent` 는 effort 가 아니라 24시간 deadline 과
+// hosted clock tool 을 쓰는 별도 모드라 상한 계산에서 뺀다.
 type OpenAIModelSpec = ModelCosts & { maxEffort?: OpenAIEffort };
 
 const OPENAI_COSTS = new Map<string, OpenAIModelSpec>(
   Object.entries({
+    // GPT-6.3 Astra: Standard API pricing verified 2026-12-12, GPT-6.2 Astra 와 모든 단가가 같다.
+    // Codex 카탈로그(2026-12-12, client 0.177.3)는 low~ultra 와 persistent 를 허용하고 기본 effort 는 medium,
+    // context_window 는 272K 다. qgrid 의 요청 형태 + codex_cli_rs/0.147.0 헤더로 2026-12-12 구독 경로 라이브 생성 성공.
+    // @see https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    "gpt-6.3-astra": {
+      maxEffort: "ultra",
+      inputTokens: 8,
+      outputTokens: 40,
+      cachedInputTokens: 0.4,
+      cacheCreationInputTokens: 10,
+      longContext: LONG_CONTEXT_272K,
+    },
     // GPT-6.2 Astra, Sol (2026-11-17 출시): Standard API pricing verified 2026-11-18.
     // Astra 는 GPT-6 Astra 대비 input/output/cache write 20% 인하, cached input $0.40. Sol 은 GPT-6.1 Sol 과 같다.
     // Codex 카탈로그(2026-11-18, client 0.169.0)는 둘 다 ultra 까지 허용하고 기본 effort 는 low,
@@ -137,14 +150,14 @@ const OPENAI_COSTS = new Map<string, OpenAIModelSpec>(
     // @see https://developers.openai.com/api/docs/models/gpt-5.6-sol
     // @see https://developers.openai.com/api/docs/models/gpt-5.6-terra
     // @see https://developers.openai.com/api/docs/models/gpt-5.6-luna
-    // Sol's promotional pricing ends 2026-11-30 (pricing page footnote, checked 2026-11-23). The rate after
-    // that is not published: recheck official pricing in December instead of guessing a reversion.
+    // Sol's promotional $4/$20 pricing ended 2026-11-30. The pricing page checked 2026-12-12 lists
+    // $5/$30, cached $0.50 and 30m cache write $6.25.
     "gpt-5.6-sol": {
       maxEffort: "ultra",
-      inputTokens: 4,
-      outputTokens: 20,
-      cachedInputTokens: 0.4,
-      cacheCreationInputTokens: 5,
+      inputTokens: 5,
+      outputTokens: 30,
+      cachedInputTokens: 0.5,
+      cacheCreationInputTokens: 6.25,
       longContext: LONG_CONTEXT_272K,
     },
     "gpt-5.6-terra": {
@@ -276,9 +289,9 @@ const GROK_LONG_CONTEXT_200K: NonNullable<ModelCosts["longContext"]> = {
   outputMultiplier: 2,
 };
 
-// "Grok 4.7 Fast (Cursor and Grok Build only)" on the same page: $4/$1/$12 below 200k and
-// $6/$1.50/$18 from 200k. The page names no model id; mapping it to the subscription catalog id
-// `grok-4.7-build-fast` is an inference from the name.
+// "Grok 4.7 Fast pricing (Grok Build only)" on the same page (re-read 2026-12-12): $4/$1/$12 below
+// 200k and $6/$1.50/$18 from 200k; it is not offered on the public API. The page names no model id;
+// mapping it to the subscription catalog id `grok-4.7-build-fast` is an inference from the name.
 const GROK_FAST_LONG_CONTEXT_200K: NonNullable<ModelCosts["longContext"]> = {
   threshold: 199_999,
   inputMultiplier: 1.5,
@@ -485,11 +498,12 @@ export function getModelCosts(model: string): ModelCosts {
   );
 }
 
-// Verified Fast API rates for the currently served Codex models (2026-10-16).
+// Verified Fast API rates for the currently served Codex models (2026-12-12).
 // Applies to all token categories and long context; not the 2.5x subscription quota multiplier.
 // https://developers.openai.com/api/docs/pricing
 const OPENAI_FAST_MULTIPLIERS = new Map<string, number>(
   Object.entries({
+    "gpt-6.3-astra": 2,
     "gpt-6.2-astra": 2,
     "gpt-6.2-sol": 2,
     "gpt-6-astra": 2,
@@ -599,7 +613,11 @@ const STT_USD_PER_MINUTE = new Map([
   ["grok/grok-voice-transcribe-2.0", 0.1 / 60],
 ]);
 
-// GPT-Live, USD per minute of session audio (OpenAI list price, billed per second; checked 2026-11-10).
+// GPT-Live, USD per minute of session audio (OpenAI active rate, billed per second; checked 2026-12-12).
+// The $0.02 standby rate applies only while inference is paused in a session configured for standby
+// (session.wake_policy / idle_timeout_s). qgrid's session payload sets neither, so inference stays
+// active for the whole session and all reported audio time is billed at the active rate. The wire
+// model gpt-live-1.1-codex has the same active rate as gpt-live-1.
 const LIVE_USD_PER_MINUTE = new Map([["openai/gpt-live-1", 0.05]]);
 
 const GROK_TTS_USD_PER_CHARACTER = 15 / 1_000_000;
@@ -625,8 +643,8 @@ export function openaiSpeechCost(
 
 /**
  * Native Decisions on gpt-6-luna: Luna's input and cached-input rates; output is not charged
- * (https://developers.openai.com/api/docs/guides/decisions, 2026-11-13). Cache writes use Luna's
- * table rate, which the Decisions pages do not confirm.
+ * (https://developers.openai.com/api/docs/guides/decisions). The guide (checked 2026-12-12) states that
+ * cache-read and cache-write rates match the standard gpt-6-luna prompt caching rates.
  */
 export function openaiDecisionCost(usage: {
   inputTokens: number;

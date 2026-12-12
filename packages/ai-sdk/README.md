@@ -216,7 +216,7 @@ const { text } = await generateText({
 | `logger` | `boolean` | both providers | qgrid request logging. Defaults to `true`; `false` disables request-log persistence for this generation without disabling client tools or multi-step continuation |
 | `sessionKey` | `string` | OpenAI, Grok (Grok also accepts `providerOptions.xai.promptCacheKey`), and Antigravity; not Anthropic | Multi-turn conversation identifier used to derive opaque prompt-cache affinity while replaying full history (see [below](#multi-turn-prompt-cache-sessionkey)) |
 | `thinking` | `boolean` | Both providers | Omit to preserve existing model behavior. `true` enables thinking with effort; `false` ignores request effort and config `defaultEffort`. Unsupported models or runtimes return an error |
-| `effort` | OpenAI: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` \| `"ultra"` | OpenAI only (`QgridOpenAIProviderOptions`) | Reasoning depth on the ChatGPT-subscription Codex route. GPT-6 Astra, GPT-6/6.1 Sol, GPT-6.1 Terra, and GPT-5.6 Sol/Terra support effort through `"ultra"`, which qgrid sends to the backend as `"max"` (Codex's ultra adds sub-agent delegation that qgrid does not run); GPT-6 Luna and GPT-5.6 Luna support it through `"max"`; a value the model does not support is silently ignored by the server and the backend default applies. `"none"`/`"minimal"` are not public effort values; use `thinking: false` to disable thinking |
+| `effort` | OpenAI: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` \| `"ultra"` | OpenAI only (`QgridOpenAIProviderOptions`) | Reasoning depth on the ChatGPT-subscription Codex route. GPT-6/6.2/6.3 Astra, GPT-6/6.1/6.2 Sol, GPT-6.1 Terra, and GPT-5.6 Sol/Terra support effort through `"ultra"`, which qgrid sends to the backend as `"max"` (Codex's ultra adds sub-agent delegation that qgrid does not run); GPT-6 Luna and GPT-5.6 Luna support it through `"max"`; a value the model does not support is silently ignored by the server and the backend default applies. `"none"`/`"minimal"` are not public effort values; use `thinking: false` to disable thinking. GPT-6.3 Astra's Codex `persistent` mode is a 24-hour deadline mode, not an effort, and is not supported |
 | `effort` | Anthropic: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | Anthropic only (`QgridAnthropicProviderOptions`) | Claude Code `--effort` levels. Values outside this set are silently ignored and qgrid's default (`"low"`) applies; per-model limits (for example no `"xhigh"` on Sonnet 4.6) are handled by Claude Code |
 | `verbosity` | `"low"` \| `"medium"` \| `"high"` | OpenAI only | Response text verbosity |
 | `reasoningSummary` | `"auto"` \| `"concise"` \| `"detailed"` \| `"none"` | OpenAI only | Reasoning summary output mode |
@@ -806,6 +806,7 @@ The `qgrid()` provider has its own lifecycle, so the logger automatically suppre
 ```typescript
 type QgridSupportedModel =
   // OpenAI (direct private Codex Responses backend)
+  | "openai/gpt-6.3-astra"
   | "openai/gpt-6.2-astra"
   | "openai/gpt-6.2-sol"
   | "openai/gpt-6-astra"
@@ -858,6 +859,7 @@ SDK 3.3.0 removed the ids the subscription routes no longer serve: `openai/gpt-5
 
 | Model | Context (Codex catalog) | Max output (public API) | Input / cached input / cache write / output per 1M tokens |
 | --- | ---: | ---: | ---: |
+| `openai/gpt-6.3-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-sol` | 500K | 128K | $2 / $0.10 / $2.50 / $10 |
 | `openai/gpt-6-astra` | 272K | 128K | $10 / $1 / $12.50 / $50 |
@@ -870,17 +872,19 @@ The Codex catalog fetched on 2026-09-23 advertises a 272K context window for Ast
 
 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) were released on 2026-11-17. Astra costs 20% less than GPT-6 Astra on input, output, and cache writes, with cached input at $0.40; Sol keeps GPT-6.1 Sol's prices. Both use the same 272K long-context multipliers and the 2x Fast rate. The Codex catalog fetched on 2026-11-18 lists a 272K context window for Astra and 500K for Sol, effort through `ultra`, and a `low` backend default. On 2026-11-18, `low`, `ultra`, and structured output succeeded for both through a local qgrid server. Thinking off is unverified for both; the public model pages state that the API rejects effort `none`.
 
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) has the same Standard, long-context, and 2x Fast prices as GPT-6.2 Astra; it has no Ultrafast tier. The Codex catalog fetched on 2026-12-12 with client 0.177.3 lists a 272K context window, effort through `ultra` plus a `persistent` mode, and a `medium` backend default; a fetch the same day with client 0.176.0 omitted the model. qgrid accepts effort through `ultra` and does not support `persistent`: it is not an effort level but a 24-hour deadline mode that sends `reasoning.experimental.persistent` with the hosted `clock` tool and no effort. The public model page lists 1.05M context, 922K maximum input, 128K maximum output, and text, image, and audio input; qgrid forwards only text and image parts. On 2026-12-12, `low`, `ultra`, structured output, and SDK streaming succeeded through a local qgrid server with qgrid's pinned `codex_cli_rs/0.147.0` headers; thinking off was not probed.
+
 ### GPT-5.6 specifications
 
 | Model | Context (Codex catalog) | Max output (public API) | Input / cached input / cache write / output per 1M tokens |
 | --- | ---: | ---: | ---: |
-| `openai/gpt-5.6-sol` | 272K | 128K | $4 / $0.40 / $5 / $20 |
+| `openai/gpt-5.6-sol` | 272K | 128K | $5 / $0.50 / $6.25 / $30 |
 | `openai/gpt-5.6-terra` | 272K | 128K | $2 / $0.20 / $2.50 / $12 |
 | `openai/gpt-5.6-luna` | 272K | 128K | $0.20 / $0.02 / $0.25 / $1.20 |
 
 The Codex catalog fetched on 2026-09-07 advertises a 272K context window for all three models. Sol and Terra support reasoning effort through `ultra`; Luna supports it through `max`. Backend defaults are `low` for Sol and `medium` for Terra and Luna, while qgrid's SDK defaults to `low` for all three. The public API model pages for [Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol), [Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra), and [Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) separately list 1.05M context, 922K maximum input, and 128K maximum output; these do not establish the subscription route's limits.
 
-Qgrid uses [Standard API pricing](https://developers.openai.com/api/docs/pricing) for cost estimates. Sol's listed promotional pricing ends on 2026-11-30; no later rate is assumed until one is published. Input over 272K tokens applies 2x input/cache and 1.5x output rates to the full request. Cache writes cost 1.25x the uncached input rate.
+Qgrid uses [Standard API pricing](https://developers.openai.com/api/docs/pricing) for cost estimates. Sol's promotional pricing ($4 / $0.40 / $5 / $20) ended on 2026-11-30; the table shows the rate listed on the pricing page on 2026-12-12. Input over 272K tokens applies 2x input/cache and 1.5x output rates to the full request. Cache writes cost 1.25x the uncached input rate.
 
 `anthropic/claude-fable-5` has a 1M context window and 128K max output. Its standard prices per 1M tokens are $10 input, $1 cache read, $12.50 five-minute cache write, $20 one-hour cache write, and $50 output. qgrid preserves Claude's 5m/1h cache-creation breakdown and prices each TTL separately; only legacy responses without that breakdown fall back to the one-hour TTL automatically selected by Claude Code on subscription OAuth. Fable requires always-on adaptive thinking, so qgrid preserves adaptive thinking for this model.
 
