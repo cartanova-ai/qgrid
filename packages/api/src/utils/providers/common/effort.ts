@@ -15,6 +15,7 @@ const logger = getLogger(["qgrid", "effort"]);
 
 // Codex 구독 백엔드 모델 카탈로그(~/.codex/models_cache.json) 의 supported_reasoning_levels 합집합.
 // Public effort options exclude none/minimal. thinking:false maps to wire-level none separately.
+// `persistent` is a 24-hour deadline mode (reasoning.experimental + hosted clock tool), not an effort; excluded.
 export const OPENAI_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 
 export type OpenAIEffort = (typeof OPENAI_EFFORTS)[number];

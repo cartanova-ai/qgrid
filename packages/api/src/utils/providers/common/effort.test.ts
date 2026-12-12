@@ -24,6 +24,9 @@ describe("resolveOpenAIEffort", () => {
     expect(resolveOpenAIEffort("gpt-5.6-terra", "ultra")).toBe("ultra");
     expect(resolveOpenAIEffort("gpt-5.6-luna", "max")).toBe("max");
     expect(resolveOpenAIEffort("gpt-6.2-astra", "ultra")).toBe("ultra");
+    expect(resolveOpenAIEffort("gpt-6.3-astra", "ultra")).toBe("ultra");
+    // persistent 는 effort 가 아닌 24시간 deadline 모드라 받지 않는다.
+    expect(resolveOpenAIEffort("gpt-6.3-astra", "persistent")).toBeUndefined();
     expect(resolveOpenAIEffort("gpt-6.2-sol", "ultra")).toBe("ultra");
     expect(resolveOpenAIEffort("gpt-6.1-sol", "ultra")).toBe("ultra");
     expect(resolveOpenAIEffort("gpt-6.1-terra", "ultra")).toBe("ultra");

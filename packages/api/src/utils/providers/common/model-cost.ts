@@ -50,11 +50,24 @@ const LONG_CONTEXT_272K: NonNullable<ModelCosts["longContext"]> = {
 
 // OpenAI 모델 카탈로그. 단가와 함께 Codex 백엔드가 모델별로 받는 최대 reasoning effort 를 한 곳에 둔다.
 // maxEffort 출처: ~/.codex/models_cache.json 의 supported_reasoning_levels (2026-09-07 확인).
-// 미기재 모델은 xhigh 까지만 받는다.
+// 미기재 모델은 xhigh 까지만 받는다. 카탈로그의 `persistent` 는 effort 가 아니라 24시간 deadline 과
+// hosted clock tool 을 쓰는 별도 모드라 상한 계산에서 뺀다.
 type OpenAIModelSpec = ModelCosts & { maxEffort?: OpenAIEffort };
 
 const OPENAI_COSTS = new Map<string, OpenAIModelSpec>(
   Object.entries({
+    // GPT-6.3 Astra: Standard API pricing verified 2026-12-12, GPT-6.2 Astra 와 모든 단가가 같다.
+    // Codex 카탈로그(2026-12-12, client 0.177.3)는 low~ultra 와 persistent 를 허용하고 기본 effort 는 medium,
+    // context_window 는 272K 다. qgrid 의 요청 형태 + codex_cli_rs/0.147.0 헤더로 2026-12-12 구독 경로 라이브 생성 성공.
+    // @see https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    "gpt-6.3-astra": {
+      maxEffort: "ultra",
+      inputTokens: 8,
+      outputTokens: 40,
+      cachedInputTokens: 0.4,
+      cacheCreationInputTokens: 10,
+      longContext: LONG_CONTEXT_272K,
+    },
     // GPT-6.2 Astra, Sol (2026-11-17 출시): Standard API pricing verified 2026-11-18.
     // Astra 는 GPT-6 Astra 대비 input/output/cache write 20% 인하, cached input $0.40. Sol 은 GPT-6.1 Sol 과 같다.
     // Codex 카탈로그(2026-11-18, client 0.169.0)는 둘 다 ultra 까지 허용하고 기본 effort 는 low,
@@ -485,11 +498,12 @@ export function getModelCosts(model: string): ModelCosts {
   );
 }
 
-// Verified Fast API rates for the currently served Codex models (2026-10-16).
+// Verified Fast API rates for the currently served Codex models (2026-12-12).
 // Applies to all token categories and long context; not the 2.5x subscription quota multiplier.
 // https://developers.openai.com/api/docs/pricing
 const OPENAI_FAST_MULTIPLIERS = new Map<string, number>(
   Object.entries({
+    "gpt-6.3-astra": 2,
     "gpt-6.2-astra": 2,
     "gpt-6.2-sol": 2,
     "gpt-6-astra": 2,

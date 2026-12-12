@@ -51,7 +51,7 @@ availability or identical limits on qgrid's ChatGPT-subscription route.
    Report mocked tests separately from any live smoke test. Model registration does not authorize
    a release, version bump, deployment, or remote migration.
 
-### GPT-6 Astra, Sol, Luna, GPT-6.1 Sol, GPT-6.1 Terra, and GPT-6.2 Astra/Sol
+### GPT-6 Astra, Sol, Luna, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6.2 Astra/Sol, and GPT-6.3 Astra
 
 `openai/gpt-6-astra` uses the existing text generation, streaming and structured-output paths.
 The model supports image input. The language-model SDK adapter forwards user-message image parts
@@ -116,6 +116,27 @@ list 1.05M context, 922K maximum input, 128K maximum output, structured outputs,
 (Astra `ultra` once returned a transient `servers are currently overloaded` before succeeding). Thinking off was not
 probed; both stay outside `THINKING_OFF_MODELS`.
 
+`openai/gpt-6.3-astra` uses the same paths. Its Standard prices (input $8, cached input $0.40, 30-minute cache write
+$10, output $40), 272K long-context rates, and 2x Fast rate are identical to GPT-6.2 Astra; it has no Ultrafast tier
+([model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra), [pricing](https://developers.openai.com/api/docs/pricing),
+checked 2026-12-12). The public page lists 1.05M context, 922K maximum input, 128K maximum output, text, image, and
+audio input, and effort `low` through `max`. The Codex subscription catalog fetched 2026-12-12 with
+`client_version=0.177.3` lists `context_window=272000`, effort through `ultra` plus `persistent`, default `medium`,
+`multi_agent_reasoning_effort=xhigh`, and text+image+audio input; a fetch the same day with `client_version=0.176.0`
+omitted the model, so catalog visibility is client-version gated. Generation is not: on 2026-12-12, `low`, `ultra`,
+structured output, and AI SDK streaming succeeded through a local qgrid server with the pinned `codex_cli_rs/0.147.0`
+headers, and the response named `gpt-6.3-astra`. Thinking off was not probed; it stays outside `THINKING_OFF_MODELS`.
+qgrid forwards only text and image parts, so audio input is not available through the SDK.
+
+`persistent` is not an effort level. It is a 24-hour deadline mode
+([guide](https://developers.openai.com/api/docs/guides/persistent-reasoning)): the request omits `reasoning.effort`, sets
+`reasoning.experimental.persistent.deadline: "24h"`, and adds the hosted `clock` tool; responses carry
+`reasoning_deadline` and `current_time_reminder` items, and the turn ends `incomplete` with
+`reasoning_deadline_exceeded` when time runs out. Codex also injects a `persistent_turn_budget` instruction for it.
+qgrid does not support it: it keeps hosted tools disabled, uses a 600-second default request timeout, and has no
+background-response lifecycle. `OPENAI_EFFORTS` therefore stays `low` through `ultra`, and `maxEffort` for
+GPT-6.3 Astra is `ultra`.
+
 `ultra` is a Codex client mode, not a wire value: the backend rejects it with `Invalid value: 'ultra'` and accepts
 effort only through `max`. Codex CLI pairs `ultra` with sub-agent delegation and sends the catalog's
 `multi_agent_reasoning_effort` (`xhigh` for Astra and GPT-6.1 Sol/Terra), else `max`, else the highest supported
@@ -125,11 +146,12 @@ single-request reasoning; request logs keep the requested `ultra`. Before this m
 
 ## Existing OpenAI model pricing and limits
 
-Checked 2026-09-23 (GPT-6.1 rows 2026-10-27, GPT-6.2 rows 2026-11-18) against the official [Standard pricing table](https://developers.openai.com/api/docs/pricing)
+Checked 2026-09-23 (GPT-6.1 rows 2026-10-27, GPT-6.2 rows 2026-11-18, GPT-6.3 Astra row 2026-12-12) against the official [Standard pricing table](https://developers.openai.com/api/docs/pricing)
 and the local Codex subscription catalog. Prices are USD per million tokens:
 
 | Model | Input | Cached input | Cache write | Output | Codex context | Maximum Codex effort |
 |---|---:|---:|---:|---:|---:|---|
+| GPT-6.3 Astra | 8 | 0.40 | 10 | 40 | 272K | ultra |
 | GPT-6.2 Astra | 8 | 0.40 | 10 | 40 | 272K | ultra |
 | GPT-6.2 Sol | 2 | 0.10 | 2.50 | 10 | 500K | ultra |
 | GPT-6 Astra | 10 | 1 | 12.50 | 50 | 272K | ultra |
@@ -146,7 +168,7 @@ GPT-5.3-Codex-Spark has a 128K catalog context and effort through `xhigh`; its t
 remains an explicitly documented generic estimate. Retired model pricing rows remain for legacy logs.
 The catalog does not establish a maximum output size. GPT-5.6 public API specifications list 1.05M
 context, 922K maximum input and 128K maximum output; do not conflate them with the subscription limits.
-Codex default effort is `low` for GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra and GPT-5.6 Sol, `medium` for GPT-6 Astra/Sol/Luna, and GPT-5.6 Terra/Luna.
+Codex default effort is `low` for GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra and GPT-5.6 Sol, `medium` for GPT-6.3 Astra, GPT-6 Astra/Sol/Luna, and GPT-5.6 Terra/Luna.
 SDK 3.3.0 removed the ids the Codex/ChatGPT route no longer serves from the SDK type, the price table, and the thinking-off list: GPT-5.5 (rejected for ChatGPT accounts on 2026-11-13), GPT-5.4 and GPT-5.4 mini (retired 2026-08-31; a 2026-12-11 request returned `The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.`, which qgrid surfaces as 500), GPT-5.3 Codex, GPT-5.3 Codex Spark, and GPT-5.2. Request logs keep their stored costs; the read path never reprices them.
 The SDK default remains `low` regardless of the backend default.
 

@@ -214,7 +214,7 @@ const { text } = await generateText({
 | `logger` | `boolean` | 공통 | qgrid request log 저장 여부. 기본값은 `true`. `false`로 설정해도 client tool 실행과 multi-step 연결은 계속 동작 |
 | `sessionKey` | `string` | OpenAI, Grok (Grok은 `providerOptions.xai.promptCacheKey`도 받음), Antigravity. Anthropic은 미적용 | 전체 history 재전송 시 불투명 prompt-cache affinity를 파생하는 멀티턴 대화 식별자 ([아래](#멀티턴-prompt-cache-sessionkey) 참조) |
 | `thinking` | `boolean` | 공통 | 생략하면 기존 모델별 동작 유지. `true`는 effort로 깊이를 조절하고, `false`는 요청 effort와 config `defaultEffort`를 무시. 모델·실행 경로 미지원 시 오류 |
-| `effort` | OpenAI: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` \| `"ultra"` | OpenAI 전용 (`QgridOpenAIProviderOptions`) | ChatGPT 구독 Codex 경로의 reasoning 깊이. GPT-6 Astra, GPT-6/6.1 Sol, GPT-6.1 Terra, GPT-5.6 Sol/Terra는 `"ultra"`까지 지원하되 qgrid는 `"ultra"`를 백엔드에 `"max"`로 보내며(Codex의 ultra는 qgrid가 실행하지 않는 하위 에이전트 위임을 포함), GPT-6 Luna와 GPT-5.6 Luna는 `"max"`까지 지원하며, 모델이 지원하지 않는 값은 서버가 조용히 무시하고 백엔드 기본값을 적용. `"none"`/`"minimal"`은 공개 effort 값이 아니며 thinking 비활성화에는 `thinking: false`를 사용 |
+| `effort` | OpenAI: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` \| `"ultra"` | OpenAI 전용 (`QgridOpenAIProviderOptions`) | ChatGPT 구독 Codex 경로의 reasoning 깊이. GPT-6/6.2/6.3 Astra, GPT-6/6.1/6.2 Sol, GPT-6.1 Terra, GPT-5.6 Sol/Terra는 `"ultra"`까지 지원하되 qgrid는 `"ultra"`를 백엔드에 `"max"`로 보내며(Codex의 ultra는 qgrid가 실행하지 않는 하위 에이전트 위임을 포함), GPT-6 Luna와 GPT-5.6 Luna는 `"max"`까지 지원하며, 모델이 지원하지 않는 값은 서버가 조용히 무시하고 백엔드 기본값을 적용. `"none"`/`"minimal"`은 공개 effort 값이 아니며 thinking 비활성화에는 `thinking: false`를 사용. GPT-6.3 Astra의 Codex `persistent`는 effort가 아닌 24시간 deadline 모드라 지원하지 않음 |
 | `effort` | Anthropic: `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | Anthropic 전용 (`QgridAnthropicProviderOptions`) | Claude Code `--effort` 허용값. 집합 밖의 값은 서버가 조용히 무시하고 qgrid 기본(`"low"`)을 적용. 모델별 상한(예: Sonnet 4.6은 `"xhigh"` 없음)은 Claude Code가 처리 |
 | `verbosity` | `"low"` \| `"medium"` \| `"high"` | OpenAI 전용 | 응답 텍스트의 상세도 |
 | `reasoningSummary` | `"auto"` \| `"concise"` \| `"detailed"` \| `"none"` | OpenAI 전용 | 추론 요약 출력 방식 |
@@ -782,6 +782,7 @@ AI SDK response metadata로 실제 serving 모델을 다르게 보고하면 step
 ```typescript
 type QgridSupportedModel =
   // OpenAI (direct private Codex Responses backend)
+  | "openai/gpt-6.3-astra"
   | "openai/gpt-6.2-astra"
   | "openai/gpt-6.2-sol"
   | "openai/gpt-6-astra"
@@ -829,6 +830,7 @@ SDK 3.3.0에서 구독 경로가 더 이상 제공하지 않는 id를 타입에�
 
 | 모델 | Context (Codex 카탈로그) | 최대 출력 (공개 API) | 1M tokens당 input / cached input / cache write / output |
 | --- | ---: | ---: | ---: |
+| `openai/gpt-6.3-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-astra` | 272K | 128K | $8 / $0.40 / $10 / $40 |
 | `openai/gpt-6.2-sol` | 500K | 128K | $2 / $0.10 / $2.50 / $10 |
 | `openai/gpt-6-astra` | 272K | 128K | $10 / $1 / $12.50 / $50 |
@@ -839,6 +841,8 @@ SDK 3.3.0에서 구독 경로가 더 이상 제공하지 않는 id를 타입에�
 
 2026-09-23에 조회한 Codex 카탈로그는 Astra, Sol, Luna 모두 272K context window를 제공합니다. Astra와 Sol은 `ultra`까지, Luna는 `max`까지 reasoning effort를 지원합니다. 백엔드 기본값은 세 모델 모두 `medium`이며, qgrid SDK의 기본값은 기존대로 `low`이니 다른 깊이가 필요하면 effort를 명시하세요. [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra), [Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)의 공개 API 문서는 별도로 1.05M context, 최대 입력 922K, 최대 출력 128K와 `max`까지의 effort를 명시하며 `ultra`는 포함하지 않습니다. 이 공개 API 한도를 구독 경로의 한도로 간주하지 않습니다. Qgrid 비용 추정에는 [표준 API 단가](https://developers.openai.com/api/docs/pricing)를 사용합니다. Cache write는 uncached input 단가의 1.25x이며, 입력이 272K tokens를 넘으면 요청 전체에 input/cache 2x, output 1.5x 단가가 적용됩니다. GPT-6 Sol과 Luna(2026-09-22 출시)는 GPT-5.6 Sol/Luna의 절반 단가이며, 기존 모델 단가는 2026-09-23에 재확인했고 변동이 없습니다. [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol)(2026-09-29 출시)은 GPT-6 Sol과 단가가 같고 cached input만 $0.10입니다. 2026-09-30에 조회한 Codex 카탈로그는 272K context window, `ultra`까지의 effort, 백엔드 기본값 `low`를 명시하며, 같은 날 qgrid 요청 형태로 라이브 생성에 성공했습니다. [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)(2026-10-26 출시)는 GPT-6.1 Sol의 정확히 절반 단가($1 / $0.05 / $1.25 / $5)이며 272K 할증 배율은 같습니다. 2026-10-27에 조회한 Codex 카탈로그는 500K context window, `ultra`까지의 effort, 백엔드 기본값 `low`를 명시하며, 같은 날 qgrid 경로로 라이브 생성, structured output, thinking off에 성공했습니다. 같은 카탈로그에서 GPT-6.1 Sol의 context window도 500K로 바뀌었습니다.
 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)와 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)은 2026-11-17에 출시됐습니다. Astra는 GPT-6 Astra보다 input, output, cache write 단가가 20% 낮고 cached input은 $0.40입니다. Sol은 GPT-6.1 Sol과 단가가 같습니다. 두 모델 모두 272K 할증 배율과 Fast 2x 단가가 같습니다. 2026-11-18에 조회한 Codex 카탈로그는 Astra 272K, Sol 500K context window와 `ultra`까지의 effort, 백엔드 기본값 `low`를 명시합니다. 같은 날 로컬 qgrid 서버로 두 모델의 `low`, `ultra`, structured output 생성에 성공했습니다. thinking off는 두 모델 모두 미확인이며, 공개 모델 문서는 API가 effort `none`을 거부한다고 명시합니다.
+
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)는 Standard, long-context, Fast 2x 단가가 GPT-6.2 Astra와 같고 Ultrafast는 없습니다. 2026-12-12에 client 0.177.3으로 조회한 Codex 카탈로그는 272K context window, `ultra`까지의 effort와 `persistent` 모드, 백엔드 기본값 `medium`을 명시합니다. 같은 날 client 0.176.0으로 조회한 카탈로그에는 이 모델이 없었습니다. qgrid는 `ultra`까지의 effort를 받고 `persistent`는 지원하지 않습니다. `persistent`는 effort 단계가 아니라 effort 없이 `reasoning.experimental.persistent`와 hosted `clock` tool을 보내는 24시간 deadline 모드입니다. 공개 모델 문서는 1.05M context, 최대 입력 922K, 최대 출력 128K, text·image·audio 입력을 명시하지만 qgrid는 text와 image 입력만 전달합니다. 2026-12-12에 로컬 qgrid 서버에서 qgrid가 고정해 보내는 `codex_cli_rs/0.147.0` 헤더 그대로 `low`, `ultra`, structured output, SDK 스트리밍 생성에 성공했습니다. thinking off는 확인하지 않았습니다.
 
 ### GPT-5.6 사양
 
