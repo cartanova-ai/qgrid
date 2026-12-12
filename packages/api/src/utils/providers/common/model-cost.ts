@@ -36,7 +36,7 @@ export interface ModelCosts {
 
 // ── OpenAI ─────────────────────────────────────────────────────────
 //
-// Standard pricing re-verified 2026-11-23 for every OpenAI row below (변동 없음): https://developers.openai.com/api/docs/pricing
+// Standard pricing re-verified 2026-12-12 for every OpenAI row below (GPT-5.6 Sol 프로모션 종료 단가만 변경): https://developers.openai.com/api/docs/pricing
 // 신모델 출시마다 단가가 바뀌므로 모델 추가 시 반드시 공식 페이지 재확인해야함
 
 // OpenAI long-context 할증: 272K 초과 시 input 2x / cached 2x / output 1.5x — 초과분만이 아닌 세션 전체에 적용됨
@@ -150,14 +150,14 @@ const OPENAI_COSTS = new Map<string, OpenAIModelSpec>(
     // @see https://developers.openai.com/api/docs/models/gpt-5.6-sol
     // @see https://developers.openai.com/api/docs/models/gpt-5.6-terra
     // @see https://developers.openai.com/api/docs/models/gpt-5.6-luna
-    // Sol's promotional pricing ends 2026-11-30 (pricing page footnote, checked 2026-11-23). The rate after
-    // that is not published: recheck official pricing in December instead of guessing a reversion.
+    // Sol's promotional $4/$20 pricing ended 2026-11-30. The pricing page checked 2026-12-12 lists
+    // $5/$30, cached $0.50 and 30m cache write $6.25.
     "gpt-5.6-sol": {
       maxEffort: "ultra",
-      inputTokens: 4,
-      outputTokens: 20,
-      cachedInputTokens: 0.4,
-      cacheCreationInputTokens: 5,
+      inputTokens: 5,
+      outputTokens: 30,
+      cachedInputTokens: 0.5,
+      cacheCreationInputTokens: 6.25,
       longContext: LONG_CONTEXT_272K,
     },
     "gpt-5.6-terra": {

@@ -146,7 +146,7 @@ single-request reasoning; request logs keep the requested `ultra`. Before this m
 
 ## Existing OpenAI model pricing and limits
 
-Checked 2026-09-23 (GPT-6.1 rows 2026-10-27, GPT-6.2 rows 2026-11-18, GPT-6.3 Astra row 2026-12-12) against the official [Standard pricing table](https://developers.openai.com/api/docs/pricing)
+Checked 2026-09-23 (GPT-6.1 rows 2026-10-27, GPT-6.2 rows 2026-11-18, GPT-6.3 Astra and GPT-5.6 Sol rows 2026-12-12) against the official [Standard pricing table](https://developers.openai.com/api/docs/pricing)
 and the local Codex subscription catalog. Prices are USD per million tokens:
 
 | Model | Input | Cached input | Cache write | Output | Codex context | Maximum Codex effort |
@@ -159,7 +159,7 @@ and the local Codex subscription catalog. Prices are USD per million tokens:
 | GPT-6.1 Terra | 1 | 0.05 | 1.25 | 5 | 500K | ultra |
 | GPT-6 Sol | 2 | 0.20 | 2.50 | 10 | 272K | ultra |
 | GPT-6 Luna | 0.10 | 0.01 | 0.125 | 0.50 | 272K | max |
-| GPT-5.6 Sol | 4 | 0.40 | 5 | 20 | 272K | ultra |
+| GPT-5.6 Sol | 5 | 0.50 | 6.25 | 30 | 272K | ultra |
 | GPT-5.6 Terra | 2 | 0.20 | 2.50 | 12 | 272K | ultra |
 | GPT-5.6 Luna | 0.20 | 0.02 | 0.25 | 1.20 | 272K | max |
 | GPT-5.5 | 5 | 0.50 | Not published | 30 | 272K | xhigh |
@@ -172,10 +172,9 @@ Codex default effort is `low` for GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra and GPT-5
 SDK 3.3.0 removed the ids the Codex/ChatGPT route no longer serves from the SDK type, the price table, and the thinking-off list: GPT-5.5 (rejected for ChatGPT accounts on 2026-11-13), GPT-5.4 and GPT-5.4 mini (retired 2026-08-31; a 2026-12-11 request returned `The 'gpt-5.4-mini' model is not supported when using Codex with a ChatGPT account.`, which qgrid surfaces as 500), GPT-5.3 Codex, GPT-5.3 Codex Spark, and GPT-5.2. Request logs keep their stored costs; the read path never reprices them.
 The SDK default remains `low` regardless of the backend default.
 
-Sol's promotional pricing ends 2026-11-30 (pricing page footnote, checked 2026-11-23; see the
-[model page](https://developers.openai.com/api/docs/models/gpt-5.6-sol)). The rate after that is not published.
-Keep the latest verified rates until another official rate is published; never guess a future reversion.
-All OpenAI rows in `model-cost.ts` were re-verified against the pricing page on 2026-11-23 without changes. Above 272K input,
+GPT-5.6 Sol's promotional pricing ($4 / $0.40 / $5 / $20) ended 2026-11-30; the pricing page checked 2026-12-12 lists
+$5 / $0.50 / $6.25 / $30, and `model-cost.ts` uses those rates. Never guess a price change before it is published.
+All OpenAI rows in `model-cost.ts` were re-verified against the pricing page on 2026-12-12; only GPT-5.6 Sol changed. Above 272K input,
 GPT-6, GPT-5.6 and GPT-5.5 apply 2x input/cache and 1.5x output to the full request.
 
 Changing the price table affects new calculations and legacy estimates that resolve rates on read.

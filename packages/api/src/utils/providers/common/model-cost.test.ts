@@ -123,7 +123,7 @@ describe("calculateCostUsd", () => {
     ["gpt-6.1-terra", 0.25],
     ["gpt-6-sol", 0.52],
     ["gpt-6-luna", 0.026],
-    ["gpt-5.6-sol", 1.04],
+    ["gpt-5.6-sol", 1.4],
     ["gpt-5.6-terra", 0.56],
     ["gpt-5.6-luna", 0.056],
   ])("prices %s fast input, cached input, cache writes and output", (model, expected) => {
@@ -182,7 +182,7 @@ describe("calculateCostUsd", () => {
     ["gpt-6.1-terra", 1, 5, 0.05, 1.25],
     ["gpt-6-sol", 2, 10, 0.2, 2.5],
     ["gpt-6-luna", 0.1, 0.5, 0.01, 0.125],
-    ["gpt-5.6-sol", 4, 20, 0.4, 5],
+    ["gpt-5.6-sol", 5, 30, 0.5, 6.25],
     ["gpt-5.6-terra", 2, 12, 0.2, 2.5],
     ["gpt-5.6-luna", 0.2, 1.2, 0.02, 0.25],
   ])(
@@ -264,7 +264,7 @@ describe("calculateCostUsd", () => {
     ["gpt-6.1-terra", 1, 5, 0.05, 1.25, 0.55875],
     ["gpt-6-sol", 2, 10, 0.2, 2.5, 1.1225],
     ["gpt-6-luna", 0.1, 0.5, 0.01, 0.125, 0.056125],
-    ["gpt-5.6-sol", 4, 20, 0.4, 5, 2.245],
+    ["gpt-5.6-sol", 5, 30, 0.5, 6.25, 3.30625],
     ["gpt-5.6-terra", 2, 12, 0.2, 2.5, 1.3225],
     ["gpt-5.6-luna", 0.2, 1.2, 0.02, 0.25, 0.13225],
   ])(
@@ -297,7 +297,7 @@ describe("calculateCostUsd", () => {
     ["gpt-6.1-terra", 0.2275],
     ["gpt-6-sol", 0.495],
     ["gpt-6-luna", 0.02475],
-    ["gpt-5.6-sol", 0.99],
+    ["gpt-5.6-sol", 1.245],
     ["gpt-5.6-terra", 0.498],
     ["gpt-5.6-luna", 0.0498],
   ])("%s applies the published long-context surcharge", (model, expectedCost) => {
@@ -319,7 +319,7 @@ describe("calculateCostUsd", () => {
     ["gpt-6.1-terra", 0.2525],
     ["gpt-6-sol", 0.545],
     ["gpt-6-luna", 0.02725],
-    ["gpt-5.6-sol", 1.09],
+    ["gpt-5.6-sol", 1.37],
     ["gpt-5.6-terra", 0.548],
     ["gpt-5.6-luna", 0.0548],
   ])("%s applies the long-context input multiplier to cache writes", (model, expectedCost) => {
