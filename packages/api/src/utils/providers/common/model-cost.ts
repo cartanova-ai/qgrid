@@ -289,9 +289,9 @@ const GROK_LONG_CONTEXT_200K: NonNullable<ModelCosts["longContext"]> = {
   outputMultiplier: 2,
 };
 
-// "Grok 4.7 Fast (Cursor and Grok Build only)" on the same page: $4/$1/$12 below 200k and
-// $6/$1.50/$18 from 200k. The page names no model id; mapping it to the subscription catalog id
-// `grok-4.7-build-fast` is an inference from the name.
+// "Grok 4.7 Fast pricing (Grok Build only)" on the same page (re-read 2026-12-12): $4/$1/$12 below
+// 200k and $6/$1.50/$18 from 200k; it is not offered on the public API. The page names no model id;
+// mapping it to the subscription catalog id `grok-4.7-build-fast` is an inference from the name.
 const GROK_FAST_LONG_CONTEXT_200K: NonNullable<ModelCosts["longContext"]> = {
   threshold: 199_999,
   inputMultiplier: 1.5,
@@ -613,7 +613,11 @@ const STT_USD_PER_MINUTE = new Map([
   ["grok/grok-voice-transcribe-2.0", 0.1 / 60],
 ]);
 
-// GPT-Live, USD per minute of session audio (OpenAI list price, billed per second; checked 2026-11-10).
+// GPT-Live, USD per minute of session audio (OpenAI active rate, billed per second; checked 2026-12-12).
+// The $0.02 standby rate applies only while inference is paused in a session configured for standby
+// (session.wake_policy / idle_timeout_s). qgrid's session payload sets neither, so inference stays
+// active for the whole session and all reported audio time is billed at the active rate. The wire
+// model gpt-live-1.1-codex has the same active rate as gpt-live-1.
 const LIVE_USD_PER_MINUTE = new Map([["openai/gpt-live-1", 0.05]]);
 
 const GROK_TTS_USD_PER_CHARACTER = 15 / 1_000_000;
@@ -639,8 +643,8 @@ export function openaiSpeechCost(
 
 /**
  * Native Decisions on gpt-6-luna: Luna's input and cached-input rates; output is not charged
- * (https://developers.openai.com/api/docs/guides/decisions, 2026-11-13). Cache writes use Luna's
- * table rate, which the Decisions pages do not confirm.
+ * (https://developers.openai.com/api/docs/guides/decisions). The guide (checked 2026-12-12) states that
+ * cache-read and cache-write rates match the standard gpt-6-luna prompt caching rates.
  */
 export function openaiDecisionCost(usage: {
   inputTokens: number;

@@ -93,8 +93,9 @@ Language-model fallback prices (`GROK_COSTS` in `model-cost.ts`, used only when 
 ticks) follow the public list re-read on 2026-11-13 (https://docs.x.ai/developers/pricing):
 `grok-4.7` and `grok-4.6` $2 / $0.50 cached / $6 per 1M tokens, `grok-4.5` $2 / $0.30 / $6, and a
 prompt of 200k tokens or more bills the whole request at 2x. `grok-4.7-build-fast` uses the page's
-"Grok 4.7 Fast (Cursor and Grok Build only)" rates, $4 / $1 / $12 and 1.5x of that from 200k; the
-page names no model id, so that mapping is an inference from the name.
+"Grok 4.7 Fast pricing (Grok Build only)" rates, $4 / $1 / $12 and 1.5x of that from 200k (re-read
+2026-12-12; not offered on the public API); the page names no model id, so that mapping is an inference
+from the name.
 
 Image generation and editing default to `grok-imagine-image-2.0`; the public SDK lists it and
 `grok-imagine-image` (1.0). Quality omission passes through as upstream `auto`, currently low for
