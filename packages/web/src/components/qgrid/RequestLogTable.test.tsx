@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type RequestLogSubsetP } from "@/services/sonamu.generated";
 
-import { RequestLogTable } from "./RequestLogTable";
+import { buildAggregateRefreshSignature, RequestLogTable } from "./RequestLogTable";
 
 const hooks = vi.hoisted(() => ({
   useRequestLogs: vi.fn(),
@@ -163,5 +163,20 @@ describe("RequestLogTable", () => {
     expect(html).toContain("voice/stt");
     expect(html).toContain("voice/tts");
     expect(html).toContain(">text<");
+  });
+
+  it("changes aggregate refresh signature on running swaps, completions, arrivals, and cost updates", () => {
+    const runningA: RequestLogSubsetP = { ...row, id: 10, status: "running", cost_usd: 10 };
+    const runningB: RequestLogSubsetP = { ...row, id: 11, status: "running", cost_usd: 10 };
+    const sigA = buildAggregateRefreshSignature([runningA, row]);
+
+    expect(buildAggregateRefreshSignature([{ ...runningA }, row])).toBe(sigA);
+    expect(
+      buildAggregateRefreshSignature([runningB, { ...runningA, status: "succeeded" as const }]),
+    ).not.toBe(sigA);
+    expect(buildAggregateRefreshSignature([{ ...runningA, cost_usd: 25 }, row])).not.toBe(sigA);
+    expect(
+      buildAggregateRefreshSignature([{ ...runningA, status: "succeeded" as const }, row]),
+    ).not.toBe(sigA);
   });
 });

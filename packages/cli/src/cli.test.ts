@@ -153,4 +153,23 @@ describe("isPortInUse", () => {
 
     expect(await isPortInUse(address.port, "127.0.0.1")).toBe(false);
   });
+
+  it("HOST가 비어 있어도 localhost에 이미 떠 있는 서버 포트를 감지한다", async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    const address = server.address();
+
+    if (!address || typeof address === "string") {
+      server.close();
+      throw new Error("expected numeric port");
+    }
+
+    try {
+      expect(await isPortInUse(address.port)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    expect(await isPortInUse(address.port)).toBe(false);
+  });
 });

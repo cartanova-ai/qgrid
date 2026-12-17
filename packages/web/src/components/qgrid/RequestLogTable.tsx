@@ -11,7 +11,7 @@ import { requestModelDisplay } from "@/lib/request-model";
 import { type LogsSearch } from "@/routes/logs";
 import { type RequestLogListParams } from "@/services/request-log/request-log.types";
 import { QgridService, RequestLogService, TokenService } from "@/services/services.generated";
-import { RequestLogOrderBy } from "@/services/sonamu.generated";
+import { RequestLogOrderBy, type RequestLogSubsetP } from "@/services/sonamu.generated";
 import { useRefreshable } from "@/services/sonamu.shared";
 
 const PAGE_SIZE = 50;
@@ -123,6 +123,20 @@ const COLUMNS: {
   { label: "$", align: "right", width: "w-20", sortKey: "cost_usd" },
 ];
 
+export function buildAggregateRefreshSignature(
+  rows: ReadonlyArray<Pick<RequestLogSubsetP, "id" | "status" | "cost_usd">>,
+): string {
+  const running: string[] = [];
+
+  for (const row of rows) {
+    if (row.status === "running") {
+      running.push(`${row.id}:${row.cost_usd ?? ""}`);
+    }
+  }
+
+  return `${rows[0]?.id ?? ""}|${rows.length}|${running.join(",")}`;
+}
+
 interface RequestLogTableProps {
   search: LogsSearch;
   onSearchChange: (next: LogsSearch) => void;
@@ -203,23 +217,21 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
   const rows = data?.rows ?? [];
   const total = countData?.total;
 
-  const runningCount = data
-    ? data.rows.reduce((acc, row) => acc + (row.status === "running" ? 1 : 0), 0)
-    : undefined;
+  const aggregateSignature = data ? buildAggregateRefreshSignature(data.rows) : undefined;
 
   const queryScopeKey = `${page}:${sort}:${tokenFilter}:${projectFilter}:${modelFilter}`;
-  const prevRunningRef = useRef<{ scope: string; count: number } | null>(null);
+  const prevAggregateRef = useRef<{ scope: string; signature: string } | null>(null);
 
   useEffect(() => {
-    if (runningCount === undefined) return;
-    const prev = prevRunningRef.current;
-    prevRunningRef.current = { scope: queryScopeKey, count: runningCount };
+    if (aggregateSignature === undefined) return;
+    const prev = prevAggregateRef.current;
+    prevAggregateRef.current = { scope: queryScopeKey, signature: aggregateSignature };
 
-    if (prev !== null && prev.scope === queryScopeKey && prev.count !== runningCount) {
+    if (prev !== null && prev.scope === queryScopeKey && prev.signature !== aggregateSignature) {
       void refreshCount();
       void refreshCost();
     }
-  }, [queryScopeKey, runningCount, refreshCount, refreshCost]);
+  }, [queryScopeKey, aggregateSignature, refreshCount, refreshCost]);
   // 건수 응답 전에는 페이지 수를 모르므로 이동 버튼을 숨긴다(0 → 렌더 안 함).
   const totalPages = total === undefined ? 0 : Math.ceil(total / PAGE_SIZE);
 

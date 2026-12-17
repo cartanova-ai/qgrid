@@ -103,7 +103,9 @@ export async function fetchLatestPackageVersion(
   return packageVersionSchema.parse(await response.json()).version;
 }
 
-export function isPortInUse(port: number, host?: string): Promise<boolean> {
+const DEFAULT_PORT_PROBE_HOSTS = ["localhost", "127.0.0.1", "0.0.0.0", "::"] as const;
+
+function probePortOnHost(port: number, host: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.unref();
@@ -115,6 +117,12 @@ export function isPortInUse(port: number, host?: string): Promise<boolean> {
         return;
       }
 
+      if (error.code === "EADDRNOTAVAIL" || error.code === "EAFNOSUPPORT") {
+        resolve(false);
+
+        return;
+      }
+
       reject(error);
     });
 
@@ -122,12 +130,18 @@ export function isPortInUse(port: number, host?: string): Promise<boolean> {
       server.close(() => resolve(false));
     });
 
-    if (host) {
-      server.listen(port, host);
-    } else {
-      server.listen(port);
-    }
+    server.listen(port, host);
   });
+}
+
+export async function isPortInUse(port: number, host?: string): Promise<boolean> {
+  const hosts = !host || host === "localhost" ? DEFAULT_PORT_PROBE_HOSTS : [host];
+
+  for (const probeHost of hosts) {
+    if (await probePortOnHost(port, probeHost)) return true;
+  }
+
+  return false;
 }
 
 function lookupPortPid(port: string): string | null {

@@ -463,23 +463,19 @@ function SttPanel() {
   const nextClip = useRef(0);
   const liveUrls = useRef(new Set<string>());
   const currentAudioUrl = useRef<string | undefined>(undefined);
-  const currentHistory = useRef<SttItem[]>([]);
+  const historyUrlCounts = useRef(new Map<string, number>());
   const inFlightUrls = useRef(new Map<string, number>());
   const unmountedRef = useRef(false);
   const nextKey = useRef(0);
   const transcribe = QgridService.useTranscribeMutation();
   const openai = isOpenAI(model);
 
-  const revokeIfUnused = (
-    url: string,
-    activeAudioUrl: string | undefined,
-    activeHistory: SttItem[],
-  ) => {
-    if (activeAudioUrl === url) return;
+  const revokeIfUnused = (url: string) => {
+    if (currentAudioUrl.current === url) return;
 
     if ((inFlightUrls.current.get(url) ?? 0) > 0) return;
 
-    if (activeHistory.some((item) => item.clipUrl === url)) return;
+    if ((historyUrlCounts.current.get(url) ?? 0) > 0) return;
 
     if (liveUrls.current.delete(url)) {
       URL.revokeObjectURL(url);
@@ -505,7 +501,7 @@ function SttPanel() {
     nextClip.current += 1;
     setAudio({ blob, url, clip: nextClip.current });
 
-    if (prevUrl) revokeIfUnused(prevUrl, url, currentHistory.current);
+    if (prevUrl) revokeIfUnused(prevUrl);
   };
 
   const toggleRecording = async () => {
@@ -594,12 +590,11 @@ function SttPanel() {
             words: out.words,
           };
 
-          setHistory((items) => {
-            const next = [item, ...items];
-            currentHistory.current = next;
-
-            return next;
-          });
+          historyUrlCounts.current.set(
+            submittedUrl,
+            (historyUrlCounts.current.get(submittedUrl) ?? 0) + 1,
+          );
+          setHistory((items) => [item, ...items]);
         },
         onSettled: () => {
           const remaining = (inFlightUrls.current.get(submittedUrl) ?? 1) - 1;
@@ -607,7 +602,7 @@ function SttPanel() {
           if (remaining <= 0) inFlightUrls.current.delete(submittedUrl);
           else inFlightUrls.current.set(submittedUrl, remaining);
 
-          revokeIfUnused(submittedUrl, currentAudioUrl.current, currentHistory.current);
+          revokeIfUnused(submittedUrl);
         },
       },
     );
@@ -704,15 +699,15 @@ function SttPanel() {
                 .filter(Boolean)
                 .join(" · ")}
               requestLogId={item.requestLogId}
-              onRemove={() =>
-                setHistory((items) => {
-                  const next = items.filter((i) => i.key !== item.key);
-                  currentHistory.current = next;
-                  revokeIfUnused(item.clipUrl, currentAudioUrl.current, next);
+              onRemove={() => {
+                const remaining = (historyUrlCounts.current.get(item.clipUrl) ?? 1) - 1;
 
-                  return next;
-                })
-              }
+                if (remaining <= 0) historyUrlCounts.current.delete(item.clipUrl);
+                else historyUrlCounts.current.set(item.clipUrl, remaining);
+
+                setHistory((items) => items.filter((i) => i.key !== item.key));
+                revokeIfUnused(item.clipUrl);
+              }}
             >
               {item.words && item.words.length > 0 ? (
                 <TimedPlayer src={item.clipUrl} words={item.words} />
