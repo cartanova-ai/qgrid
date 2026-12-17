@@ -113,7 +113,11 @@ export function assertInlineMediaFits(items: Array<string | undefined>, label: s
  */
 export function serializeMediaBody(params: JSONObject, label: string): string {
   const body = JSON.stringify({ params });
-  const bytes = new TextEncoder().encode(body).byteLength;
+
+  const bytes =
+    typeof Buffer !== "undefined"
+      ? Buffer.byteLength(body, "utf8")
+      : new TextEncoder().encode(body).byteLength;
 
   if (bytes > QGRID_MAX_REQUEST_BODY_BYTES) {
     throw new Error(
@@ -238,7 +242,7 @@ const QGRID_TOKEN_PROVIDERS = {
 
 type QgridTokenProvider = keyof typeof QGRID_TOKEN_PROVIDERS;
 
-function qgridTokenOptionsSchema(provider: QgridTokenProvider) {
+function buildQgridTokenOptionsSchema(provider: QgridTokenProvider) {
   const prefix = new RegExp(`^${provider}/.+`);
 
   return z.object({
@@ -252,7 +256,13 @@ function qgridTokenOptionsSchema(provider: QgridTokenProvider) {
   });
 }
 
-type QgridTokenProviderOptions = z.infer<ReturnType<typeof qgridTokenOptionsSchema>>;
+const QGRID_TOKEN_OPTION_SCHEMAS = {
+  grok: buildQgridTokenOptionsSchema("grok"),
+  openai: buildQgridTokenOptionsSchema("openai"),
+  antigravity: buildQgridTokenOptionsSchema("antigravity"),
+} as const;
+
+type QgridTokenProviderOptions = z.infer<(typeof QGRID_TOKEN_OPTION_SCHEMAS)["grok"]>;
 
 /** `providerOptions.qgrid` accepted by every Grok media model. */
 export type QgridGrokMediaProviderOptions = QgridTokenProviderOptions;
@@ -283,7 +293,7 @@ export function parseQgridTokenOptions(
     throw new Error(`${label}: providerOptions.qgrid must be an object`);
   }
 
-  const parsed = qgridTokenOptionsSchema(provider).safeParse(raw);
+  const parsed = QGRID_TOKEN_OPTION_SCHEMAS[provider].safeParse(raw);
 
   if (!parsed.success) {
     throw new Error(`${label}: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);

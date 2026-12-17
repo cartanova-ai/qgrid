@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { extractPromptAndHistory, parseSSE } from "./utils";
+import { bytesToBase64, extractPromptAndHistory, parseSSE } from "./utils";
 
 it.each(["done", "error", "eof"])("releases the SSE reader after %s", async (terminal) => {
   const cancel = vi.fn();
@@ -17,6 +17,36 @@ it.each(["done", "error", "eof"])("releases the SSE reader after %s", async (ter
   }
   expect(body.locked).toBe(false);
   expect(cancel).toHaveBeenCalledTimes(terminal === "eof" ? 0 : 1);
+});
+
+it("parses multi-chunk SSE lines split across arbitrary chunk boundaries", async () => {
+  const encoder = new TextEncoder();
+  const payload =
+    'event: delta\ndata: {"text":"hello world"}\n\nevent: done\ndata: {"ok":true}\n\n';
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < payload.length; i += 3) {
+        controller.enqueue(encoder.encode(payload.slice(i, i + 3)));
+      }
+      controller.close();
+    },
+  });
+
+  const events = [];
+  for await (const event of parseSSE(body)) {
+    events.push(event);
+  }
+
+  expect(events).toEqual([
+    { type: "delta", data: { text: "hello world" } },
+    { type: "done", data: { ok: true } },
+  ]);
+});
+
+it("encodes a Uint8Array subarray using only its slice bounds", () => {
+  const full = new Uint8Array([0x00, 0x61, 0x62, 0x63, 0xff]);
+  const slice = full.subarray(1, 4);
+  expect(bytesToBase64(slice)).toBe(Buffer.from("abc").toString("base64"));
 });
 
 describe("language-model conversation history", () => {

@@ -773,4 +773,48 @@ describe("createQgridLogger", () => {
 
     expect(server.finishes()[0]?.tokenName).toBe("my-custom-token");
   });
+
+  it("reports non-2xx logging HTTP responses to onLogError", async () => {
+    const errors: Error[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("internal failure", { status: 500 })),
+    );
+
+    const result = await generateText({
+      model: textModel(),
+      prompt: "test",
+      telemetry: createQgridLogger({ serverUrl: SERVER, onLogError: (e) => errors.push(e) }),
+    });
+
+    expect(result.text).toBe("Hi there");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toContain("qgrid createRun 500");
+  });
+
+  it("logs and clears an aborted decision when onAbort fires", async () => {
+    const server = mockQgridServer();
+    const telemetry = createQgridLogger({ serverUrl: SERVER });
+    const integrations = telemetry.integrations;
+    const integration = Array.isArray(integrations) ? integrations[0] : integrations;
+
+    integration?.experimental_onDecideStart?.({
+      callId: "decide_abort_1",
+      provider: "google.decision",
+      modelId: "gemini-decision-1",
+      state: "hello",
+      questions: doneQuestion,
+    } as never);
+
+    await integration?.onAbort?.({
+      callId: "decide_abort_1",
+      reason: new DOMException("cancelled", "AbortError"),
+    } as never);
+
+    await vi.waitFor(() => expect(server.finishes()).toHaveLength(1));
+    expect(server.finishes()[0]).toMatchObject({
+      status: "aborted",
+      errorMessage: expect.stringContaining("AbortError"),
+    });
+  });
 });

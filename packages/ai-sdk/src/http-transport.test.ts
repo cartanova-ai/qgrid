@@ -178,4 +178,53 @@ describe("createQgridRequestTransport provider scope", () => {
       closeQgridRequestTransport(antigravity),
     ]);
   });
+
+  it("reuses a pooled dispatcher for matching timeouts and ignores closeQgridRequestTransport on it", async () => {
+    const serverUrl = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    const first = createQgridRequestTransport("anthropic/claude-opus-5", 450_000)!;
+    const second = createQgridRequestTransport("antigravity/gemini-4-hydrogen", 450_000)!;
+    const different = createQgridRequestTransport("anthropic/claude-opus-5", 451_000)!;
+
+    expect(first.dispatcher).toBe(second.dispatcher);
+    expect(first.dispatcher).not.toBe(different.dispatcher);
+
+    await closeQgridRequestTransport(first);
+
+    const response = await qgridFetch(
+      serverUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ args: {} }),
+        dispatcher: first.dispatcher,
+      },
+      { operation: "query", serverUrl },
+    );
+
+    expect(response.ok).toBe(true);
+    expect(await response.json()).toEqual({ ok: true });
+
+    const unpooled = {
+      dispatcher: agent(cliSpawnTransportOptions()),
+      timeoutMs: 300_000,
+    };
+    await closeQgridRequestTransport(unpooled);
+
+    await expect(
+      qgridFetch(
+        serverUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ args: {} }),
+          dispatcher: unpooled.dispatcher,
+        },
+        { operation: "query", serverUrl },
+      ),
+    ).rejects.toThrow("UND_ERR_DESTROYED");
+  });
 });

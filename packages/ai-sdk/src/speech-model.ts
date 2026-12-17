@@ -128,7 +128,12 @@ function speechTimingMetadata(
 }
 
 function base64ToBytes(data: string): Uint8Array {
-  if (typeof Buffer !== "undefined") return new Uint8Array(Buffer.from(data, "base64"));
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(data, "base64");
+
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
 

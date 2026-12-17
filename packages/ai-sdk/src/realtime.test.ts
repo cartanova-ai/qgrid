@@ -93,6 +93,30 @@ describe("qgrid.realtime", () => {
       message: "bad",
       code: "invalid_value",
     });
+    expect(parse({ type: "error", error: { message: "no code", code: null } })).toMatchObject({
+      type: "error",
+      message: "no code",
+      code: undefined,
+    });
+    expect(parse({ type: "error", error: { message: "bad code", code: 123 } })).toMatchObject({
+      type: "error",
+      message: "Invalid GPT-Live error event.",
+    });
+    expect(parse({ type: "delegation.created", item: { id: "d2" } })).toMatchObject({
+      type: "delegation-created",
+      delegationId: "d2",
+      target: "provider",
+      offsetMs: undefined,
+    });
+    expect(
+      parse({ type: "input_transcript.added", item: { text: "bad" }, start_ms: Number.NaN, end_ms: 1 }),
+    ).toMatchObject({ type: "custom", rawType: "input_transcript.added" });
+    expect(parse({ type: "session.closed", reason: "ok", usage: "bad" })).toMatchObject({
+      type: "session-closed",
+      usage: { seconds: 15 },
+      reason: "closed",
+    });
+    expect(parse(null)).toMatchObject({ type: "custom", rawType: "unknown" });
   });
 
   it("sends close and context appends, and rejects the other commands", () => {

@@ -10,6 +10,12 @@ import { type QgridSupportedModel } from "./index.types";
 
 const DEFAULT_CLI_SPAWN_TIMEOUT_MS = 240_000;
 const TRANSPORT_RESPONSE_GRACE_MS = 60_000;
+const MAX_POOLED_CLI_SPAWN_AGENTS = 16;
+const POOLED_AGENT_KEEP_ALIVE_TIMEOUT_MS = 60_000;
+const POOLED_AGENT_KEEP_ALIVE_MAX_TIMEOUT_MS = 300_000;
+
+const cliSpawnAgentPool = new Map<number, Agent>();
+const pooledDispatchers = new WeakSet<Dispatcher>();
 
 type TransportOperation = "query";
 
@@ -75,6 +81,40 @@ export function cliSpawnTransportOptions(timeoutMs?: number): CliSpawnTransportO
   };
 }
 
+function getPooledCliSpawnAgent(options: CliSpawnTransportOptions): Agent {
+  const key = options.headersTimeout;
+  const cached = cliSpawnAgentPool.get(key);
+
+  if (cached) {
+    cliSpawnAgentPool.delete(key);
+    cliSpawnAgentPool.set(key, cached);
+
+    return cached;
+  }
+
+  const created = new Agent({
+    ...options,
+    keepAliveTimeout: POOLED_AGENT_KEEP_ALIVE_TIMEOUT_MS,
+    keepAliveMaxTimeout: POOLED_AGENT_KEEP_ALIVE_MAX_TIMEOUT_MS,
+  });
+
+  cliSpawnAgentPool.set(key, created);
+  pooledDispatchers.add(created);
+
+  if (cliSpawnAgentPool.size > MAX_POOLED_CLI_SPAWN_AGENTS) {
+    const oldestKey = cliSpawnAgentPool.keys().next().value;
+
+    if (oldestKey !== undefined) {
+      const evicted = cliSpawnAgentPool.get(oldestKey);
+      cliSpawnAgentPool.delete(oldestKey);
+
+      if (evicted) void evicted.close().catch(() => undefined);
+    }
+  }
+
+  return created;
+}
+
 export function createQgridRequestTransport(
   modelId: QgridSupportedModel,
   timeoutMs?: number,
@@ -85,7 +125,7 @@ export function createQgridRequestTransport(
   const options = cliSpawnTransportOptions(timeoutMs);
 
   return {
-    dispatcher: new Agent(options),
+    dispatcher: getPooledCliSpawnAgent(options),
     timeoutMs: options.headersTimeout,
   };
 }
@@ -93,7 +133,7 @@ export function createQgridRequestTransport(
 export async function closeQgridRequestTransport(
   transport: QgridRequestTransport | undefined,
 ): Promise<void> {
-  if (!transport) return;
+  if (!transport || pooledDispatchers.has(transport.dispatcher)) return;
   await transport.dispatcher.close().catch(() => undefined);
 }
 

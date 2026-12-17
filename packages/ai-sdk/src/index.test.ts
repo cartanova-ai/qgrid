@@ -25,10 +25,10 @@ afterEach(() => {
 const loopbackServers: Server[] = [];
 
 afterEach(async () => {
+  const open = loopbackServers.splice(0);
+  open.forEach((server) => server.closeAllConnections());
   await Promise.all(
-    loopbackServers.splice(0).map(
-      (server) => new Promise<void>((resolve) => server.close(() => resolve())),
-    ),
+    open.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
   );
 });
 
@@ -59,12 +59,6 @@ async function serveStubbedFetch(): Promise<{ serverUrl: string; server: Server 
     res.writeHead(response.status, Object.fromEntries(response.headers)).end(await response.text());
   });
   return { serverUrl: await listen(server), server };
-}
-
-async function openConnections(server: Server): Promise<number> {
-  return new Promise((resolve, reject) =>
-    server.getConnections((error, count) => (error ? reject(error) : resolve(count))),
-  );
 }
 
 function tool() {
@@ -388,7 +382,7 @@ describe("qgrid AI SDK provider", () => {
     })]);
   });
 
-  it("sends Anthropic generate requests over a request-scoped dispatcher and closes it", async () => {
+  it("sends Anthropic generate requests over a pooled dispatcher and reuses the keep-alive connection", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -406,16 +400,27 @@ describe("qgrid AI SDK provider", () => {
       }),
     );
     const { serverUrl, server } = await serveStubbedFetch();
+    let connections = 0;
+    server.on("connection", () => {
+      connections++;
+    });
 
-    const result = await qgrid("anthropic/claude-sonnet-5-5", { serverUrl }).doGenerate({
-      prompt: [{ role: "user", content: [{ type: "text", text: "slow request" }] }],
+    const model = qgrid("anthropic/claude-sonnet-5-5", { serverUrl });
+    const first = await model.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "slow request 1" }] }],
+      providerOptions: { qgrid: { timeoutMs: 600_000 } },
+    } as never);
+    // Let undici's fetch stream return the keep-alive socket to the pool before the next request.
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = await model.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "slow request 2" }] }],
       providerOptions: { qgrid: { timeoutMs: 600_000 } },
     } as never);
 
-    expect(result.content).toEqual([{ type: "text", text: "ok" }]);
-    // Closing the per-request Agent closes its keep-alive socket; the shared global
-    // dispatcher would keep one open.
-    await vi.waitFor(async () => expect(await openConnections(server)).toBe(0));
+    expect(first.content).toEqual([{ type: "text", text: "ok" }]);
+    expect(second.content).toEqual([{ type: "text", text: "ok" }]);
+    // Both requests ran through undici's pooled Agent and shared one keep-alive TCP socket.
+    expect(connections).toBe(1);
   });
 
   it("does not replace the dispatcher for OpenAI generate requests", async () => {
