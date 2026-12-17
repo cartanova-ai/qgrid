@@ -418,15 +418,7 @@ function TtsPanel() {
                 .filter(Boolean)
                 .join(" · ")}
               requestLogId={item.requestLogId}
-              onRemove={() =>
-                setHistory((items) => {
-                  const next = items.filter((i) => i.key !== item.key);
-                  currentHistory.current = next;
-                  revokeIfUnused(item.clipUrl, currentAudioUrl.current, next);
-
-                  return next;
-                })
-              }
+              onRemove={() => setHistory((items) => items.filter((i) => i.key !== item.key))}
             >
               {(!item.words || item.instructions) && (
                 <p className="truncate text-[12px] text-sand-600" title={item.text}>
