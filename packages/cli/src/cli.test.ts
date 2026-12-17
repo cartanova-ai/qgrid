@@ -1,5 +1,8 @@
 import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +37,7 @@ const {
   fetchLatestPackageVersion,
   findMissingRuntimeCliDependenciesAsync,
   isPortInUse,
+  resolvePackageRegistry,
   warnMissingRuntimeCliDependencies,
 } = await import("./cli");
 const execFileMock = vi.mocked(execFile);
@@ -171,5 +175,64 @@ describe("isPortInUse", () => {
     }
 
     expect(await isPortInUse(address.port)).toBe(false);
+  });
+
+  it("HOST가 비어 있어도 ::1 전용 리스너 포트를 감지한다", async () => {
+    const server = createServer();
+    let listening = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "::1", () => {
+          listening = true;
+          resolve();
+        });
+      });
+    } catch {
+      server.close();
+      return;
+    }
+
+    const address = server.address();
+    if (!listening || !address || typeof address === "string") {
+      server.close();
+      return;
+    }
+
+    try {
+      expect(await isPortInUse(address.port)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    expect(await isPortInUse(address.port)).toBe(false);
+  });
+});
+
+describe("resolvePackageRegistry", () => {
+  it("대문자 NPM_CONFIG_REGISTRY와 .npmrc scoped 레지스트리·인증 설정을 반영한다", () => {
+    const dir = mkdtempSync(join(tmpdir(), "qgrid-cli-npmrc-"));
+    try {
+      const homeDir = join(dir, "home");
+      const cwd = join(dir, "project");
+      writeFileSync(
+        join(dir, "user.npmrc"),
+        "@cartanova:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=secret\n",
+      );
+
+      expect(
+        resolvePackageRegistry("@cartanova/qgrid-cli", { NPM_CONFIG_REGISTRY: "https://mirror.example" }, { cwd, homeDir }),
+      ).toEqual({ registry: "https://mirror.example", hasAuth: false });
+
+      expect(
+        resolvePackageRegistry(
+          "@cartanova/qgrid-cli",
+          { NPM_CONFIG_USERCONFIG: join(dir, "user.npmrc") },
+          { cwd, homeDir },
+        ),
+      ).toEqual({ registry: "https://npm.pkg.github.com", hasAuth: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

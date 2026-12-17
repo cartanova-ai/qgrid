@@ -235,9 +235,11 @@ interface PendingStreamEntry {
   args: InternalQueryInput;
   precomputedOutputSchema: JsonValue | null;
   expiry: ReturnType<typeof setTimeout>;
+  expiresAt: number;
   estimatedBytes: number;
 }
 
+const PENDING_STREAM_TTL_MS = 30_000;
 const PENDING_STREAMS_MAX_ENTRIES = 256;
 const PENDING_STREAMS_MAX_BYTES = 128 * 1024 * 1024;
 const pendingStreams = new Map<string, PendingStreamEntry>();
@@ -265,6 +267,13 @@ function deletePendingStream(streamId: string): PendingStreamEntry | undefined {
   return entry;
 }
 
+function pruneExpiredPendingStreams(now: number): void {
+  for (const [id, entry] of pendingStreams) {
+    if (entry.expiresAt > now) break;
+    deletePendingStream(id);
+  }
+}
+
 function storePendingStream(
   streamId: string,
   args: InternalQueryInput,
@@ -278,22 +287,30 @@ function storePendingStream(
     );
   }
 
-  while (
-    pendingStreams.size >= PENDING_STREAMS_MAX_ENTRIES ||
-    (pendingStreams.size > 0 && pendingStreamsBytes + estimatedBytes > PENDING_STREAMS_MAX_BYTES)
-  ) {
-    const oldestId = pendingStreams.keys().next().value;
+  const now = Date.now();
+  pruneExpiredPendingStreams(now);
 
-    if (oldestId === undefined) break;
-    deletePendingStream(oldestId);
+  if (
+    pendingStreams.size >= PENDING_STREAMS_MAX_ENTRIES ||
+    pendingStreamsBytes + estimatedBytes > PENDING_STREAMS_MAX_BYTES
+  ) {
+    throw new ServiceUnavailableException(
+      SD("error.detail")("too many prepared streams in flight; retry shortly"),
+    );
   }
 
   const expiry = setTimeout(() => {
     deletePendingStream(streamId);
-  }, 30_000);
+  }, PENDING_STREAM_TTL_MS);
 
   expiry.unref?.();
-  pendingStreams.set(streamId, { args, precomputedOutputSchema, expiry, estimatedBytes });
+  pendingStreams.set(streamId, {
+    args,
+    precomputedOutputSchema,
+    expiry,
+    expiresAt: now + PENDING_STREAM_TTL_MS,
+    estimatedBytes,
+  });
   pendingStreamsBytes += estimatedBytes;
 }
 
@@ -439,18 +456,10 @@ function grokTokenSnapshot(tokenId: number): GrokTokenStateSnapshot | undefined 
 export async function persistGrokCredentials(
   tokenId: number,
   next: StrictGrokCredentials,
+  previous?: StrictGrokCredentials,
 ): Promise<void> {
   const credentials = StrictGrokCredentials.parse(next);
-  const row = await TokenModel.findById("A", tokenId);
-  await TokenModel.save([
-    {
-      id: row.id,
-      provider: row.provider,
-      credentials,
-      name: row.name,
-      reauth_required: false,
-    },
-  ]);
+  await TokenModel.updateCredentialsIfUnchanged(tokenId, credentials, previous);
 }
 
 const trustedLoopbackBase = () => `http://localhost:${process.env.PORT ?? "44900"}`;
@@ -584,12 +593,6 @@ function base64ToUint8(b64: string): Uint8Array {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
-function findCachedActiveTokenId(provider: string, tokenName: string): number | undefined {
-  if (QgridDispatcher.subscriber?.status().connected !== true) return undefined;
-
-  return QgridDispatcher.findActiveTokenId(provider, tokenName);
-}
-
 async function resolveTokenName(args: QueryInput): Promise<InternalQueryInput> {
   if (!args.tokenName) return args;
 
@@ -604,12 +607,6 @@ async function resolveTokenName(args: QueryInput): Promise<InternalQueryInput> {
     throw new BadRequestException(
       SD("error.detail")("Token provider does not match model provider"),
     );
-  }
-
-  const cachedId = findCachedActiveTokenId(tokenProvider, args.tokenName);
-
-  if (cachedId !== undefined) {
-    return { ...args, preferredTokenId: cachedId, requirePreferredToken: true };
   }
 
   const token = await TokenModel.findActiveByProviderAndName("A", tokenProvider, args.tokenName);
@@ -907,12 +904,6 @@ async function resolveMediaTokenSelection(
     throw new BadRequestException(
       SD("error.detail")("Token provider does not match model provider"),
     );
-  }
-
-  const cachedId = findCachedActiveTokenId(provider, tokenName);
-
-  if (cachedId !== undefined) {
-    return { preferredTokenId: cachedId, requirePreferredToken: true };
   }
 
   const token = await TokenModel.findActiveByProviderAndName("A", provider, tokenName);
@@ -3687,6 +3678,14 @@ class QgridFrameClass extends BaseFrameClass {
     let run: TranscribeStreamRun | undefined;
     let startAttempted = false;
     let closed = false;
+    let closeRequested = false;
+    let rejectingAudio = false;
+
+    const closeSocket = () => {
+      if (closed || closeRequested) return;
+      closeRequested = true;
+      ws.close();
+    };
 
     // Events can still arrive from the upstream pump after the client left; never throw there.
     const publish: typeof ws.publish = (event, data) => {
@@ -3702,10 +3701,11 @@ class QgridFrameClass extends BaseFrameClass {
     };
 
     const end = async (withDone: boolean) => {
-      if (!run || run.finished) return;
-      await finishTranscribeStream(run, withDone ? (done) => publish("done", done) : undefined);
+      if (run && !run.finished) {
+        await finishTranscribeStream(run, withDone ? (done) => publish("done", done) : undefined);
+      }
 
-      if (!closed) ws.close();
+      closeSocket();
     };
 
     // Handlers run in arrival order; audio frames must reach the upstream in that order too.
@@ -3736,14 +3736,13 @@ class QgridFrameClass extends BaseFrameClass {
           });
         } catch (e) {
           publish("error", { message: e instanceof Error ? e.message : String(e), fatal: true });
-
-          if (!closed) ws.close();
+          closeSocket();
 
           return;
         }
 
-        // The client left while the upstream was opening: close it now rather than at 2 hours.
-        if (closed) {
+        // The client left or overflowed while the upstream was opening: close it now rather than at 2 hours.
+        if (closed || rejectingAudio) {
           await end(false);
 
           return;
@@ -3765,10 +3764,10 @@ class QgridFrameClass extends BaseFrameClass {
     let queuedAudioFrames = 0;
 
     ws.onMessage("audio", ({ pcm }) => {
-      if (closed || run?.finished) return;
+      if (closed || rejectingAudio || run?.finished) return;
 
       if (queuedAudioFrames >= MAX_QUEUED_AUDIO_FRAMES) {
-        closed = true;
+        rejectingAudio = true;
         publish("error", {
           message: "audio stream queue overflow; upstream cannot keep up",
           fatal: true,
@@ -3783,7 +3782,7 @@ class QgridFrameClass extends BaseFrameClass {
       serial(async () => {
         queuedAudioFrames = Math.max(0, queuedAudioFrames - 1);
 
-        if (closed) return;
+        if (closed || rejectingAudio) return;
 
         if (!run) throw new Error("send start before audio");
 
@@ -3987,8 +3986,8 @@ class QgridFrameClass extends BaseFrameClass {
     if (!this.grokRefresher) throw new Error("Grok refresher not initialized");
     const current = StrictGrokCredentials.parse(token.credentials);
 
-    const next = await this.grokRefresher.refresh(token.id, current, (creds) =>
-      persistGrokCredentials(token.id, creds),
+    const next = await this.grokRefresher.refresh(token.id, current, (creds, previous) =>
+      persistGrokCredentials(token.id, creds, previous),
     );
 
     return next.accessToken;
@@ -4020,7 +4019,7 @@ class QgridFrameClass extends BaseFrameClass {
       refreshed = await refreshAccessToken(rt);
     } catch (e) {
       if (e instanceof RefreshFailedError && e.isAuthDead()) {
-        await deactivateAuthDeadToken(token, `anthropic:${e.status}`);
+        await deactivateAuthDeadToken({ ...token, credentials: creds }, `anthropic:${e.status}`);
       }
 
       throw e;

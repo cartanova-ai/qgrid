@@ -40,6 +40,7 @@ function formatDuration(ms: number): string {
 }
 
 const RUNNING_REFRESH_MS = 3_000;
+const RUNNING_AGGREGATE_REFRESH_MS = 10_000;
 
 function RequestModel({
   status,
@@ -189,24 +190,36 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
     }),
   );
 
-  const { data: countData, refresh: refreshCount } = RequestLogService.useRequestLogs("P", {
-    num: PAGE_SIZE,
-    page: 1,
-    queryMode: "count",
-    ...listFilters,
-  });
+  const rows = data?.rows ?? [];
+  const hasRunning = rows.some((row) => row.status === "running");
+
+  const { data: countData, refresh: refreshCount } = useRefreshable(
+    useQuery({
+      ...RequestLogService.getRequestLogsQueryOptions("P", {
+        num: PAGE_SIZE,
+        page: 1,
+        queryMode: "count",
+        ...listFilters,
+      }),
+      refetchInterval: hasRunning ? RUNNING_AGGREGATE_REFRESH_MS : false,
+    }),
+  );
 
   const {
     data: costData,
     isError: isCostError,
     refresh: refreshCost,
-  } = QgridService.useTotalCost({
-    num: 0,
-    page: 1,
-    ...listFilters,
-  });
+  } = useRefreshable(
+    useQuery({
+      ...QgridService.totalCostQueryOptions({
+        num: 0,
+        page: 1,
+        ...listFilters,
+      }),
+      refetchInterval: hasRunning ? RUNNING_AGGREGATE_REFRESH_MS : false,
+    }),
+  );
 
-  const rows = data?.rows ?? [];
   const total = countData?.total;
 
   const aggregateSignature = data ? buildAggregateRefreshSignature(data.rows) : undefined;

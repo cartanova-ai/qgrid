@@ -1616,4 +1616,31 @@ describe("QgridDispatcherClass antigravity route", () => {
       }),
     ).toThrow(/valid JSON/);
   });
+
+  it("strict schema cache does not collide when tool name and description contain null bytes", () => {
+    const schemaA = buildAndValidateStrictOutputSchema({
+      model: "openai/gpt-6-luna",
+      tools: [
+        {
+          name: "lookup",
+          description: "a\0b",
+          inputSchema: { type: "object", properties: { q: { type: "string" } } },
+        },
+      ],
+    });
+    const schemaB = buildAndValidateStrictOutputSchema({
+      model: "openai/gpt-6-luna",
+      tools: [
+        {
+          name: "lookup\0a",
+          description: "b",
+          inputSchema: { type: "object", properties: { q: { type: "string" } } },
+        },
+      ],
+    });
+
+    expect(JSON.stringify(schemaA)).toContain('"lookup"');
+    expect(JSON.stringify(schemaB)).toContain('"lookup\\u0000a"');
+    expect(schemaA).not.toEqual(schemaB);
+  });
 });

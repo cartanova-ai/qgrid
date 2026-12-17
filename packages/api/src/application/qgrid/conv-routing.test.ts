@@ -175,6 +175,32 @@ describe("decideConvRouting", () => {
     expect(step1.preferredTokenId).toBe(12);
   });
 
+  it("direct tool 루프는 64자리 hex 형식이 아닌 threadId 를 채택하지 않는다", () => {
+    const model = "openai/gpt-6-luna";
+    const tools = [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }];
+    const decision = decideConvRouting(
+      input({
+        model,
+        system: "same",
+        tools,
+        toolResults: [{ toolCallId: "c1", output: "ok" }],
+        runContext: {
+          threadCoord: {
+            workerId: 12,
+            threadId: "legacy",
+            epoch: -1,
+            systemHash: systemHash("same", model),
+          },
+        },
+      }),
+      { directProvider: "openai", modelNamespace: model },
+    );
+
+    expect(decision.promptCacheKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(decision.promptCacheKey).not.toBe("legacy");
+    expect(decision.preferredTokenId).toBeUndefined();
+  });
+
   it("direct Grok 도 epoch=-1 좌표를 같은 규칙으로 검증하고 재발급한다", () => {
     const cacheAffinityKey = "c".repeat(64);
     const model = "grok/grok-4.7";

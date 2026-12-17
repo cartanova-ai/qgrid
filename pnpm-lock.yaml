@@ -317,6 +317,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: 'catalog:'
         version: 5.0.5(vitest@5.0.5)
+      ai:
+        specifier: 'catalog:'
+        version: 7.0.148(zod@4.6.7)
       ajv:
         specifier: ^8.20.0
         version: 8.20.0

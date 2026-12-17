@@ -68,6 +68,8 @@ const ACP_INITIALIZE_TIMEOUT_MS = 30_000;
 const ACP_SETUP_TIMEOUT_MS = 30_000;
 const ACP_CLOSE_TIMEOUT_MS = 5_000;
 const ACP_SIGKILL_GRACE_MS = 3_000;
+const ACP_CANCELLED_NEW_SESSION_MAX = 256;
+const ACP_CANCELLED_NEW_SESSION_TTL_MS = 10 * 60_000;
 
 // ACP 가 인증 실패에 쓰는 JSON-RPC 코드. 메시지는 "Authentication required".
 const ACP_AUTH_REQUIRED_CODE = -32000;
@@ -159,7 +161,7 @@ export class AgyAcpConnection {
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private killTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly pending = new Map<number, Pending>();
-  private readonly cancelledNewSessionIds = new Set<number>();
+  private readonly cancelledNewSessionIds = new Map<number, number>();
   private readonly sessions = new Map<string, SessionListener>();
   private readonly exitListeners: Array<() => void> = [];
   private nextId = 0;
@@ -231,7 +233,10 @@ export class AgyAcpConnection {
 
     this.ready = this.initialize();
     this.ready.catch(() => {});
-    this.sweepTimer = setInterval(() => this.pins.sweep(), PIN_SWEEP_INTERVAL_MS);
+    this.sweepTimer = setInterval(() => {
+      this.pins.sweep();
+      this.sweepCancelledNewSessions();
+    }, PIN_SWEEP_INTERVAL_MS);
     this.sweepTimer.unref();
   }
 
@@ -286,7 +291,7 @@ export class AgyAcpConnection {
         timer = setTimeout(() => {
           this.pending.delete(id);
 
-          if (method === "session/new") this.cancelledNewSessionIds.add(id);
+          if (method === "session/new") this.trackCancelledNewSession(id);
 
           finishReject(
             new Error(
@@ -302,7 +307,7 @@ export class AgyAcpConnection {
         onAbort = () => {
           this.pending.delete(id);
 
-          if (method === "session/new") this.cancelledNewSessionIds.add(id);
+          if (method === "session/new") this.trackCancelledNewSession(id);
 
           finishReject(new Error("aborted"));
         };
@@ -313,6 +318,27 @@ export class AgyAcpConnection {
       this.pending.set(id, { resolve: finishResolve, reject: finishReject });
       this.write({ jsonrpc: "2.0", id, method, params });
     });
+  }
+
+  private trackCancelledNewSession(id: number): void {
+    const now = Date.now();
+    this.sweepCancelledNewSessions(now);
+
+    while (this.cancelledNewSessionIds.size >= ACP_CANCELLED_NEW_SESSION_MAX) {
+      const oldest = this.cancelledNewSessionIds.keys().next().value;
+
+      if (oldest === undefined) break;
+      this.cancelledNewSessionIds.delete(oldest);
+    }
+
+    this.cancelledNewSessionIds.set(id, now);
+  }
+
+  private sweepCancelledNewSessions(now: number = Date.now()): void {
+    for (const [id, cancelledAt] of this.cancelledNewSessionIds) {
+      if (now - cancelledAt < ACP_CANCELLED_NEW_SESSION_TTL_MS) break;
+      this.cancelledNewSessionIds.delete(id);
+    }
   }
 
   notify(method: string, params: JsonObject): void {

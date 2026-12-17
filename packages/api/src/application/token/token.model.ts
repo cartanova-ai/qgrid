@@ -475,6 +475,43 @@ class TokenModelClass extends BaseModelClass<
       .update({ active: false });
   }
 
+  /**
+   * Persist refreshed credentials only when the row still exists and (if supplied) still holds
+   * `expectedCredentials`, preventing an out-of-order refresh from overwriting newer tokens.
+   */
+  async updateCredentialsIfUnchanged(
+    id: number,
+    nextCredentials: TokenCredentials,
+    expectedCredentials?: TokenCredentials,
+  ): Promise<boolean> {
+    const wdb = this.getPuri("w");
+
+    return wdb.transaction(async (trx) => {
+      const token = await trx
+        .from("tokens")
+        .select({ credentials: "credentials" })
+        .where("id", id)
+        .forUpdate()
+        .first();
+
+      if (!token) return false;
+
+      if (
+        expectedCredentials !== undefined &&
+        !isDeepStrictEqual(token.credentials, expectedCredentials)
+      ) {
+        return false;
+      }
+
+      await trx.knex.raw(
+        "UPDATE tokens SET credentials = ?::jsonb, reauth_required = false WHERE id = ?",
+        [JSON.stringify(nextCredentials), id],
+      );
+
+      return true;
+    });
+  }
+
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async reorder(ids: number[]): Promise<{ done: boolean }> {
     if (ids.length === 0) return { done: true };

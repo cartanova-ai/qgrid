@@ -88,7 +88,7 @@ type DecisionOutcome = Pick<
 
 // Bounds each background decision write so an unresponsive qgrid cannot pile up requests.
 const DECISION_LOG_TIMEOUT_MS = 5000;
-const DECISION_TTL_MS = 5 * 60 * 1000;
+const DECISION_TTL_MS = 30 * 60 * 1000;
 
 const DEFAULT_STALE_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 const STALE_RUN_GRACE_MS = 5000;
@@ -267,17 +267,24 @@ export function createQgridLogger(config: QgridLoggerConfig = {}): TelemetryOpti
 
       if (event.providerOptions?.qgrid?.logger === false) return;
 
-      const existing = decisions.get(event.callId);
+      // Capture only the string key so the timer closure never retains event.state file buffers.
+      const callId = event.callId;
+      const existing = decisions.get(callId);
 
       if (existing) clearTimeout(existing.cleanupTimer);
 
+      const ttlMs =
+        config.staleRunTimeoutMs !== undefined && config.staleRunTimeoutMs > 0
+          ? config.staleRunTimeoutMs
+          : DECISION_TTL_MS;
+
       const cleanupTimer = setTimeout(() => {
-        decisions.delete(event.callId);
-      }, DECISION_TTL_MS);
+        decisions.delete(callId);
+      }, ttlMs);
 
       cleanupTimer.unref?.();
 
-      decisions.set(event.callId, {
+      decisions.set(callId, {
         startTime: Date.now(),
         requestedModelName: fullModelName(event.provider, event.modelId) ?? event.modelId,
         userPrompt: decisionStateText(event.state),

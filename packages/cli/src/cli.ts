@@ -2,6 +2,7 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { Command } from "commander";
@@ -84,12 +85,157 @@ function commandVersionAsync(
   });
 }
 
+function readNpmConfigEnv(env: NodeJS.ProcessEnv, targetKey: string): string | undefined {
+  const lowerTarget = `npm_config_${targetKey.toLowerCase()}`;
+
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === lowerTarget && value && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+
+  return undefined;
+}
+
+function parseNpmrc(content: string): Map<string, string> {
+  const entries = new Map<string, string>();
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const eq = line.indexOf("=");
+
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).trim();
+
+    if (key && value) entries.set(key, value);
+  }
+
+  return entries;
+}
+
+function registryHostKey(registryUrl: string): string | null {
+  try {
+    const parsed = new URL(registryUrl);
+    const pathname = parsed.pathname.endsWith("/") ? parsed.pathname : `${parsed.pathname}/`;
+
+    return `//${parsed.host}${pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function hasRegistryAuth(entries: ReadonlyMap<string, string>, registryUrl: string): boolean {
+  const hostPrefix = registryHostKey(registryUrl);
+
+  for (const key of entries.keys()) {
+    const lower = key.toLowerCase();
+
+    if (
+      lower === "_authtoken" ||
+      lower === "_auth" ||
+      (hostPrefix &&
+        key.startsWith(hostPrefix) &&
+        (lower.endsWith(":_authtoken") || lower.endsWith(":_auth")))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export interface ResolvedPackageRegistry {
+  registry: string;
+  hasAuth: boolean;
+}
+
+export function resolvePackageRegistry(
+  packageName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { cwd?: string; homeDir?: string } = {},
+): ResolvedPackageRegistry {
+  const scope = packageName.startsWith("@") ? packageName.split("/", 1)[0] : undefined;
+  const scopedKey = scope ? `${scope}:registry` : undefined;
+  const cwd = options.cwd ?? process.cwd();
+  const home = options.homeDir ?? homedir();
+  const userConfig = readNpmConfigEnv(env, "userconfig");
+
+  const rcPaths = [join(home, ".npmrc"), ...(userConfig ? [userConfig] : []), join(cwd, ".npmrc")];
+
+  const mergedRc = new Map<string, string>();
+
+  for (const rcPath of new Set(rcPaths)) {
+    if (!existsSync(rcPath)) continue;
+
+    try {
+      for (const [k, v] of parseNpmrc(readFileSync(rcPath, "utf-8"))) {
+        mergedRc.set(k, v);
+      }
+    } catch {}
+  }
+
+  const registry =
+    (scopedKey ? readNpmConfigEnv(env, scopedKey) : undefined) ??
+    (scopedKey ? mergedRc.get(scopedKey) : undefined) ??
+    readNpmConfigEnv(env, "registry") ??
+    mergedRc.get("registry") ??
+    DEFAULT_NPM_REGISTRY;
+
+  return { registry, hasAuth: hasRegistryAuth(mergedRc, registry) };
+}
+
+function npmViewLatestVersion(
+  packageName: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "npm",
+      ["view", packageName, "version"],
+      {
+        encoding: "utf-8",
+        env,
+        timeout: REGISTRY_VERSION_TIMEOUT_MS,
+      },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+
+          return;
+        }
+
+        const version = stdout.trim();
+
+        if (!version) {
+          reject(new Error(`empty version returned by npm view ${packageName}`));
+
+          return;
+        }
+
+        resolve(version);
+      },
+    );
+  });
+}
+
 export async function fetchLatestPackageVersion(
   packageName: string,
-  registryBase = process.env.npm_config_registry || DEFAULT_NPM_REGISTRY,
+  registryBase?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
-  const base = registryBase.endsWith("/") ? registryBase.slice(0, -1) : registryBase;
+  let effectiveRegistry = registryBase;
+
+  if (effectiveRegistry === undefined) {
+    const resolved = resolvePackageRegistry(packageName);
+
+    if (resolved.hasAuth) return npmViewLatestVersion(packageName);
+    effectiveRegistry = resolved.registry;
+  }
+
+  const base = effectiveRegistry.endsWith("/") ? effectiveRegistry.slice(0, -1) : effectiveRegistry;
 
   const response = await fetchImpl(`${base}/${packageName}/latest`, {
     headers: { Accept: "application/vnd.npm.install-v1+json, application/json" },
@@ -103,7 +249,7 @@ export async function fetchLatestPackageVersion(
   return packageVersionSchema.parse(await response.json()).version;
 }
 
-const DEFAULT_PORT_PROBE_HOSTS = ["localhost", "127.0.0.1", "0.0.0.0", "::"] as const;
+const DEFAULT_PORT_PROBE_HOSTS = ["localhost", "127.0.0.1", "::1", "0.0.0.0", "::"] as const;
 
 function probePortOnHost(port: number, host: string): Promise<boolean> {
   return new Promise((resolve, reject) => {

@@ -1106,4 +1106,38 @@ describe("effort 어휘 해석 (Codex 카탈로그 기준)", () => {
     await expect(mappedEffortFor("gpt-unlisted", "max")).resolves.toBeUndefined();
     await expect(mappedEffortFor("gpt-5.6-terra", "minimal")).resolves.toBeUndefined();
   });
+
+  it("aborted quota lookup with failing upstream usage API does not emit unhandledRejection", async () => {
+    let resolveUsage: ((res: Response) => void) | undefined;
+    const d = new OpenAIDispatcher(config(), {
+      clientFactory: () => ({ responses: () => events({ type: "completed", responseId: "r1" }) }),
+      fetch: async () =>
+        new Promise<Response>((resolve) => {
+          resolveUsage = resolve;
+        }),
+    });
+    await d.onTokenAdded(1, "one", credentials, 80, 1);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const alreadyAborted = new AbortController();
+      alreadyAborted.abort(new DOMException("cancelled", "AbortError"));
+      await expect(
+        d.getRateLimitsByTokenId(1, alreadyAborted.signal),
+      ).rejects.toThrow("cancelled");
+
+      const controller = new AbortController();
+      const pending = d.getRateLimitsByTokenId(1, controller.signal);
+      controller.abort(new DOMException("disconnected", "AbortError"));
+      await expect(pending).rejects.toThrow("disconnected");
+
+      resolveUsage?.(new Response("down", { status: 503 }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

@@ -352,14 +352,23 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     logger.info(`→ ${account.name} (image: ${ANTIGRAVITY_IMAGE_MODEL})`);
 
     try {
-      const result = await runAgyImageTurn({
-        home: account.home,
-        prompt: request.prompt,
-        aspectRatio: request.aspectRatio,
-        referenceImages: request.referenceImages,
-        timeoutMs: request.timeoutMs,
-        abortSignal: request.abortSignal,
-      });
+      const result = await runAgyImageTurn(
+        {
+          home: account.home,
+          prompt: request.prompt,
+          aspectRatio: request.aspectRatio,
+          referenceImages: request.referenceImages,
+          timeoutMs: request.timeoutMs,
+          abortSignal: request.abortSignal,
+        },
+        {
+          assertActive: () => {
+            if (this.pool.get(account.id) !== account) {
+              throw new Error(`Antigravity account ${account.name} is no longer active`);
+            }
+          },
+        },
+      );
 
       return { result, tokenId: account.id, tokenName: account.name };
     } catch (e) {
@@ -449,7 +458,13 @@ export class AntigravityDispatcher implements ProviderDispatcher {
       );
     }
 
-    if (preferred) return preferred;
+    if (preferred) {
+      if (this.pool.get(preferred.id) !== preferred) {
+        throw new Error(`Preferred antigravity token ${preferredTokenId} is not available`);
+      }
+
+      return preferred;
+    }
 
     const selectedId = this.weightedSelector.select(new Set(eligible.map((account) => account.id)));
     const selected = selectedId === null ? undefined : this.pool.get(selectedId);

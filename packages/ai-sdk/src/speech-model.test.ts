@@ -50,6 +50,30 @@ describe("qgrid.speech with AI SDK generateSpeech", () => {
     expect(result.providerMetadata.qgrid).toEqual({ mediaType: "audio/mpeg", tokenName: "grok/main", requestLogId: 3 });
   });
 
+  it("does not expose Node's shared Buffer slab on small speech payloads", async () => {
+    const clip = Buffer.alloc(2_048, 0x2a);
+    clip.set([0xff, 0xfb, 0x90, 0x64], 0);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          audio: clip.toString("base64"),
+          mimeType: "audio/mpeg",
+          tokenName: "grok/main",
+        }),
+      ),
+    );
+
+    const result = await generateSpeech({
+      model: qgrid.speech("grok/grok-tts"),
+      text: "Hello",
+    });
+
+    expect(result.audio.uint8Array.byteLength).toBe(2_048);
+    expect(result.audio.uint8Array.byteOffset).toBe(0);
+    expect(result.audio.uint8Array.buffer.byteLength).toBe(2_048);
+  });
+
   it("omits unset fields so server defaults apply, passes speed, and warns on unsupported settings", async () => {
     const fetchMock = mockSpeak();
     const result = await generateSpeech({

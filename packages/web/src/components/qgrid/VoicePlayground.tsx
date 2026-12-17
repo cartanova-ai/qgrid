@@ -457,9 +457,11 @@ function SttPanel() {
   // comparison in the history.
   const [audio, setAudio] = useState<{ blob: Blob; url: string; clip: number }>();
   const [recording, setRecording] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [audioError, setAudioError] = useState<string>();
   const [history, setHistory] = useState<SttItem[]>([]);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const submittingRef = useRef(false);
   const nextClip = useRef(0);
   const liveUrls = useRef(new Set<string>());
   const currentAudioUrl = useRef<string | undefined>(undefined);
@@ -541,7 +543,9 @@ function SttPanel() {
   };
 
   const submit = async () => {
-    if (!audio) return;
+    if (!audio || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
     setAudioError(undefined);
     const submittedClip = audio.clip;
     const submittedUrl = audio.url;
@@ -556,59 +560,64 @@ function SttPanel() {
       revokeIfUnused(submittedUrl);
     };
 
-    // Grok STT takes the recording or file as is; OpenAI realtime accepts only PCM, so only it gets
-    // the decode to 24 kHz WAV (several times larger than mp3 or webm).
-    const originalType = audio.blob.type.split(";")[0];
-    let clip: { audio: string; mediaType: string };
-
     try {
-      clip =
-        !openai && originalType.startsWith("audio/")
-          ? {
-              audio: bytesToBase64(new Uint8Array(await audio.blob.arrayBuffer())),
-              mediaType: originalType,
-            }
-          : { audio: await audioToWavBase64(audio.blob), mediaType: "audio/wav" };
-    } catch (error) {
+      // Grok STT takes the recording or file as is; OpenAI realtime accepts only PCM, so only it gets
+      // the decode to 24 kHz WAV (several times larger than mp3 or webm).
+      const originalType = audio.blob.type.split(";")[0];
+      let clip: { audio: string; mediaType: string };
+
+      try {
+        clip =
+          !openai && originalType.startsWith("audio/")
+            ? {
+                audio: bytesToBase64(new Uint8Array(await audio.blob.arrayBuffer())),
+                mediaType: originalType,
+              }
+            : { audio: await audioToWavBase64(audio.blob), mediaType: "audio/wav" };
+      } catch (error) {
+        setAudioError(
+          `could not decode audio: ${error instanceof Error ? error.message : String(error)}`,
+        );
+
+        return;
+      }
+
+      const params: TranscribeInput = { model, ...clip, projectName: PROJECT_NAME };
+
+      if (openai && prompt.trim()) params.prompt = prompt.trim();
+      const startedAt = performance.now();
+
+      try {
+        const out = await transcribe.mutateAsync({ params });
+
+        if (unmountedRef.current) return;
+
+        const item: SttItem = {
+          key: nextKey.current++,
+          clip: submittedClip,
+          clipUrl: submittedUrl,
+          model,
+          prompt: params.prompt,
+          text: out.text,
+          elapsedMs: performance.now() - startedAt,
+          durationSec: out.durationSec,
+          requestLogId: out.requestLogId,
+          words: out.words,
+        };
+
+        historyUrlCounts.current.set(
+          submittedUrl,
+          (historyUrlCounts.current.get(submittedUrl) ?? 0) + 1,
+        );
+        setHistory((items) => [item, ...items]);
+      } catch {
+        // Error state is rendered via transcribe.isError / transcribe.error.
+      }
+    } finally {
       releaseInFlightUrl();
-      setAudioError(
-        `could not decode audio: ${error instanceof Error ? error.message : String(error)}`,
-      );
-
-      return;
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    const params: TranscribeInput = { model, ...clip, projectName: PROJECT_NAME };
-
-    if (openai && prompt.trim()) params.prompt = prompt.trim();
-    const startedAt = performance.now();
-
-    transcribe.mutate(
-      { params },
-      {
-        onSuccess: (out) => {
-          const item: SttItem = {
-            key: nextKey.current++,
-            clip: submittedClip,
-            clipUrl: submittedUrl,
-            model,
-            prompt: params.prompt,
-            text: out.text,
-            elapsedMs: performance.now() - startedAt,
-            durationSec: out.durationSec,
-            requestLogId: out.requestLogId,
-            words: out.words,
-          };
-
-          historyUrlCounts.current.set(
-            submittedUrl,
-            (historyUrlCounts.current.get(submittedUrl) ?? 0) + 1,
-          );
-          setHistory((items) => [item, ...items]);
-        },
-        onSettled: releaseInFlightUrl,
-      },
-    );
   };
 
   const sttCode = sttExample({
@@ -677,10 +686,12 @@ function SttPanel() {
           <button
             type="button"
             onClick={submit}
-            disabled={!audio || recording || transcribe.isPending}
+            disabled={!audio || recording || submitting || transcribe.isPending}
             className={BUTTON}
           >
-            {transcribe.isPending && <LoaderIcon className="size-3.5 animate-spin" />}
+            {(submitting || transcribe.isPending) && (
+              <LoaderIcon className="size-3.5 animate-spin" />
+            )}
             Transcribe
           </button>
           {transcribe.isError && (

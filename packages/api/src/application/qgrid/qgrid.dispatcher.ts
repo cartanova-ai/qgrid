@@ -248,14 +248,6 @@ export class QgridDispatcherClass {
     this.tokens = new Map(rows.map((r) => [r.id, r]));
   }
 
-  findActiveTokenId(provider: string, name: string): number | undefined {
-    for (const row of this.tokens.values()) {
-      if (row.active && row.provider === provider && row.name === name) return row.id;
-    }
-
-    return undefined;
-  }
-
   getStats(): TokenStats[] {
     return [...this.tokens.values()].map((r) => ({
       token: isOAuthTokenCredentials(r.credentials)
@@ -556,23 +548,30 @@ function strictSchemaCacheKey(
   serializedToolSchemas: readonly string[],
 ): string {
   const hash = createHash("sha256");
-  hash.update(provider ?? "");
-  hash.update("\0");
 
-  if (jsonSchema !== undefined) {
-    hash.update("j:");
-    hash.update(jsonSchema);
-  }
+  const writeField = (value: string | undefined): void => {
+    if (value === undefined) {
+      hash.update("u;");
+
+      return;
+    }
+
+    hash.update(`s:${Buffer.byteLength(value, "utf8")}:`);
+    hash.update(value);
+    hash.update(";");
+  };
+
+  writeField(provider);
+  writeField(jsonSchema);
 
   if (tools?.length) {
+    hash.update(`t:${tools.length};`);
+
     for (let i = 0; i < tools.length; i += 1) {
       const tool = tools[i]!;
-      hash.update("\0t:");
-      hash.update(tool.name);
-      hash.update("\0");
-      hash.update(tool.description ?? "");
-      hash.update("\0");
-      hash.update(serializedToolSchemas[i] ?? "");
+      writeField(tool.name);
+      writeField(tool.description);
+      writeField(serializedToolSchemas[i] ?? "");
     }
   }
 

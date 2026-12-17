@@ -62,6 +62,8 @@ export interface ConvDecision {
 // HTTPS direct transport 로 prompt_cache_key affinity 를 쓰는 provider.
 export type DirectProviderId = Extract<ProviderId, "openai" | "grok">;
 
+const OPAQUE_AFFINITY_KEY_RE = /^[0-9a-f]{64}$/;
+
 export interface ConvRoutingOptions {
   directProvider?: DirectProviderId;
   // 보통 `<provider>/<model>`. 같은 system 이라도 provider/model 이 다르면 좌표를 공유하지 않는다.
@@ -96,7 +98,11 @@ export function decideConvRouting(
         coord.systemHash === sysHash &&
         coord.threadId === input.cacheAffinityKey;
     } else if (isToolLoop) {
-      if (coord?.epoch === -1 && coord.systemHash === sysHash && coord.threadId.length > 0) {
+      if (
+        coord?.epoch === -1 &&
+        coord.systemHash === sysHash &&
+        OPAQUE_AFFINITY_KEY_RE.test(coord.threadId)
+      ) {
         cacheKey = coord.threadId;
         directCoordEligible = true;
       } else if (input.tools?.length) {

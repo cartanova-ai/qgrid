@@ -399,6 +399,10 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
 
   const selectedTokenName = resolvedTokenName(tokenName, tokenOptions, tokenListLoaded);
 
+  if (tokenListLoaded && tokenName !== "" && selectedTokenName === "") {
+    setTokenName("");
+  }
+
   const streamIdRef = useRef<string | null>(streamId);
   useEffect(() => {
     streamIdRef.current = streamId;
@@ -607,16 +611,6 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
     lastConfigRef.current = undefined;
   };
 
-  if (!open) {
-    return previewImage ? (
-      <ChatImagePreview
-        key={previewImage}
-        url={previewImage}
-        onClose={() => setPreviewImage(null)}
-      />
-    ) : null;
-  }
-
   return (
     <>
       {previewImage && (
@@ -633,7 +627,8 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
             onClose();
           }
         }}
-        className={`flex flex-col w-[min(400px,calc(100vw-2.5rem))] h-[min(640px,calc(100dvh-7rem))] bg-white rounded-2xl shadow-[0_16px_48px_rgba(44,36,24,0.18),0_0_0_1px_rgba(227,218,204,0.6)] overflow-hidden origin-bottom-right ${panelClosing ? "chat-panel-pop-out" : "chat-panel-pop"}`}
+        aria-hidden={!open}
+        className={`${open ? "flex" : "hidden"} flex-col w-[min(400px,calc(100vw-2.5rem))] h-[min(640px,calc(100dvh-7rem))] bg-white rounded-2xl shadow-[0_16px_48px_rgba(44,36,24,0.18),0_0_0_1px_rgba(227,218,204,0.6)] overflow-hidden origin-bottom-right ${panelClosing ? "chat-panel-pop-out" : open ? "chat-panel-pop" : ""}`}
       >
         <div className="flex items-center gap-2.5 px-4 py-2.5 border-b border-sand-100 shrink-0">
           <div className="min-w-0">
@@ -682,7 +677,14 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
             <div className="flex items-center gap-1.5">
               <select
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
+                onChange={(e) => {
+                  const nextModel = e.target.value;
+                  setModel(nextModel);
+
+                  if (nextModel.split("/")[0] !== provider) {
+                    setTokenName("");
+                  }
+                }}
                 disabled={busy}
                 className="min-w-0 flex-1 rounded-xl border border-sand-200/80 bg-white px-2 py-1.5 text-[12px] text-sand-800 focus:outline-none focus:border-sienna-300 disabled:opacity-50"
               >

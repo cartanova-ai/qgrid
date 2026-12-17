@@ -33,26 +33,35 @@ function quotaMessage(entries: Array<{ name: string; threshold: number }>): stri
     : "All openai tokens exceeded quota threshold";
 }
 
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+}
+
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
 
   if (signal.aborted) {
-    return Promise.reject(
-      signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"),
-    );
+    promise.catch(() => undefined);
+
+    return Promise.reject(abortError(signal));
   }
 
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
-      reject(
-        signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"),
-      );
+      reject(abortError(signal));
     };
 
     signal.addEventListener("abort", onAbort, { once: true });
-    void promise.then(resolve, reject).finally(() => {
-      signal.removeEventListener("abort", onAbort);
-    });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
   });
 }
 
@@ -125,6 +134,7 @@ export class OpenAITokenPool {
     // the cached lookup (60 s TTL) like Responses does.
     options: { refreshQuota: boolean } = { refreshQuota: true },
   ): Promise<MediaDispatchResult<T>> {
+    if (signal?.aborted) throw abortError(signal);
     const active = signal ?? new AbortController().signal;
 
     const selected = await this.selectToken(
@@ -227,6 +237,8 @@ export class OpenAITokenPool {
     requirePreferredToken: boolean,
     signal: AbortSignal,
   ): Promise<TokenSelection> {
+    if (signal.aborted) throw abortError(signal);
+
     if (preferredTokenId !== undefined) {
       const preferred = this.tokenMetadata.get(preferredTokenId);
 
@@ -356,6 +368,7 @@ export class OpenAITokenPool {
     tokenId: number,
     signal?: AbortSignal,
   ): Promise<OpenAIRateLimitsWithMeta> {
+    if (signal?.aborted) throw abortError(signal);
     const token = this.tokenMetadata.get(tokenId);
 
     if (!token) throw new Error(`openai token ${tokenId} not found`);
@@ -398,6 +411,10 @@ export class OpenAITokenPool {
         this.pendingRateLimits.delete(tokenId);
       }
     });
+
+    // Shared lookups outlive any single aborted caller; observe rejections here so no
+    // background failure can escape as an unhandledRejection.
+    fetchPromise.catch(() => undefined);
 
     this.pendingRateLimits.set(tokenId, { token, generation, promise: fetchPromise });
 

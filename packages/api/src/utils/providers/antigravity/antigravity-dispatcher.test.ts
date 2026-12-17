@@ -745,7 +745,10 @@ describe("AntigravityDispatcher", () => {
     const request = { prompt: "an apple", aspectRatio: "1:1" as const, referenceImages: [], timeoutMs: 1_000 };
 
     await expect(d.generateImage(request)).resolves.toEqual({ result: image, tokenId: 3, tokenName: "antigravity/local" });
-    expect(runAgyImageTurnMock).toHaveBeenCalledWith(expect.objectContaining({ ...request, home: "/home/qgrid" }));
+    expect(runAgyImageTurnMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ...request, home: "/home/qgrid" }),
+      expect.objectContaining({ assertActive: expect.any(Function) }),
+    );
 
     runAgyImageTurnMock.mockRejectedValueOnce(new AgyImageTurnErrorMock("RESOURCE_EXHAUSTED", true));
     await expect(d.generateImage(request)).rejects.toThrow("quota exhausted (antigravity/local): RESOURCE_EXHAUSTED");

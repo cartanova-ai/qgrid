@@ -338,6 +338,18 @@ function nullishStringField(obj: JsonObject, key: string): string | undefined {
 function optionalObjectField(obj: JsonObject, key: string): JsonObject | undefined {
   const value = obj[key];
 
+  if (value === undefined) return undefined;
+
+  if (!isJsonObject(value)) {
+    throw new GrokProtocolError(`Unexpected Grok SSE event shape: ${key} must be an object`);
+  }
+
+  return value;
+}
+
+function nullishObjectField(obj: JsonObject, key: string): JsonObject | undefined {
+  const value = obj[key];
+
   if (value === undefined || value === null) return undefined;
 
   if (!isJsonObject(value)) {
@@ -509,7 +521,7 @@ export function normalizeGrokEvent(raw: GrokRawSSEEvent): GrokNormalizedEvent | 
       const usage = parseResponseUsage(response);
 
       const incompleteDetails = response
-        ? optionalObjectField(response, "incomplete_details")
+        ? nullishObjectField(response, "incomplete_details")
         : undefined;
 
       const reason = incompleteDetails
@@ -539,8 +551,8 @@ export function normalizeGrokEvent(raw: GrokRawSSEEvent): GrokNormalizedEvent | 
       const response = optionalObjectField(json, "response");
 
       const nested =
-        optionalObjectField(json, "error") ??
-        (response ? optionalObjectField(response, "error") : undefined);
+        nullishObjectField(json, "error") ??
+        (response ? nullishObjectField(response, "error") : undefined);
 
       const message =
         (nested ? optionalStringField(nested, "message") : undefined) ??

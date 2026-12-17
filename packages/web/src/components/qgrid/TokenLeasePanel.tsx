@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, memo, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CheckIcon from "~icons/lucide/check";
 import ChevronDownIcon from "~icons/lucide/chevron-down";
 import ChevronLeftIcon from "~icons/lucide/chevron-left";
@@ -604,8 +604,23 @@ export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps
       token_name: filterToken,
       borrower: filterBorrower,
     }),
-    refetchInterval: activeCount > 0 ? 30_000 : false,
+    refetchInterval: (query) =>
+      activeCount > 0 || (query.state.data?.rows.some((row) => row.status === "active") ?? false)
+        ? 30_000
+        : false,
   });
+
+  const prevActiveCountRef = useRef(activeCount);
+  const refetchLeases = leasesQuery.refetch;
+
+  useEffect(() => {
+    const prev = prevActiveCountRef.current;
+    prevActiveCountRef.current = activeCount;
+
+    if (prev > 0 && activeCount === 0) {
+      void refetchLeases();
+    }
+  }, [activeCount, refetchLeases]);
 
   const origin =
     typeof window !== "undefined" ? window.location.origin : "https://qgrid.cartanova.ai";

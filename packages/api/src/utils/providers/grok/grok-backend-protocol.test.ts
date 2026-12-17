@@ -8,6 +8,7 @@ import {
   classifyGrokHttpError,
   encodeGrokRequestBody,
   encodeGrokRequestBodyPlain,
+  GrokProtocolError,
   normalizeGrokEvent,
   normalizeGrokSSE,
   parseGrokSSE,
@@ -339,5 +340,14 @@ describe("classifyGrokHttpError", () => {
 
   it("caps the surfaced message length", () => {
     expect(classifyGrokHttpError(500, "x".repeat(5000), {}).message).toHaveLength(500);
+  });
+
+  it("rejects response.completed when response is null", () => {
+    expect(() =>
+      normalizeGrokEvent({
+        event: "response.completed",
+        data: JSON.stringify({ type: "response.completed", response: null }),
+      }),
+    ).toThrow(GrokProtocolError);
   });
 });

@@ -956,6 +956,30 @@ describe("runAgyImageTurn", () => {
       expect(closeCall?.params).toEqual({ sessionId: "late-session-1" });
     });
   });
+
+  it("이미지 session/prompt 가 취소된 뒤 응답이 없어도 pending 맵이 누적되지 않는다", async () => {
+    const { pool } = imagePool(
+      acpServer(() => {
+        // Intentionally never reply to session/prompt.
+      }),
+    );
+
+    for (let i = 0; i < 3; i += 1) {
+      const controller = new AbortController();
+      const pending = runAgyImageTurn(
+        { ...imageReq, referenceImages: [], home, abortSignal: controller.signal },
+        { pool, refsDir },
+      );
+      await vi.waitFor(() =>
+        expect(servers[0]!.received.filter((m) => m.method === "session/prompt")).toHaveLength(i + 1),
+      );
+      controller.abort();
+      await expect(pending).rejects.toThrow("aborted");
+    }
+
+    const conn = await pool.acquire(home);
+    expect((conn as unknown as { pending: Map<number, unknown> }).pending.size).toBe(0);
+  });
 });
 
 describe("pngDimensions", () => {

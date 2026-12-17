@@ -41,6 +41,7 @@
     "@types/pngjs": "^6.0.5",
     "@types/ws": "catalog:",
     "@vitest/coverage-v8": "catalog:",
+    "ai": "catalog:",
     "ajv": "^8.20.0",
     "fastify": "catalog:",
     "ioredis": "catalog:",

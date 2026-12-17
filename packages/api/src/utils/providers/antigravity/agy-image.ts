@@ -105,6 +105,7 @@ export class AgyImageTurnError extends Error {
 export interface AgyImageDeps {
   pool?: AgyAcpPool;
   refsDir?: string;
+  assertActive?: () => void;
 }
 
 export async function runAgyImageTurn(
@@ -113,10 +114,22 @@ export async function runAgyImageTurn(
 ): Promise<AgyImageResult> {
   if (req.abortSignal?.aborted) throw new Error("aborted");
 
+  validateReferenceImages(req.referenceImages);
+  deps.assertActive?.();
+
   const pool = deps.pool ?? agyImagePool;
   const startedAt = Date.now();
   const deadlineAt = startedAt + req.timeoutMs;
   const timeoutMessage = `agy session timeout after ${req.timeoutMs / 1000}s`;
+
+  const connection = await pool.acquire(req.home, {
+    abortSignal: req.abortSignal,
+    timeoutMs: Math.max(0, deadlineAt - Date.now()),
+    timeoutMessage,
+  });
+
+  if (req.abortSignal?.aborted) throw new Error("aborted");
+  deps.assertActive?.();
 
   const refs = await writeReferenceImages(
     deps.refsDir ?? antigravityImageRefsDir(),
@@ -126,11 +139,8 @@ export async function runAgyImageTurn(
   let cleanupScheduled = false;
 
   try {
-    const connection = await pool.acquire(req.home, {
-      abortSignal: req.abortSignal,
-      timeoutMs: Math.max(0, deadlineAt - Date.now()),
-      timeoutMessage,
-    });
+    if (req.abortSignal?.aborted) throw new Error("aborted");
+    deps.assertActive?.();
 
     const opened = await openSession(connection, pool, imageSystemPrompt(req, refs.paths), {
       abortSignal: req.abortSignal,
@@ -230,10 +240,14 @@ async function promptImageSession(
     // 세션을 여는 동안 끊긴 요청은 이미지를 그리기 전에 멈춘다. abort 리스너는 아래에서야 걸린다.
     if (req.abortSignal?.aborted) throw new Error("aborted");
 
+    const promptCancel = new AbortController();
+    let promptFinished = false;
+
     const interrupted = new Promise<never>((_, reject) => {
       const stop = (error: Error) => {
-        connection.notify("session/cancel", { sessionId });
+        if (!promptFinished) connection.notify("session/cancel", { sessionId });
         reject(error);
+        promptCancel.abort();
       };
 
       const fail = (error: Error) => {
@@ -280,11 +294,16 @@ async function promptImageSession(
     interrupted.catch(() => {});
     let result: JsonObject;
 
+    const promptRequest = connection.request(
+      "session/prompt",
+      { sessionId, prompt: [promptBlock(req.prompt)] },
+      { abortSignal: promptCancel.signal },
+    );
+
+    promptRequest.catch(() => {});
+
     try {
-      result = await Promise.race([
-        connection.request("session/prompt", { sessionId, prompt: [promptBlock(req.prompt)] }),
-        interrupted,
-      ]);
+      result = await Promise.race([promptRequest, interrupted]);
     } catch (e) {
       if (rejected) throw rejected;
 
@@ -300,7 +319,13 @@ async function promptImageSession(
       throw e;
     }
 
+    promptFinished = true;
+
     if (rejected) throw rejected;
+
+    if (req.abortSignal?.aborted) throw new Error("aborted");
+
+    if (Date.now() >= deadlineAt) throw new Error(timeoutMessage);
 
     const stopReason = jsonString(result.stopReason) ?? "unknown";
 
@@ -315,7 +340,16 @@ async function promptImageSession(
       );
     }
 
-    const image = await readGeneratedImage(req.home, sessionId);
+    const readImagePromise = readGeneratedImage(req.home, sessionId);
+    readImagePromise.catch(() => {});
+    const image = await Promise.race([readImagePromise, interrupted]);
+
+    if (rejected) throw rejected;
+
+    if (req.abortSignal?.aborted) throw new Error("aborted");
+
+    if (Date.now() >= deadlineAt) throw new Error(timeoutMessage);
+
     const usage = asObject(result.usage) ?? {};
 
     const generated: AgyImageResult = {
@@ -443,6 +477,14 @@ const REFERENCE_EXTENSIONS = new Map([
   ["image/jpeg", "jpg"],
   ["image/webp", "webp"],
 ]);
+
+function validateReferenceImages(refs: AgyImageFile[]): void {
+  for (const ref of refs) {
+    if (!REFERENCE_EXTENSIONS.has(ref.mediaType)) {
+      throw new Error(`unsupported reference image type ${ref.mediaType}`);
+    }
+  }
+}
 
 async function writeReferenceImages(
   refsDir: string,

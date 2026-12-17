@@ -3532,3 +3532,52 @@ describe("QgridFrame.usage for antigravity", () => {
     await expect(QgridFrame.usage(4)).resolves.toEqual({ error: "agy is not signed in" });
   });
 });
+
+describe("QgridFrame.transcribeStream queue overflow", () => {
+  it("51개 오디오 프레임이 큐를 초과하면 fatal 오류를 전송하고 소켓을 닫는다", async () => {
+    const handlers = new Map<string, (payload: unknown) => void>();
+    const published: Array<{ event: string; data: unknown }> = [];
+    let closeCalls = 0;
+    let resolveClose: (() => void) | undefined;
+    let onCloseCb: (() => void) | undefined;
+
+    const ws = {
+      onMessage: (event: string, cb: (payload: unknown) => void) => {
+        handlers.set(event, cb);
+      },
+      onClose: (cb: () => void) => {
+        onCloseCb = cb;
+      },
+      publish: (event: string, data: unknown) => {
+        published.push({ event, data });
+      },
+      close: () => {
+        closeCalls += 1;
+        onCloseCb?.();
+        resolveClose?.();
+      },
+      waitForClose: () =>
+        new Promise<void>((resolve) => {
+          resolveClose = resolve;
+        }),
+    };
+
+    const streamPromise = QgridFrame.transcribeStream({ ws } as never);
+    const onAudio = handlers.get("audio")!;
+
+    for (let i = 0; i < 51; i += 1) {
+      onAudio({ pcm: "AAAA" });
+    }
+
+    await streamPromise;
+
+    expect(published).toContainEqual({
+      event: "error",
+      data: {
+        message: "audio stream queue overflow; upstream cannot keep up",
+        fatal: true,
+      },
+    });
+    expect(closeCalls).toBe(1);
+  });
+});

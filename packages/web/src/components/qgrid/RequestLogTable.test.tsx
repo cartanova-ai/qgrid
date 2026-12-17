@@ -29,12 +29,19 @@ vi.mock("@/services/services.generated", () => {
       useProjectNames: () => empty,
       useModelNames: () => empty,
       useTotalCost: hooks.useTotalCost,
+      totalCostQueryOptions: (params: Record<string, unknown>) => ({
+        queryKey: ["Qgrid", "totalCost", params],
+        queryFn: vi.fn(),
+        __kind: "totalCost",
+        __params: params,
+      }),
     },
     RequestLogService: {
       useRequestLogs: hooks.useRequestLogs,
       getRequestLogsQueryOptions: (subset: string, params: Record<string, unknown>) => ({
         queryKey: ["RequestLog", "getRequestLogs", subset, params],
         queryFn: vi.fn(),
+        __kind: params.queryMode === "count" ? "count" : "list",
         __params: params,
       }),
     },
@@ -74,13 +81,19 @@ const row: RequestLogSubsetP = {
 
 type Query = { data?: unknown; isLoading?: boolean; isError?: boolean };
 
-function mockQueries({ list, count }: { list: Query; count: Query }) {
-  hooks.useQuery.mockImplementation((options: { __params?: { queryMode?: string } }) => ({
-    isLoading: false,
-    isError: false,
-    refetch: vi.fn(),
-    ...(options.__params?.queryMode === "count" ? count : list),
-  }));
+function mockQueries({ list, count, cost }: { list: Query; count: Query; cost?: Query }) {
+  hooks.useQuery.mockImplementation(
+    (options: { __kind?: string; __params?: { queryMode?: string } }) => ({
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+      ...(options.__kind === "totalCost"
+        ? (cost ?? { data: undefined })
+        : options.__params?.queryMode === "count"
+          ? count
+          : list),
+    }),
+  );
   hooks.useRequestLogs.mockImplementation((_subset: string, params: { queryMode?: string }) => ({
     isLoading: false,
     isError: false,
@@ -114,25 +127,49 @@ describe("RequestLogTable", () => {
       />,
     );
 
-    const listOptions = hooks.useQuery.mock.calls.at(-1)?.[0] as {
+    const queryCalls = hooks.useQuery.mock.calls.map(([opts]) => opts as {
+      __kind?: string;
       __params?: Record<string, unknown>;
-      refetchInterval?: (query: { state: { data?: { rows: RequestLogSubsetP[] } } }) => number | false;
-    };
-    const [, countParams] = hooks.useRequestLogs.mock.calls.at(-1) ?? [];
-    expect(listOptions.__params).toMatchObject({
+      refetchInterval?:
+        | number
+        | false
+        | ((query: { state: { data?: { rows: RequestLogSubsetP[] } } }) => number | false);
+    });
+    const listOptions = queryCalls.find((call) => call.__kind === "list");
+    const countOptions = queryCalls.find((call) => call.__kind === "count");
+    const costOptions = queryCalls.find((call) => call.__kind === "totalCost");
+    expect(listOptions?.__params).toMatchObject({
       queryMode: "list",
       page: 2,
       orderBy: "cost_usd-desc",
       project_name: "deti",
     });
-    expect(countParams).toMatchObject({ queryMode: "count", project_name: "deti" });
-    expect(countParams).not.toHaveProperty("orderBy");
+    expect(countOptions?.__params).toMatchObject({ queryMode: "count", project_name: "deti" });
+    expect(countOptions?.__params).not.toHaveProperty("orderBy");
+    expect(countOptions?.refetchInterval).toBe(false);
+    expect(costOptions?.refetchInterval).toBe(false);
     expect(hooks.useTokens).toHaveBeenCalledWith("A", { num: 0, queryMode: "list" });
 
+    const listRefetchInterval =
+      typeof listOptions?.refetchInterval === "function" ? listOptions.refetchInterval : undefined;
     expect(
-      listOptions.refetchInterval?.({ state: { data: { rows: [{ ...row, status: "running" }] } } }),
+      listRefetchInterval?.({ state: { data: { rows: [{ ...row, status: "running" }] } } }),
     ).toBe(3000);
-    expect(listOptions.refetchInterval?.({ state: { data: { rows: [row] } } })).toBe(false);
+    expect(listRefetchInterval?.({ state: { data: { rows: [row] } } })).toBe(false);
+
+    hooks.useQuery.mockClear();
+    mockQueries({
+      list: { data: { rows: [{ ...row, status: "running" }] } },
+      count: { data: { total: 120 } },
+    });
+    renderToStaticMarkup(
+      <RequestLogTable search={{ page: 1 }} onSearchChange={() => undefined} />,
+    );
+    const runningCalls = hooks.useQuery.mock.calls.map(
+      ([opts]) => opts as { __kind?: string; refetchInterval?: number | false },
+    );
+    expect(runningCalls.find((call) => call.__kind === "count")?.refetchInterval).toBe(10_000);
+    expect(runningCalls.find((call) => call.__kind === "totalCost")?.refetchInterval).toBe(10_000);
   });
 
   it("shows rows while the count is pending or failed, without pagination", () => {

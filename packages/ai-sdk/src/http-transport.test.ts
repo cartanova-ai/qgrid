@@ -227,4 +227,55 @@ describe("createQgridRequestTransport provider scope", () => {
       ),
     ).rejects.toThrow("UND_ERR_DESTROYED");
   });
+
+  it("keeps an evicted pooled dispatcher open until its in-flight requests close", async () => {
+    const serverUrl = await serve((req, res) => {
+      if (req.url === "/redirect") {
+        res.writeHead(307, { location: "/final" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    const evicted = createQgridRequestTransport("anthropic/claude-opus-5", 500_000)!;
+    const others = Array.from({ length: 16 }, (_, idx) =>
+      createQgridRequestTransport("anthropic/claude-opus-5", 500_001 + idx)!,
+    );
+
+    try {
+      const response = await qgridFetch(
+        `${serverUrl}/redirect`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ args: {} }),
+          dispatcher: evicted.dispatcher,
+        },
+        { operation: "query", serverUrl },
+      );
+
+      expect(response.ok).toBe(true);
+      expect(await response.json()).toEqual({ ok: true });
+    } finally {
+      await Promise.all([
+        closeQgridRequestTransport(evicted),
+        ...others.map((transport) => closeQgridRequestTransport(transport)),
+      ]);
+    }
+
+    await expect(
+      qgridFetch(
+        serverUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ args: {} }),
+          dispatcher: evicted.dispatcher,
+        },
+        { operation: "query", serverUrl },
+      ),
+    ).rejects.toThrow(/UND_ERR_(CLOSED|DESTROYED)/);
+  });
 });

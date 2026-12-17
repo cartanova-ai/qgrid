@@ -255,4 +255,67 @@ describe("GrokRefresher port", () => {
     await coordinator.refreshAfterUnauthorized({ tokenId: 5, credentials: credentials() });
     expect(bodies).toHaveLength(2);
   });
+
+  it("coalesces reactivation onto an in-flight refresh and prevents superseded refresh overwrite", async () => {
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    let call = 0;
+    const { fetch, bodies } = tokenFetch(async () => {
+      call += 1;
+      if (call === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        return json(200, {
+          access_token: accessToken("first"),
+          refresh_token: "rt-first",
+          expires_in: 600,
+        });
+      }
+      await new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      return json(200, {
+        access_token: accessToken("second"),
+        refresh_token: "rt-second",
+        expires_in: 1200,
+      });
+    });
+
+    const persisted: string[] = [];
+    const coordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async (_tokenId, next) => {
+        persisted.push(next.refreshToken);
+      },
+    });
+
+    const stale = credentials({ expiresAt: new Date(NOW + 60_000).toISOString() });
+    const first = coordinator.ensureFresh({ tokenId: 8, credentials: stale });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Deactivating + reactivating with the same refresh token joins the in-flight refresh.
+    coordinator.forget(8);
+    const joined = coordinator.ensureFresh({ tokenId: 8, credentials: stale });
+    expect(bodies).toHaveLength(1);
+
+    // A re-logged-in credential with a new refresh token starts a newer refresh; finishing out of
+    // order (second -> first) must not let first overwrite second.
+    const relogged = credentials({
+      refreshToken: "rt-relogged",
+      expiresAt: new Date(NOW + 60_000).toISOString(),
+    });
+    const second = coordinator.ensureFresh({ tokenId: 8, credentials: relogged });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(bodies).toHaveLength(2);
+
+    releaseSecond?.();
+    const secondResult = await second;
+    expect(secondResult.refreshToken).toBe("rt-second");
+
+    releaseFirst?.();
+    await Promise.all([first, joined]);
+    expect(persisted).toEqual(["rt-second"]);
+  });
 });

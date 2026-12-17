@@ -93,7 +93,11 @@ export function grokNeedsRefresh(credentials: GrokCredentials, now: number = Dat
 function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
 
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+
+    return Promise.reject(signal.reason);
+  }
 
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(signal.reason);
@@ -111,13 +115,16 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Pro
   });
 }
 
-export type GrokPersistCredentials = (next: GrokCredentials) => Promise<void>;
+export type GrokPersistCredentials = (
+  next: GrokCredentials,
+  previous: GrokCredentials,
+) => Promise<void>;
 
 export interface GrokRefreshCoordinatorOptions {
   fetch?: GrokFetch;
   now?: () => number;
   /** Persistence used by the `GrokRefresher` port methods (`ensureFresh`, `refreshAfterUnauthorized`). */
-  persist?: (tokenId: number, next: GrokCredentials) => Promise<void>;
+  persist?: (tokenId: number, next: GrokCredentials, previous: GrokCredentials) => Promise<void>;
 }
 
 interface CachedTokenSchedule {
@@ -132,11 +139,20 @@ interface LatestCredentials {
   expiresAtMs: number;
 }
 
+interface InflightRefresh {
+  generation: number;
+  userId: string;
+  refreshToken: string;
+  forgotten: boolean;
+  promise: Promise<GrokCredentials>;
+}
+
 export class GrokRefreshCoordinator implements GrokRefresher {
   private readonly fetchImpl: GrokFetch;
   private readonly now: () => number;
   private readonly persistPort: GrokRefreshCoordinatorOptions["persist"];
-  private readonly inflight = new Map<number, Promise<GrokCredentials>>();
+  private readonly inflight = new Map<number, InflightRefresh>();
+  private readonly generations = new Map<number, number>();
   // Last credentials this process persisted per token. A caller holding an older snapshot must not
   // present a refresh token the IdP has already rotated away (that reads as invalid_grant).
   private readonly latest = new Map<number, LatestCredentials>();
@@ -149,9 +165,15 @@ export class GrokRefreshCoordinator implements GrokRefresher {
   }
 
   forget(tokenId: number): void {
-    this.inflight.delete(tokenId);
     this.latest.delete(tokenId);
     this.schedules.delete(tokenId);
+    const active = this.inflight.get(tokenId);
+
+    if (active) {
+      active.forgotten = true;
+    } else {
+      this.generations.delete(tokenId);
+    }
   }
 
   needsRefresh(credentials: GrokCredentials, now: number = this.now()): boolean {
@@ -167,25 +189,53 @@ export class GrokRefreshCoordinator implements GrokRefresher {
     credentials: GrokCredentials,
     persist: GrokPersistCredentials,
   ): Promise<GrokCredentials> {
+    const current = this.newest(tokenId, credentials);
     const existing = this.inflight.get(tokenId);
 
-    if (existing) return existing;
+    if (
+      existing &&
+      existing.userId === current.userId &&
+      existing.refreshToken === current.refreshToken
+    ) {
+      existing.forgotten = false;
 
-    const promise: Promise<GrokCredentials> = this.doRefresh(
+      return existing.promise;
+    }
+
+    const generation = (this.generations.get(tokenId) ?? 0) + 1;
+    this.generations.set(tokenId, generation);
+
+    const entry: InflightRefresh = {
+      generation,
+      userId: current.userId,
+      refreshToken: current.refreshToken,
+      forgotten: false,
+      promise: Promise.resolve(current),
+    };
+
+    const isCurrent = (): boolean => this.generations.get(tokenId) === generation;
+
+    entry.promise = this.doRefresh(
       tokenId,
-      this.newest(tokenId, credentials),
+      current,
       persist,
-      (): boolean => this.inflight.get(tokenId) === promise,
+      isCurrent,
+      (): boolean => isCurrent() && !entry.forgotten,
     ).finally(() => {
-      if (this.inflight.get(tokenId) === promise) this.inflight.delete(tokenId);
+      if (this.inflight.get(tokenId) === entry) {
+        this.inflight.delete(tokenId);
+
+        if (entry.forgotten) this.generations.delete(tokenId);
+      }
     });
 
-    this.inflight.set(tokenId, promise);
+    this.inflight.set(tokenId, entry);
 
-    return promise;
+    return entry.promise;
   }
 
   async ensureFresh(token: GrokTokenRef, signal?: AbortSignal): Promise<GrokCredentials> {
+    if (signal?.aborted) throw signal.reason;
     const current = this.newest(token.tokenId, token.credentials);
 
     if (!this.tokenNeedsRefresh(token.tokenId, current, this.now())) return current;
@@ -197,6 +247,7 @@ export class GrokRefreshCoordinator implements GrokRefresher {
     token: GrokTokenRef,
     signal?: AbortSignal,
   ): Promise<GrokRefreshResult> {
+    if (signal?.aborted) throw signal.reason;
     const inflight = this.inflight.get(token.tokenId);
     const latest = this.latest.get(token.tokenId)?.credentials;
 
@@ -266,7 +317,7 @@ export class GrokRefreshCoordinator implements GrokRefresher {
       return () =>
         Promise.reject(new Error("GrokRefreshCoordinator was created without a persist port"));
 
-    return (next) => persist(tokenId, next);
+    return (next, previous) => persist(tokenId, next, previous);
   }
 
   private newest(tokenId: number, credentials: GrokCredentials): GrokCredentials {
@@ -296,6 +347,7 @@ export class GrokRefreshCoordinator implements GrokRefresher {
     credentials: GrokCredentials,
     persist: GrokPersistCredentials,
     isCurrent: () => boolean,
+    shouldRecordLatest: () => boolean,
   ): Promise<GrokCredentials> {
     const { tokenEndpoint } = await getGrokOAuthEndpoints({
       fetch: this.fetchImpl,
@@ -397,19 +449,23 @@ export class GrokRefreshCoordinator implements GrokRefresher {
       );
     }
 
+    if (!isCurrent()) {
+      return this.latest.get(tokenId)?.credentials ?? next.data;
+    }
+
     try {
-      await persist(next.data);
+      await persist(next.data, credentials);
     } catch (error) {
       // A rotated refresh token that is not persisted is lost: the next refresh with the old one
       // fails with invalid_grant. Keep it in memory so this process can still use it.
-      if (rotated && isCurrent()) this.recordLatest(tokenId, next.data, expiresAtMs);
+      if (rotated && shouldRecordLatest()) this.recordLatest(tokenId, next.data, expiresAtMs);
       logger.error(
         `grok refresh persist FAILED token=${tokenId} rotated=${rotated} err=${error instanceof Error ? error.name : "unknown"}`,
       );
       throw error;
     }
 
-    if (isCurrent()) this.recordLatest(tokenId, next.data, expiresAtMs);
+    if (shouldRecordLatest()) this.recordLatest(tokenId, next.data, expiresAtMs);
     logger.info(`grok token ${tokenId} refreshed (rotated=${rotated})`);
 
     return next.data;

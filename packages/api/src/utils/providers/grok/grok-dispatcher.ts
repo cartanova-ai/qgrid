@@ -610,7 +610,11 @@ function abortReason(signal: AbortSignal): Error {
 function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
 
-  if (signal.aborted) return Promise.reject(abortReason(signal));
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+
+    return Promise.reject(abortReason(signal));
+  }
 
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(abortReason(signal));
@@ -1001,6 +1005,8 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     signal?: AbortSignal,
     requestClass?: GrokRequestClass,
   ): Promise<void> {
+    if (signal?.aborted) throw abortReason(signal);
+
     if (!token.credentials || token.invalidReason || token.reauthRequired) return;
     let now = this.now();
     const tasks: Promise<void>[] = [];
@@ -1043,6 +1049,8 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
       if (!token.credentials || token.reauthRequired || this.tokens.get(token.id) !== token) return;
       now = this.now();
     }
+
+    if (signal?.aborted) throw abortReason(signal);
 
     if (settingsDue()) tasks.push(this.loadSettings(token));
 
@@ -1262,6 +1270,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
       ungated?: boolean;
     } = {},
   ): Promise<Reservation> {
+    if (options.signal?.aborted) throw abortReason(options.signal);
     this.checkVersionGate(requestClass);
     const excluded = options.excluded ?? new Set<number>();
 
@@ -1270,6 +1279,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
 
       if (preferred && !excluded.has(preferred.id)) {
         for (let round = 0; ; round++) {
+          if (options.signal?.aborted) throw abortReason(options.signal);
           await this.prefetch(preferred, options.signal, requestClass);
           options.signal?.throwIfAborted();
           const now = this.now();
@@ -1301,6 +1311,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     }
 
     for (let round = 0; ; round++) {
+      if (options.signal?.aborted) throw abortReason(options.signal);
       const candidates = [...this.tokens.values()].filter((token) => !excluded.has(token.id));
 
       await abortable(

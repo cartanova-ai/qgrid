@@ -231,6 +231,8 @@ export default defineConfig({
           log.warn(`anthropic dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
         }
 
+        let grokDispatcherReady = false;
+
         try {
           const grokRefresher = new GrokRefreshCoordinator({ persist: persistGrokCredentials });
 
@@ -243,7 +245,8 @@ export default defineConfig({
           await grokDispatcher.start();
           QgridFrame.grokRefresher = grokRefresher;
           QgridDispatcher.grokDispatcher = grokDispatcher;
-          QgridDispatcher.startupState.grok = "ready";
+          QgridDispatcher.startupState.grok = "starting";
+          grokDispatcherReady = true;
         } catch (e) {
           QgridDispatcher.startupState.grok = "failed";
           log.warn(`grok dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -259,7 +262,29 @@ export default defineConfig({
           log.warn(`antigravity dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
         }
 
+        let grokReconciled = false;
+
+        subscriber.onGrokReconciled = () => {
+          grokReconciled = true;
+
+          if (grokDispatcherReady) QgridDispatcher.startupState.grok = "ready";
+        };
+
         const started = await subscriber.start();
+
+        if (!started) {
+          await subscriber
+            .reconcile()
+            .catch((e) =>
+              log.warn(
+                `initial token reconcile failed: ${e instanceof Error ? e.message : String(e)}`,
+              ),
+            );
+        }
+
+        if (grokDispatcherReady && !grokReconciled) {
+          QgridDispatcher.startupState.grok = "failed";
+        }
 
         subscriber.tokenChangeHandler = () => {
           void rescheduleTokenWindowKeepalive();
@@ -290,7 +315,10 @@ export default defineConfig({
         stopOpenAICallbackRelay();
         setSettingChangeHandler(null);
 
-        if (QgridDispatcher.subscriber) QgridDispatcher.subscriber.tokenChangeHandler = null;
+        if (QgridDispatcher.subscriber) {
+          QgridDispatcher.subscriber.tokenChangeHandler = null;
+          QgridDispatcher.subscriber.onGrokReconciled = null;
+        }
 
         if (QgridDispatcher.openaiDispatcher) {
           await QgridDispatcher.openaiDispatcher.stop();

@@ -59,6 +59,7 @@ export class TokenSubscriber {
   lastReconcileAt: Date | null = null;
   operationChain: Promise<void> = Promise.resolve();
   tokenChangeHandler: (() => void) | null = null;
+  onGrokReconciled: (() => void) | null = null;
 
   constructor(
     public connConfig: ClientConfig,
@@ -478,11 +479,12 @@ export class TokenSubscriber {
     const grokDispatcher = this.dispatcher.grokDispatcher;
 
     if (grokDispatcher) {
-      await Promise.resolve()
-        .then(() => grokDispatcher.replaceTokens(grokRows))
-        .catch((e) =>
-          logger.warn(`grok reconcile failed: ${e instanceof Error ? e.message : String(e)}`),
-        );
+      try {
+        await Promise.resolve().then(() => grokDispatcher.replaceTokens(grokRows));
+        this.onGrokReconciled?.();
+      } catch (e) {
+        logger.warn(`grok reconcile failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
 
     this.lastReconcileAt = new Date();

@@ -766,7 +766,7 @@ function ToolCallItem({ entry }: { entry: ToolCallEntry }) {
   });
 
   const displayArgs = useMemo(
-    () => (detail ? hideToolInputImages(safeParseJson(detail.tool_args)) : null),
+    () => (detail ? hideToolInputImages(safeParseJson(detail.tool_args)) : undefined),
     [detail],
   );
 
@@ -808,7 +808,7 @@ function ToolCallItem({ entry }: { entry: ToolCallEntry }) {
             </span>
             <div className="mt-1 rounded-md bg-sand-50 p-3 overflow-auto">
               {detail ? (
-                <FormattedContent parsedValue={displayArgs ?? {}} />
+                <FormattedContent parsedValue={displayArgs} />
               ) : (
                 <FormattedContent text="Loading..." />
               )}

@@ -1590,4 +1590,23 @@ describe("GrokDispatcher refresh recovery", () => {
     expect(observed).toEqual([1, 1, 1, 1]);
     expect(token.inFlight).toBe(0);
   });
+
+  it("rejects immediately on an already-aborted signal without leaking unhandledRejection", async () => {
+    const h = createHarness();
+    h.add(1);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const controller = new AbortController();
+      controller.abort(new DOMException("client gone", "AbortError"));
+      await expect(
+        h.dispatcher.selectToken("image", { signal: controller.signal }),
+      ).rejects.toThrow("client gone");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

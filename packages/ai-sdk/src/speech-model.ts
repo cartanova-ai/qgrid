@@ -131,7 +131,15 @@ function base64ToBytes(data: string): Uint8Array {
   if (typeof Buffer !== "undefined") {
     const buf = Buffer.from(data, "base64");
 
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    if (
+      buf.buffer instanceof ArrayBuffer &&
+      buf.byteOffset === 0 &&
+      buf.byteLength === buf.buffer.byteLength
+    ) {
+      return new Uint8Array(buf.buffer, 0, buf.byteLength);
+    }
+
+    return new Uint8Array(buf);
   }
 
   const binary = atob(data);

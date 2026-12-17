@@ -118,41 +118,56 @@ async function* guardStream<T>(
     onStop(reason);
   };
 
-  let rejectInterrupt: ((error: Error) => void) | undefined;
+  let currentReject: ((error: Error) => void) | undefined;
+  let pendingError: Error | undefined;
 
-  const interrupt = new Promise<never>((_, reject) => {
-    rejectInterrupt = reject;
-  });
-
-  interrupt.catch(() => undefined);
+  const triggerInterrupt = (error: Error) => {
+    pendingError ??= error;
+    const reject = currentReject;
+    currentReject = undefined;
+    reject?.(pendingError);
+  };
 
   const onAbort = () => {
-    if (signal) rejectInterrupt?.(abortReason(signal));
+    if (signal) triggerInterrupt(abortReason(signal));
   };
 
   signal?.addEventListener("abort", onAbort, { once: true });
 
   const timer = setTimeout(() => {
-    if (waitingForSource) rejectInterrupt?.(new GrokIdleTimeoutError(idleTimeoutMs));
+    if (waitingForSource) triggerInterrupt(new GrokIdleTimeoutError(idleTimeoutMs));
   }, idleTimeoutMs);
 
   try {
     while (true) {
+      if (pendingError) throw pendingError;
+
       if (signal?.aborted) throw abortReason(signal);
       waitingForSource = true;
       timer.refresh();
       pendingNext = true;
 
-      const next = iterator.next().finally(() => {
-        pendingNext = false;
-      });
-
       let result: IteratorResult<T>;
 
       try {
-        result = await Promise.race([next, interrupt]);
+        result = await new Promise<IteratorResult<T>>((resolve, reject) => {
+          currentReject = reject;
+          iterator.next().then(
+            (value) => {
+              pendingNext = false;
+              currentReject = undefined;
+              resolve(value);
+            },
+            (cause: unknown) => {
+              pendingNext = false;
+              currentReject = undefined;
+              reject(cause);
+            },
+          );
+        });
       } finally {
         waitingForSource = false;
+        currentReject = undefined;
       }
 
       if (result.done) {
