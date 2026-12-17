@@ -1,10 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createServer } from "node:net";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", () => ({
+  execFile: vi.fn(),
   execFileSync: vi.fn(),
-  execSync: vi.fn(),
   spawnSync: vi.fn(),
 }));
 
@@ -29,11 +30,18 @@ vi.mock("commander", () => ({
   },
 }));
 
-const { warnMissingRuntimeCliDependencies } = await import("./cli");
+const {
+  fetchLatestPackageVersion,
+  findMissingRuntimeCliDependenciesAsync,
+  isPortInUse,
+  warnMissingRuntimeCliDependencies,
+} = await import("./cli");
+const execFileMock = vi.mocked(execFile);
 const execFileSyncMock = vi.mocked(execFileSync);
 
 describe("runtime CLI dependency check", () => {
   beforeEach(() => {
+    execFileMock.mockReset();
     execFileSyncMock.mockReset();
   });
 
@@ -65,5 +73,84 @@ describe("runtime CLI dependency check", () => {
     expect(execFileSyncMock).toHaveBeenCalledTimes(2);
     expect(warn.mock.calls.join("\n")).toContain("claude CLI not found");
     expect(warn.mock.calls.join("\n")).toContain("agy CLI not found");
+  });
+
+  it("병렬 비동기 검사에서도 누락된 런타임 CLI만 수집한다", async () => {
+    execFileMock.mockImplementation(((
+      command: string,
+      _args: readonly string[],
+      _options: object,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (command === "claude") {
+        callback(null, "1.2.3 (Claude Code)\n", "");
+      } else {
+        callback(new Error("ENOENT"), "", "");
+      }
+    }) as never);
+
+    const missing = await findMissingRuntimeCliDependenciesAsync();
+
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+    expect(missing.map((dep) => dep.command)).toEqual(["agy"]);
+  });
+});
+
+describe("fetchLatestPackageVersion", () => {
+  it("npm 레지스트리 latest 엔드포인트에서 버전을 읽는다", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ version: "3.5.0" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const version = await fetchLatestPackageVersion(
+      "@cartanova/qgrid-cli",
+      "https://registry.npmjs.org/",
+      fetchMock as unknown as typeof fetch,
+    );
+
+    expect(version).toBe("3.5.0");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://registry.npmjs.org/@cartanova/qgrid-cli/latest",
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("HTTP 오류면 예외를 던진다", async () => {
+    const fetchMock = vi.fn(async () => new Response("error", { status: 503 }));
+
+    await expect(
+      fetchLatestPackageVersion(
+        "@cartanova/qgrid-cli",
+        "https://registry.npmjs.org",
+        fetchMock as unknown as typeof fetch,
+      ),
+    ).rejects.toThrow("HTTP 503");
+  });
+});
+
+describe("isPortInUse", () => {
+  it("사용 중인 포트와 비어 있는 포트를 구분한다", async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+
+    if (!address || typeof address === "string") {
+      server.close();
+      throw new Error("expected numeric port");
+    }
+
+    try {
+      expect(await isPortInUse(address.port, "127.0.0.1")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    expect(await isPortInUse(address.port, "127.0.0.1")).toBe(false);
   });
 });

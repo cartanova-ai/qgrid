@@ -17,15 +17,11 @@
     "sonamu": "sonamu"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "catalog:",
-    "@ai-sdk/provider": "catalog:",
-    "@ai-sdk/provider-utils": "catalog:",
     "@better-auth/passkey": "catalog:",
     "@better-auth/sso": "catalog:",
     "@logtape/logtape": "catalog:",
     "@logtape/pretty": "catalog:",
     "@oxc-project/runtime": "catalog:",
-    "ai": "catalog:",
     "better-auth": "catalog:",
     "dotenv": "catalog:",
     "json-schema-to-zod": "^2.8.1",

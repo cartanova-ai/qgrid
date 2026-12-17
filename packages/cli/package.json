@@ -18,24 +18,20 @@
   "type": "module",
   "scripts": {
     "bundle": "cd ../api && pnpm build && cd ../cli && pnpm run bundle:copy",
-    "bundle:copy": "pnpm run check:bundle-dependencies && rm -rf bundle && mkdir -p bundle/public && touch bundle/.env && cp -r ../api/dist ./bundle/dist && cp -r ../api/web-dist ./bundle/web-dist && cp -r ../api/src ./bundle/src",
+    "bundle:copy": "pnpm run check:bundle-dependencies && node tooling/copy-bundle.mjs",
     "build": "tsdown",
     "check:bundle-dependencies": "node tooling/check-bundled-api-dependencies.mjs",
     "postinstall": "node postinstall.mjs",
     "prepack": "pnpm run test && pnpm run bundle",
-    "test": "vitest run --dir src && node --test tooling/check-bundled-api-dependencies.node-test.mjs"
+    "test": "vitest run --dir src && node --test tooling/*.node-test.mjs"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "catalog:",
-    "@ai-sdk/provider": "catalog:",
-    "@ai-sdk/provider-utils": "catalog:",
     "@better-auth/core": "catalog:",
     "@better-auth/passkey": "catalog:",
     "@better-auth/sso": "catalog:",
     "@logtape/logtape": "catalog:",
     "@logtape/pretty": "catalog:",
     "@oxc-project/runtime": "catalog:",
-    "ai": "catalog:",
     "better-auth": "catalog:",
     "commander": "^13.0.0",
     "dotenv": "catalog:",
