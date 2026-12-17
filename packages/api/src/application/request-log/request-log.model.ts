@@ -145,9 +145,13 @@ type RequestLogStepAggregate = {
   fallback_count: number;
   cost_usd: number;
   cost_source?: string;
+  first_ttft_ms?: number | null;
 };
 
 const STEP_AGGREGATE_SELECT = {
+  id: "id",
+  step_index: "step_index",
+  ttft_ms: "ttft_ms",
   input_tokens: "input_tokens",
   output_tokens: "output_tokens",
   cache_read_tokens: "cache_read_tokens",
@@ -160,9 +164,15 @@ const STEP_AGGREGATE_SELECT = {
   cost_source: "cost_source",
 } as const;
 
-type StepAggregateNumberField = Exclude<keyof typeof STEP_AGGREGATE_SELECT, "cost_source">;
+type StepAggregateNumberField = Exclude<
+  keyof typeof STEP_AGGREGATE_SELECT,
+  "cost_source" | "id" | "step_index" | "ttft_ms"
+>;
 
 type StepAggregateRow = { [K in StepAggregateNumberField]: number | null } & {
+  id: number;
+  step_index: number;
+  ttft_ms: number | null;
   cost_source: string | null;
 };
 
@@ -177,6 +187,20 @@ function aggregateGenerateStepRows(rows: StepAggregateRow[]): RequestLogStepAggr
     ...new Set(rows.flatMap((row) => (row.cost_source ? [row.cost_source] : []))),
   ];
 
+  let firstTtftRow: StepAggregateRow | undefined;
+
+  for (const row of rows) {
+    if (row.ttft_ms === null) continue;
+
+    if (
+      !firstTtftRow ||
+      row.step_index < firstTtftRow.step_index ||
+      (row.step_index === firstTtftRow.step_index && row.id < firstTtftRow.id)
+    ) {
+      firstTtftRow = row;
+    }
+  }
+
   const aggregate: RequestLogStepAggregate = {
     input_tokens: sum("input_tokens"),
     output_tokens: sum("output_tokens"),
@@ -187,6 +211,7 @@ function aggregateGenerateStepRows(rows: StepAggregateRow[]): RequestLogStepAggr
     duration_ms: sum("duration_ms"),
     fallback_count: sum("fallback_count"),
     cost_usd: sum("cost_usd"),
+    first_ttft_ms: firstTtftRow?.ttft_ms ?? null,
   };
 
   if (costSources.length > 0) {
@@ -399,8 +424,7 @@ class RequestLogModelClass extends BaseModelClass<
   /**
    * 최근 구간의 provider 별 경량 통계(모니터링용). provider 는 requested_model_name 의
    * "openai/..." | "anthropic/..." prefix 로 판정한다 — serving model_name 은 prefix 가
-   * 없고, running 초기엔 아직 비어 있다. 집계는 JS 에서 한다: 폴링 주기가 느슨하고
-   * 구간이 짧아 row 수가 작으며, prefix CASE 식을 쿼리 빌더에 박지 않아도 된다.
+   * 없고, running 초기엔 아직 비어 있다.
    */
   async providerStatsSince(since: Date): Promise<
     Array<{
@@ -411,25 +435,38 @@ class RequestLogModelClass extends BaseModelClass<
       cacheReadTokens: number;
     }>
   > {
-    const rdb = this.getPuri("r");
-
-    const rows = await rdb
-      .from("request_logs")
-      .select({
-        requested_model_name: "request_logs.requested_model_name",
-        status: "request_logs.status",
-        input_tokens: "request_logs.input_tokens",
-        cache_read_tokens: "request_logs.cache_read_tokens",
-      })
-      .where("request_logs.created_at", ">=", since);
+    const result = await this.getPuri("r").knex.raw<{
+      rows: Array<{
+        prefix: string | null;
+        requests: string | number;
+        errors: string | number;
+        input_tokens: string | number;
+        cache_read_tokens: string | number;
+      }>;
+    }>(
+      `SELECT
+        CASE
+          WHEN position('/' in requested_model_name) > 1
+            THEN split_part(requested_model_name, '/', 1)
+          ELSE NULL
+        END AS prefix,
+        COUNT(*) AS requests,
+        COUNT(*) FILTER (WHERE status = 'error') AS errors,
+        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens
+      FROM request_logs
+      WHERE created_at >= ?
+      GROUP BY 1`,
+      [since],
+    );
 
     const byProvider = new Map<
       string,
       { requests: number; errors: number; inputTokens: number; cacheReadTokens: number }
     >();
 
-    for (const row of rows) {
-      const provider = providerOfModelName(row.requested_model_name);
+    for (const row of result.rows) {
+      const provider = isProviderId(row.prefix ?? undefined) ? row.prefix! : "unknown";
 
       const agg = byProvider.get(provider) ?? {
         requests: 0,
@@ -438,11 +475,10 @@ class RequestLogModelClass extends BaseModelClass<
         cacheReadTokens: 0,
       };
 
-      agg.requests += 1;
-
-      if (row.status === "error") agg.errors += 1;
-      agg.inputTokens += row.input_tokens;
-      agg.cacheReadTokens += row.cache_read_tokens;
+      agg.requests += bigintAggregate.parse(row.requests);
+      agg.errors += bigintAggregate.parse(row.errors);
+      agg.inputTokens += bigintAggregate.parse(row.input_tokens);
+      agg.cacheReadTokens += bigintAggregate.parse(row.cache_read_tokens);
       byProvider.set(provider, agg);
     }
 
@@ -602,17 +638,46 @@ class RequestLogModelClass extends BaseModelClass<
   }
 
   async appendStep(requestLogId: number, step: RequestLogStepFields): Promise<number> {
+    if (step.type !== "tool_call") {
+      const inserted = await this.getPuri("w")
+        .table("request_log_steps")
+        .insert({ request_log_id: requestLogId, ...step })
+        .returning(["id"]);
+
+      return inserted[0]!.id;
+    }
+
     const wdb = this.getPuri("w");
     wdb.ubRegister("request_log_steps", { request_log_id: requestLogId, ...step });
 
     return wdb.transaction(async (trx) => {
       const ids = await trx.ubUpsert("request_log_steps");
-
-      if (step.type === "tool_call") {
-        await trx.from("request_logs").where("id", requestLogId).increment("tool_call_count", 1);
-      }
+      await trx.from("request_logs").where("id", requestLogId).increment("tool_call_count", 1);
 
       return ids[0]!;
+    });
+  }
+
+  async appendSteps(requestLogId: number, steps: RequestLogStepFields[]): Promise<number[]> {
+    if (steps.length === 0) return [];
+
+    if (steps.length === 1) return [await this.appendStep(requestLogId, steps[0]!)];
+
+    const toolCallCount = steps.filter((step) => step.type === "tool_call").length;
+    const rows = steps.map((step) => ({ request_log_id: requestLogId, ...step }));
+    const wdb = this.getPuri("w");
+
+    return wdb.transaction(async (trx) => {
+      const inserted = await trx.table("request_log_steps").insert(rows).returning(["id"]);
+
+      if (toolCallCount > 0) {
+        await trx
+          .from("request_logs")
+          .where("id", requestLogId)
+          .increment("tool_call_count", toolCallCount);
+      }
+
+      return inserted.map((row) => row.id);
     });
   }
 
@@ -703,11 +768,16 @@ class RequestLogModelClass extends BaseModelClass<
       if (resolved) Object.assign(update, resolved);
     }
 
-    const wdb = this.getPuri("w");
-    wdb.ubRegister("request_logs", update);
-    await wdb.transaction(async (trx) => {
-      await trx.ubUpsert("request_logs");
-    });
+    if (update.history === undefined) {
+      const { id: _id, ...columns } = update;
+      await this.getPuri("w").from("request_logs").where("id", requestLogId).update(columns);
+    } else {
+      const wdb = this.getPuri("w");
+      wdb.ubRegister("request_logs", update);
+      await wdb.transaction(async (trx) => {
+        await trx.ubUpsert("request_logs");
+      });
+    }
   }
 
   async firstGenerateStepTtft(requestLogId: number): Promise<number | null> {
@@ -810,16 +880,6 @@ class RequestLogModelClass extends BaseModelClass<
 
     const aggregate = aggregateGenerateStepRows(stepRows);
 
-    const firstTtft = await wdb
-      .from("request_log_steps")
-      .select({ ttft_ms: "ttft_ms" })
-      .where("request_log_id", requestLogId)
-      .where("type", "generate")
-      .where("ttft_ms", "!=", null)
-      .orderBy("step_index", "asc")
-      .orderBy("id", "asc")
-      .first();
-
     const expiry: Partial<RequestLogSaveParams> = {
       status: "error",
       error_message: errorMessage,
@@ -861,7 +921,7 @@ class RequestLogModelClass extends BaseModelClass<
       );
     }
 
-    expiry.ttft_ms = firstTtft?.ttft_ms ?? 0;
+    expiry.ttft_ms = aggregate.first_ttft_ms ?? 0;
 
     const updated = await wdb
       .from("request_logs")
@@ -899,13 +959,40 @@ class RequestLogModelClass extends BaseModelClass<
       throw new Error(`request log run ${requestLogId} is already ${run.status}`);
     }
 
-    for (const result of toolResults) {
+    if (toolResults.length === 1) {
+      const result = toolResults[0]!;
       await wdb
         .from("request_log_steps")
         .where("request_log_id", requestLogId)
         .where("tool_call_id", result.toolCallId)
         .where("type", "tool_call")
         .update(result.isError ? { error: result.output } : { tool_result: result.output });
+    } else if (toolResults.length > 1) {
+      const placeholders = toolResults.map(() => "(?, ?, ?)").join(", ");
+
+      const bindings: Array<string | number | null> = [];
+
+      for (const result of toolResults) {
+        bindings.push(
+          result.toolCallId,
+          result.isError ? null : result.output,
+          result.isError ? result.output : null,
+        );
+      }
+
+      bindings.push(requestLogId);
+
+      await wdb.knex.raw(
+        `UPDATE request_log_steps AS s
+        SET
+          tool_result = COALESCE(v.tool_result, s.tool_result),
+          error = COALESCE(v.error, s.error)
+        FROM (VALUES ${placeholders}) AS v(tool_call_id, tool_result, error)
+        WHERE s.request_log_id = ?
+          AND s.type = 'tool_call'
+          AND s.tool_call_id = v.tool_call_id`,
+        bindings,
+      );
     }
 
     const row = await wdb
@@ -969,6 +1056,44 @@ class RequestLogModelClass extends BaseModelClass<
       unknownImageCostCount: bigintAggregate.parse(stored?.unknownImageCostCount ?? 0),
       unknownCostCount: bigintAggregate.parse(stored?.unknownCostCount ?? 0),
     };
+  }
+
+  /** Batched per-token total cost for the dashboard cards (replaces N separate totalCost queries). */
+  async totalCostByToken(): Promise<
+    Record<string, { usd: number; unknownImageCostCount: number; unknownCostCount: number }>
+  > {
+    const result = await this.getPuri("r").knex.raw<{
+      rows: Array<{
+        token_name: string;
+        total: string | number;
+        unknown_image_cost_count: string | number;
+        unknown_cost_count: string | number;
+      }>;
+    }>(
+      `SELECT
+        request_logs.token_name,
+        COALESCE(SUM(GREATEST(request_logs.cost_usd, 0) + COALESCE(request_logs.image_cost_usd, 0)), 0) AS total,
+        COUNT(*) FILTER (WHERE request_logs.is_image_generation = true AND request_logs.image_cost_usd IS NULL) AS unknown_image_cost_count,
+        COUNT(*) FILTER (WHERE ${UNKNOWN_MEDIA_COST_PREDICATE}) AS unknown_cost_count
+      FROM request_logs
+      WHERE request_logs.token_name IS NOT NULL
+      GROUP BY request_logs.token_name`,
+    );
+
+    const byToken: Record<
+      string,
+      { usd: number; unknownImageCostCount: number; unknownCostCount: number }
+    > = {};
+
+    for (const row of result.rows) {
+      byToken[row.token_name] = {
+        usd: bigintAggregate.parse(row.total) / MICRO_USD,
+        unknownImageCostCount: bigintAggregate.parse(row.unknown_image_cost_count),
+        unknownCostCount: bigintAggregate.parse(row.unknown_cost_count),
+      };
+    }
+
+    return byToken;
   }
 
   async distinctProjectNames(): Promise<string[]> {

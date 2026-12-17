@@ -16,6 +16,7 @@ import {
   stopExpiredTokenReminder,
 } from "./application/qgrid/expired-token-reminder";
 import { chatCompletionsHandler } from "./application/qgrid/openai-compat";
+import { startStaleRunCleanup, stopStaleRunCleanup } from "./application/qgrid/qgrid-run-lifecycle";
 import { QgridDispatcher } from "./application/qgrid/qgrid.dispatcher";
 import {
   mapRequestBodyTooLarge,
@@ -80,6 +81,11 @@ export default defineConfig({
         ...connConfig,
         keepAlive: true,
         keepAliveInitialDelayMillis: 10000,
+      },
+      pool: {
+        min: 2,
+        max: 20,
+        idleTimeoutMillis: 30000,
       },
     },
   },
@@ -202,8 +208,6 @@ export default defineConfig({
         const subscriber = new TokenSubscriber(connConfig, QgridDispatcher);
         QgridDispatcher.subscriber = subscriber;
 
-        const started = await subscriber.start();
-
         // 기동 상태를 남긴다 — HTTP 는 이미 열려 있어서, 준비 전 요청이 "잠시 후 되는지"
         // "재시도해도 안 되는지"를 구분해 응답해야 한다(503 vs 500).
         try {
@@ -239,15 +243,6 @@ export default defineConfig({
           QgridFrame.grokRefresher = grokRefresher;
           QgridDispatcher.grokDispatcher = grokDispatcher;
           QgridDispatcher.startupState.grok = "ready";
-          // The subscriber's startup reconcile ran before this dispatcher existed; a failure here
-          // is retried by the periodic reconcile and does not make the runtime unusable.
-          await subscriber
-            .reconcile()
-            .catch((e) =>
-              log.warn(
-                `grok initial reconcile failed: ${e instanceof Error ? e.message : String(e)}`,
-              ),
-            );
         } catch (e) {
           QgridDispatcher.startupState.grok = "failed";
           log.warn(`grok dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -263,10 +258,14 @@ export default defineConfig({
           log.warn(`antigravity dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
         }
 
+        // Start LISTEN + single initial reconcile once all dispatchers are attached.
+        const started = await subscriber.start();
+
         subscriber.tokenChangeHandler = () => {
           void rescheduleTokenWindowKeepalive();
         };
 
+        startStaleRunCleanup();
         startExpiredTokenReminder();
         void startTokenWindowKeepalive();
 
@@ -285,6 +284,7 @@ export default defineConfig({
       },
       onShutdown: async () => {
         const log = getLogger(["qgrid", "startup"]);
+        stopStaleRunCleanup();
         stopExpiredTokenReminder();
         stopTokenWindowKeepalive();
         stopOpenAICallbackRelay();

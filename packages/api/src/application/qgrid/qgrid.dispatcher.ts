@@ -250,6 +250,14 @@ export class QgridDispatcherClass {
     this.tokens = new Map(rows.map((r) => [r.id, r]));
   }
 
+  findActiveTokenId(provider: string, name: string): number | undefined {
+    for (const row of this.tokens.values()) {
+      if (row.active && row.provider === provider && row.name === name) return row.id;
+    }
+
+    return undefined;
+  }
+
   getStats(): TokenStats[] {
     return [...this.tokens.values()].map((r) => ({
       token: isOAuthTokenCredentials(r.credentials)

@@ -172,8 +172,8 @@ function runViterbiSlice(
   fromFrame: number,
   toFrame: number,
 ): [Float64Array, Float64Array] {
-  let prev = previous;
-  let curr = current;
+  let prev: Float64Array = previous;
+  let curr: Float64Array = current;
 
   for (let t = fromFrame; t < toFrame; t++) {
     curr.fill(-Infinity);
@@ -284,8 +284,8 @@ async function forcedAlignAsync(
 ): Promise<Array<[number, number]>> {
   const { frames, states, labels, back, previous, current } = prepareTrellis(emissions, targets);
   const framesPerSlice = Math.max(1, Math.floor(ALIGN_YIELD_CELLS / states));
-  let prev = previous;
-  let curr = current;
+  let prev: Float64Array = previous;
+  let curr: Float64Array = current;
 
   for (let t = 1; t < frames; t += framesPerSlice) {
     const to = Math.min(frames, t + framesPerSlice);

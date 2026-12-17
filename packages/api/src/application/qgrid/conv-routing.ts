@@ -115,7 +115,7 @@ export function decideConvRouting(
     coldHistory: history,
     systemHash: sysHash,
     promptCacheKey: cacheKey,
-    preferredTokenId: directCoordEligible ? coord.workerId : undefined,
+    preferredTokenId: directCoordEligible && coord ? coord.workerId : undefined,
   };
 }
 

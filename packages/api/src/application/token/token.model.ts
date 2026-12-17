@@ -218,6 +218,8 @@ class TokenModelClass extends BaseModelClass<
     const { qb } = this.getSubsetQueries(subset);
     qb.where("tokens.active", true);
     qb.where("tokens.provider", provider);
+    qb.orderBy("tokens.ord", "asc");
+    qb.orderBy("tokens.id", "asc");
 
     const result = await this.executeSubsetQuery({
       subset,
@@ -475,12 +477,19 @@ class TokenModelClass extends BaseModelClass<
 
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async reorder(ids: number[]): Promise<{ done: boolean }> {
-    const wdb = this.getPuri("w");
-    await wdb.transaction(async (trx) => {
-      for (let i = 0; i < ids.length; i++) {
-        await trx.table("tokens").where("id", ids[i]!).update({ ord: i });
-      }
-    });
+    if (ids.length === 0) return { done: true };
+
+    const placeholders = ids.map(() => "(?::int, ?::int)").join(", ");
+    const bindings: number[] = [];
+
+    for (let i = 0; i < ids.length; i++) {
+      bindings.push(ids[i]!, i);
+    }
+
+    await this.getPuri("w").knex.raw(
+      `UPDATE tokens AS t SET ord = v.ord FROM (VALUES ${placeholders}) AS v(id, ord) WHERE t.id = v.id`,
+      bindings,
+    );
 
     return { done: true };
   }

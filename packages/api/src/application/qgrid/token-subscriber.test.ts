@@ -181,6 +181,31 @@ describe("TokenSubscriber OpenAI notifications", () => {
     expect(onTokensChanged).toHaveBeenCalledTimes(1);
   });
 
+  it("Anthropic keepalive_enabled 토글은 keepalive 재예약을 알린다", async () => {
+    const previous = {
+      ...openaiToken(true),
+      provider: "anthropic",
+      keepalive_enabled: false,
+      credentials: { accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org" },
+    };
+    const subscriber = new TokenSubscriber(
+      {} as never,
+      {
+        tokens: new Map([[previous.id, previous]]),
+        replaceCache: vi.fn(),
+        openaiDispatcher: null,
+        anthropicDispatcher: { onTokenUpdated: vi.fn() },
+      } as never,
+    );
+    const onTokensChanged = vi.fn();
+    subscriber.tokenChangeHandler = onTokensChanged;
+    findOneMock.mockResolvedValueOnce({ ...previous, keepalive_enabled: true });
+
+    await subscriber.handleNotification(JSON.stringify({ op: "UPDATE", id: previous.id }));
+
+    expect(onTokensChanged).toHaveBeenCalledTimes(1);
+  });
+
   it("serializes token reloads so rapid weight updates cannot apply backward", async () => {
     const anthropicToken = (weight: number) => ({
       ...openaiToken(true),

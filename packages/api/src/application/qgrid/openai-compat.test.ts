@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  chatCompletionsHandler,
   ChatCompletionRequest,
   ChatCompletionRequestError,
   toChatCompletion,
   toQueryInput,
 } from "./openai-compat";
+import { QgridFrame } from "./qgrid.frame";
 import { type QueryOutput } from "./qgrid.types";
 
 const parse = (body: object) => ChatCompletionRequest.parse(body);
@@ -95,5 +99,43 @@ describe("toChatCompletion", () => {
       choices: [{ message: { role: "assistant", content: "summary" }, finish_reason: "stop" }],
       usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
     });
+  });
+});
+
+describe("chatCompletionsHandler", () => {
+  it("aborts the executeQuery signal when the client disconnects", async () => {
+    const reqRaw = Object.assign(new EventEmitter(), { aborted: false });
+    const resRaw = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false });
+    let observedSignal: AbortSignal | undefined;
+
+    const spy = vi.spyOn(QgridFrame, "executeQuery").mockImplementationOnce(async (_input, signal) => {
+      observedSignal = signal;
+      reqRaw.emit("aborted");
+
+      throw new DOMException("Aborted", "AbortError");
+    });
+
+    const reply = {
+      raw: resRaw,
+      status: vi.fn().mockReturnThis(),
+      send: vi.fn().mockReturnThis(),
+    };
+
+    try {
+      await chatCompletionsHandler(
+        {
+          raw: reqRaw,
+          headers: {},
+          body: { model: "openai/gpt-5.4", messages: [{ role: "user", content: "hi" }] },
+        } as never,
+        reply as never,
+      );
+
+      expect(observedSignal?.aborted).toBe(true);
+      expect(reqRaw.listenerCount("aborted")).toBe(0);
+      expect(resRaw.listenerCount("close")).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -43,19 +43,18 @@ vi.mock("../request-log/request-log.model", () => ({
 }));
 
 describe("runProgressRecorder", () => {
-  it("writes token, prefixed serving model, and first-step TTFT in order", async () => {
+  it("writes token, prefixed serving model, and first-step TTFT in order while coalescing queued updates", async () => {
     recordRunProgressMock.mockReset().mockResolvedValue(undefined);
     const record = runProgressRecorder(7, 0, { prompt: "hi", model: "grok/grok-4.7" });
 
     record({ tokenName: "grok/haze" });
     record({ model: "grok-4.7-build" });
     record({ ttftMs: 420 });
-    await vi.waitFor(() => expect(recordRunProgressMock).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(recordRunProgressMock).toHaveBeenCalledTimes(2));
 
     expect(recordRunProgressMock.mock.calls).toEqual([
       [7, { token_name: "grok/haze" }],
-      [7, { model_name: "grok/grok-4.7-build" }],
-      [7, { ttft_ms: 420 }],
+      [7, { model_name: "grok/grok-4.7-build", ttft_ms: 420 }],
     ]);
   });
 

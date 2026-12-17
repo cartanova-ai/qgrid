@@ -61,6 +61,7 @@ export const QGRID_MODEL_GROUPS: { label: string; models: string[] }[] = [
 ];
 
 export const QGRID_MODELS = QGRID_MODEL_GROUPS.flatMap((group) => group.models);
+const QGRID_MODEL_SET = new Set(QGRID_MODELS);
 
 // ─── Query ───
 
@@ -391,13 +392,32 @@ export const MEDIA_MAX_INLINE_BYTES = 19 * MiB;
 const MEDIA_MAX_INLINE_LABEL = `${MEDIA_MAX_INLINE_BYTES / MiB} MiB`;
 export const MEDIA_MAX_REFERENCE_IMAGES = 5;
 
-const IMAGE_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]*={0,2})$/;
+const IMAGE_DATA_URL_PREFIXES = [
+  "data:image/png;base64,",
+  "data:image/jpeg;base64,",
+  "data:image/webp;base64,",
+] as const;
+
+const IMAGE_DATA_URL_TEST = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]*={0,2}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
-function base64DecodedBytes(data: string): number {
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+function dataUrlPayloadStart(value: string, prefixes: readonly string[]): number {
+  for (const prefix of prefixes) {
+    if (value.startsWith(prefix)) return prefix.length;
+  }
 
-  return Math.floor((data.length * 3) / 4) - padding;
+  return -1;
+}
+
+function base64DecodedBytesAt(value: string, start: number): number {
+  const len = value.length - start;
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+
+  return Math.floor((len * 3) / 4) - padding;
+}
+
+function base64DecodedBytes(data: string): number {
+  return base64DecodedBytesAt(data, 0);
 }
 
 /** Decoded bytes of the inline (data URL) images among `refs`; https URLs cost nothing here. */
@@ -405,9 +425,12 @@ function inlineImageBytes(refs: ReadonlyArray<string | undefined>): number {
   let total = 0;
 
   for (const ref of refs) {
-    const base64 = ref === undefined ? undefined : IMAGE_DATA_URL.exec(ref)?.[2];
+    if (ref === undefined) continue;
+    const start = dataUrlPayloadStart(ref, IMAGE_DATA_URL_PREFIXES);
 
-    if (base64 !== undefined) total += base64DecodedBytes(base64);
+    if (start >= 0 && (ref.length - start) % 4 === 0) {
+      total += base64DecodedBytesAt(ref, start);
+    }
   }
 
   return total;
@@ -430,14 +453,14 @@ export const MediaImageRef = z
   .min(1)
   .superRefine((value, ctx) => {
     if (value.startsWith("data:")) {
-      const base64 = IMAGE_DATA_URL.exec(value)?.[2];
+      const start = dataUrlPayloadStart(value, IMAGE_DATA_URL_PREFIXES);
 
-      if (base64 === undefined || base64.length % 4 !== 0) {
+      if (start < 0 || (value.length - start) % 4 !== 0 || !IMAGE_DATA_URL_TEST.test(value)) {
         ctx.addIssue({
           code: "custom",
           message: "image data URLs must be base64 image/png, image/jpeg or image/webp",
         });
-      } else if (base64DecodedBytes(base64) > MEDIA_MAX_INLINE_BYTES) {
+      } else if (base64DecodedBytesAt(value, start) > MEDIA_MAX_INLINE_BYTES) {
         ctx.addIssue({
           code: "custom",
           message: `image data URL exceeds ${MEDIA_MAX_INLINE_LABEL}`,
@@ -853,7 +876,7 @@ export const LiveCallInput = z.object({
     .object({
       model: z
         .string()
-        .refine((id) => QGRID_MODELS.includes(id), "model must be one of QGRID_MODELS")
+        .refine((id) => QGRID_MODEL_SET.has(id), "model must be one of QGRID_MODELS")
         .optional(),
       effort: Effort.optional(),
       webSearch: z.boolean().optional(),
@@ -1172,12 +1195,18 @@ export type ModelCatalog = z.infer<typeof ModelCatalog>;
 
 export const OPENAI_DECISION_MODEL = "gpt-6-luna" as const;
 
-const DECISION_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,([A-Za-z0-9+/]*={0,2})$/;
+const DECISION_IMAGE_DATA_URL_PREFIXES = [
+  ...IMAGE_DATA_URL_PREFIXES,
+  "data:image/gif;base64,",
+] as const;
+
+const DECISION_IMAGE_DATA_URL_TEST =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]*={0,2}$/;
 
 function decisionInlineImageBytes(url: string): number {
-  const base64 = DECISION_IMAGE_DATA_URL.exec(url)?.[1];
+  const start = dataUrlPayloadStart(url, DECISION_IMAGE_DATA_URL_PREFIXES);
 
-  return base64 === undefined ? 0 : base64DecodedBytes(base64);
+  return start < 0 || (url.length - start) % 4 !== 0 ? 0 : base64DecodedBytesAt(url, start);
 }
 
 // An http(s) URL (fetched by OpenAI, never by qgrid) or a well-formed base64 PNG/JPEG/WebP/GIF data
@@ -1185,14 +1214,15 @@ function decisionInlineImageBytes(url: string): number {
 const DecisionImageRef = z.string().superRefine((value, ctx) => {
   if (/^https?:\/\//.test(value)) return;
 
-  const base64 = DECISION_IMAGE_DATA_URL.exec(value)?.[1];
+  const start = dataUrlPayloadStart(value, DECISION_IMAGE_DATA_URL_PREFIXES);
+  const b64Len = start < 0 ? 0 : value.length - start;
 
-  if (base64 === undefined || base64.length === 0 || base64.length % 4 !== 0) {
+  if (start < 0 || b64Len === 0 || b64Len % 4 !== 0 || !DECISION_IMAGE_DATA_URL_TEST.test(value)) {
     ctx.addIssue({
       code: "custom",
       message: "Expected an HTTP(S) image URL or a base64 PNG/JPEG/WebP/GIF data URL",
     });
-  } else if (base64DecodedBytes(base64) > MEDIA_MAX_INLINE_BYTES) {
+  } else if (base64DecodedBytesAt(value, start) > MEDIA_MAX_INLINE_BYTES) {
     ctx.addIssue({ code: "custom", message: `image data URL exceeds ${MEDIA_MAX_INLINE_LABEL}` });
   }
 });

@@ -52,6 +52,7 @@ const {
   requestLogCreateRunMock,
   requestLogFinishRunMock,
   appendStepMock,
+  appendStepsMock,
   continueToolRunMock,
   recordRunProgressMock,
   dispatcherQueryMock,
@@ -91,6 +92,7 @@ const {
     requestLogCreateRunMock: vi.fn(),
     requestLogFinishRunMock: vi.fn(),
     appendStepMock: vi.fn(),
+    appendStepsMock: vi.fn(),
     continueToolRunMock: vi.fn(),
     recordRunProgressMock: vi.fn(),
     dispatcherQueryMock: vi.fn(),
@@ -176,6 +178,7 @@ vi.mock("../request-log/request-log.model", () => ({
     createRun: requestLogCreateRunMock,
     finishRun: requestLogFinishRunMock,
     appendStep: appendStepMock,
+    appendSteps: appendStepsMock,
     continueToolRun: continueToolRunMock,
     recordRunProgress: recordRunProgressMock,
   },
@@ -287,6 +290,8 @@ describe("QgridFrame.updateToken", () => {
     requestLogSaveMock.mockResolvedValue([1]);
     appendStepMock.mockReset();
     appendStepMock.mockResolvedValue(1);
+    appendStepsMock.mockReset();
+    appendStepsMock.mockResolvedValue([1]);
     dispatcherQueryMock.mockReset();
     findActiveByProviderAndNameMock.mockReset();
   });
@@ -1501,23 +1506,32 @@ describe("QgridFrame.queryStream request logging", () => {
 
 describe("QgridFrame.usage", () => {
   beforeEach(() => {
+    findOneMock.mockReset();
     findManyMock.mockReset();
+    findActiveByProviderMock.mockReset();
     getRateLimitsByTokenIdMock.mockReset();
   });
 
   it("does not fetch usage for confirmed expired tokens", async () => {
-    findManyMock.mockResolvedValueOnce({
-      rows: [{ ...tokenEntry, provider: "openai", active: false, reauth_required: true }],
+    findOneMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      provider: "openai",
+      active: false,
+      reauth_required: true,
     });
     await expect(QgridFrame.usage(1)).resolves.toEqual({ error: "re-login required" });
+    expect(findOneMock).toHaveBeenCalledWith("A", { id: 1 });
+    expect(findManyMock).not.toHaveBeenCalled();
     expect(getRateLimitsByTokenIdMock).not.toHaveBeenCalled();
   });
 
   it("does not label transient refresh failures as expired sessions", async () => {
-    findManyMock.mockResolvedValueOnce({
-      rows: [{ ...tokenEntry, provider: "anthropic", credentials: {
+    findOneMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      provider: "anthropic",
+      credentials: {
         accessToken: "access", refreshToken: "refresh", expiresAt: 0, accountUuid: "account", organizationUuid: "org",
-      } }],
+      },
     });
     vi.spyOn(QgridFrame, "refreshToken").mockRejectedValueOnce(new Error("network timeout"));
     await expect(QgridFrame.usage(1)).resolves.toEqual({
@@ -1526,19 +1540,15 @@ describe("QgridFrame.usage", () => {
   });
 
   it("returns empty usage for inactive OpenAI tokens without asking for workers", async () => {
-    findManyMock.mockResolvedValueOnce({
-      rows: [
-        {
-          ...tokenEntry,
-          provider: "openai",
-          credentials: {
-            accessToken: "access",
-            refreshToken: "refresh",
-            accountId: "account",
-          },
-          active: false,
-        },
-      ],
+    findOneMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      provider: "openai",
+      credentials: {
+        accessToken: "access",
+        refreshToken: "refresh",
+        accountId: "account",
+      },
+      active: false,
     });
 
     await expect(QgridFrame.usage(1)).resolves.toEqual({
@@ -1550,9 +1560,7 @@ describe("QgridFrame.usage", () => {
   });
 
   it("returns the provider-reported OpenAI window duration", async () => {
-    findManyMock.mockResolvedValueOnce({
-      rows: [{ ...tokenEntry, provider: "openai", active: true }],
-    });
+    findOneMock.mockResolvedValueOnce({ ...tokenEntry, provider: "openai", active: true });
     getRateLimitsByTokenIdMock.mockResolvedValueOnce({
       data: {
         rateLimits: {
@@ -1804,8 +1812,12 @@ describe("QgridFrame Grok registration and routing", () => {
 
   it("usage refreshes Grok lookups first and reports billing without keepalive", async () => {
     const credentials = grokCredentials();
-    findManyMock.mockResolvedValueOnce({
-      rows: [{ ...tokenEntry, id: 9, provider: "grok", name: "grok-a", credentials }],
+    findOneMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      id: 9,
+      provider: "grok",
+      name: "grok-a",
+      credentials,
     });
     let refreshed = false;
     const refreshUsage = vi.fn(async () => {
@@ -1846,10 +1858,12 @@ describe("QgridFrame Grok registration and routing", () => {
   });
 
   it("usage falls back to the stored tier before the first billing fetch", async () => {
-    findManyMock.mockResolvedValueOnce({
-      rows: [
-        { ...tokenEntry, id: 9, provider: "grok", name: "grok-a", credentials: grokCredentials() },
-      ],
+    findOneMock.mockResolvedValueOnce({
+      ...tokenEntry,
+      id: 9,
+      provider: "grok",
+      name: "grok-a",
+      credentials: grokCredentials(),
     });
 
     await expect(QgridFrame.usage(9)).resolves.toMatchObject({
@@ -2779,7 +2793,10 @@ describe("QgridFrame Grok media and voice (U11)", () => {
           prompt: "Conversation so far:\nuser: What's new?\n\nRequest from the voice assistant:\nLook up the news",
           system: expect.stringContaining("The voice assistant's instructions:\nBe a tutor."),
         }),
+        expect.any(AbortSignal),
       );
+      const delegationSignal = dispatcherQueryMock.mock.calls[0]![1] as AbortSignal;
+      expect(delegationSignal.aborted).toBe(false);
       expect(appendStepMock).toHaveBeenLastCalledWith(
         77,
         expect.objectContaining({
@@ -2793,6 +2810,7 @@ describe("QgridFrame Grok media and voice (U11)", () => {
       // The run's cost is the session audio plus every delegation's backend call.
       endSession({ turns: [], audioDurationMs: 60_000, endReason: "client_request" });
       await settle();
+      expect(delegationSignal.aborted).toBe(true);
       expect(requestLogFinishRunMock).toHaveBeenCalledWith(77, expect.objectContaining({ cost_usd: 52_000 }));
     });
 
@@ -2823,6 +2841,7 @@ describe("QgridFrame Grok media and voice (U11)", () => {
           prompt:
             "Conversation so far:\nuser: My dog is Kuma.\nassistant: Kuma is a lovely name.\nuser: What's his name?\n\nRequest from the voice assistant:\nRecall the dog's name",
         }),
+        expect.any(AbortSignal),
       );
 
       // Past 128 items OpenAI never starts the session, so qgrid refuses first.
@@ -2845,6 +2864,7 @@ describe("QgridFrame Grok media and voice (U11)", () => {
 
       expect(dispatcherQueryMock).toHaveBeenCalledWith(
         expect.objectContaining({ model: "openai/gpt-6-luna", effort: "low", webSearch: false }),
+        expect.any(AbortSignal),
       );
       expect(reply).toContain("could not answer (quota exceeded)");
       expect(appendStepMock).toHaveBeenLastCalledWith(
@@ -3465,7 +3485,7 @@ describe("QgridFrame antigravity token targeting", () => {
 
 describe("QgridFrame.usage for antigravity", () => {
   beforeEach(() => {
-    findManyMock.mockReset();
+    findOneMock.mockReset();
     readAntigravityQuotaMock.mockReset();
   });
 
@@ -3478,7 +3498,7 @@ describe("QgridFrame.usage for antigravity", () => {
   };
 
   it("Gemini 5h 창은 fiveHour, weekly 창은 sevenDay 로 따로 싣는다", async () => {
-    findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
+    findOneMock.mockResolvedValueOnce(antigravityEntry);
     readAntigravityQuotaMock.mockResolvedValueOnce({
       kind: "ok",
       utilizationPct: 69.2,
@@ -3499,7 +3519,7 @@ describe("QgridFrame.usage for antigravity", () => {
   });
 
   it("inactive 면 조회 없이 빈 창, 조회 실패는 사유를 error 로 돌려준다", async () => {
-    findManyMock.mockResolvedValueOnce({ rows: [{ ...antigravityEntry, active: false }] });
+    findOneMock.mockResolvedValueOnce({ ...antigravityEntry, active: false });
     await expect(QgridFrame.usage(4)).resolves.toEqual({
       provider: "antigravity",
       fiveHour: null,
@@ -3507,7 +3527,7 @@ describe("QgridFrame.usage for antigravity", () => {
     });
     expect(readAntigravityQuotaMock).not.toHaveBeenCalled();
 
-    findManyMock.mockResolvedValueOnce({ rows: [antigravityEntry] });
+    findOneMock.mockResolvedValueOnce(antigravityEntry);
     readAntigravityQuotaMock.mockResolvedValueOnce({ kind: "auth_required", reason: "agy is not signed in" });
     await expect(QgridFrame.usage(4)).resolves.toEqual({ error: "agy is not signed in" });
   });
