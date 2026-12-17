@@ -72,7 +72,6 @@ const logger = getLogger(["qgrid", "grok-dispatcher"]);
 export type GrokRequestClass = "chat" | "image" | "video" | "stt" | "tts";
 
 export const GROK_LOOKUP_CACHE_TTL_MS = 60_000;
-export const GROK_SETTINGS_CACHE_TTL_MS = 300_000;
 export const GROK_SUBSCRIPTION_CACHE_TTL_MS = 300_000;
 export const GROK_MAX_COOLDOWN_MS = 120_000;
 export const GROK_DEFAULT_COOLDOWN_MS = 10_000;
@@ -991,7 +990,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
   }
 
   /**
-   * Refreshes the billing (60 s) and settings/subscription (5 min on non-video ok, 60 s for video
+   * Refreshes the billing/settings (60 s) and subscription (5 min on non-video ok, 60 s for video
    * ZDR or failed reads) caches. Lookup failures fail open, so an expired bearer is refreshed
    * first: a lookup with it would fail and open every gate. A failed refresh therefore takes the
    * token out of selection (`refresh_failed`) instead of failing open. Weekly exhaustion is
@@ -1009,15 +1008,12 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     const isStale = (entry: Cached<unknown> | undefined, ttlMs: number) =>
       !entry || entry.generation !== token.generation || now - entry.fetchedAt >= ttlMs;
 
-    const settingsTtl =
-      token.settings?.value.kind === "ok" ? GROK_SETTINGS_CACHE_TTL_MS : GROK_LOOKUP_CACHE_TTL_MS;
-
     const subscriptionTtl =
       requestClass !== "video" && token.subscription?.value.kind === "ok"
         ? GROK_SUBSCRIPTION_CACHE_TTL_MS
         : GROK_LOOKUP_CACHE_TTL_MS;
 
-    const settingsDue = () => isStale(token.settings, settingsTtl);
+    const settingsDue = () => isStale(token.settings, GROK_LOOKUP_CACHE_TTL_MS);
     const subscriptionDue = () => isStale(token.subscription, subscriptionTtl);
 
     const billingDue = () =>

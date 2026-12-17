@@ -210,7 +210,6 @@ export async function refreshAccessToken(refreshToken: string): Promise<OAuthTok
 
 const USAGE_CACHE_MAX = 256;
 const USAGE_API_CACHE_TTL = 60_000; // 1분
-const USAGE_API_SWR_TTL = 5 * 60_000;
 const usageCache = new Map<string, AnthropicUsageWithMeta>();
 const inflightUsage = new Map<string, Promise<AnthropicUsageWithMeta>>();
 
@@ -245,7 +244,9 @@ function runUsageLookup(
 
   if (existing) return existing;
 
-  const pending = (async (): Promise<AnthropicUsageWithMeta> => {
+  let pending: Promise<AnthropicUsageWithMeta> | undefined;
+
+  pending = (async (): Promise<AnthropicUsageWithMeta> => {
     const res = await providerFetch("https://api.anthropic.com/api/oauth/usage", {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -271,14 +272,16 @@ function runUsageLookup(
 
       const errorResult = { error: errorMessage };
       const entry = { data: errorResult, cachedAt: Date.now() };
-      setUsageCache(cacheKey, entry);
+
+      if (inflightUsage.get(cacheKey) === pending) setUsageCache(cacheKey, entry);
 
       return entry;
     }
 
     const data = anthropicUsageRawSchema.parse(await res.json());
     const entry = { data, cachedAt: Date.now() };
-    setUsageCache(cacheKey, entry);
+
+    if (inflightUsage.get(cacheKey) === pending) setUsageCache(cacheKey, entry);
 
     return entry;
   })().finally(() => {
@@ -293,15 +296,8 @@ function runUsageLookup(
 export async function fetchUsageWithMeta(accessToken: string): Promise<AnthropicUsageWithMeta> {
   const cacheKey = accessToken.slice(-10);
   const cached = usageCache.get(cacheKey);
-  const age = cached ? Date.now() - cached.cachedAt : Infinity;
 
-  if (cached && age < USAGE_API_CACHE_TTL) {
-    return cached;
-  }
-
-  if (cached && !cached.data.error && age < USAGE_API_SWR_TTL) {
-    void runUsageLookup(cacheKey, accessToken, cached).catch(() => undefined);
-
+  if (cached && Date.now() - cached.cachedAt < USAGE_API_CACHE_TTL) {
     return cached;
   }
 

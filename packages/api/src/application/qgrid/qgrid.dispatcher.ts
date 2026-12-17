@@ -64,8 +64,6 @@ export type InternalQueryInput = QueryInput & {
   onProgress?: GenerateRequest["onProgress"];
   /** Pre-validated strictified output schema from frame preflight, avoiding double normalization. */
   precomputedOutputSchema?: JsonValue | null;
-  /** Pre-composed cold-spawn system prompt shared between beforeQuery logging and dispatch. */
-  precomputedSystemPrompt?: string;
   /**
    * Server-side only (GPT-Live delegation): turns on the provider's hosted web search. OpenAI and
    * Grok direct models; the Claude Code runtime has no such tool.
@@ -287,8 +285,7 @@ export class QgridDispatcherClass {
 
       const result = await dispatcher.generate({
         model: input.model,
-        systemPrompt:
-          input.precomputedSystemPrompt ?? composeSystemWithSchemaContract(input.system, input),
+        systemPrompt: composeSystemWithSchemaContract(input.system, input),
         thinking: input.thinking,
         effort: input.thinking === false ? undefined : input.effort,
         timeoutMs: input.timeout,
@@ -378,8 +375,7 @@ export class QgridDispatcherClass {
       await dispatcher.generateStream(
         {
           model: input.model,
-          systemPrompt:
-            input.precomputedSystemPrompt ?? composeSystemWithSchemaContract(input.system, input),
+          systemPrompt: composeSystemWithSchemaContract(input.system, input),
           thinking: input.thinking,
           effort: input.thinking === false ? undefined : input.effort,
           coldInput: decision.coldInput,

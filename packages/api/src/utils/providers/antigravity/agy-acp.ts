@@ -159,6 +159,7 @@ export class AgyAcpConnection {
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private killTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly pending = new Map<number, Pending>();
+  private readonly cancelledNewSessionIds = new Set<number>();
   private readonly sessions = new Map<string, SessionListener>();
   private readonly exitListeners: Array<() => void> = [];
   private nextId = 0;
@@ -284,6 +285,9 @@ export class AgyAcpConnection {
         const timeoutMs = Math.max(0, options.timeoutMs);
         timer = setTimeout(() => {
           this.pending.delete(id);
+
+          if (method === "session/new") this.cancelledNewSessionIds.add(id);
+
           finishReject(
             new Error(
               options.timeoutMessage ?? `agy acp ${method} timed out after ${timeoutMs / 1000}s`,
@@ -297,6 +301,9 @@ export class AgyAcpConnection {
       if (options?.abortSignal) {
         onAbort = () => {
           this.pending.delete(id);
+
+          if (method === "session/new") this.cancelledNewSessionIds.add(id);
+
           finishReject(new Error("aborted"));
         };
 
@@ -421,7 +428,16 @@ export class AgyAcpConnection {
       if (id === undefined) return;
       const pending = this.pending.get(id);
 
-      if (!pending) return;
+      if (!pending) {
+        if (this.cancelledNewSessionIds.delete(id) && !message.error) {
+          const lateSessionId = jsonString(asObject(message.result)?.sessionId);
+
+          if (lateSessionId) closeSession(this, lateSessionId);
+        }
+
+        return;
+      }
+
       this.pending.delete(id);
       const error = asObject(message.error);
 
@@ -482,6 +498,7 @@ export class AgyAcpConnection {
 
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
+    this.cancelledNewSessionIds.clear();
     this.sessions.clear();
     this.pins.clear();
 
@@ -729,10 +746,13 @@ async function promptSession(
       );
     }
 
+    const promptCancel = new AbortController();
+
     const interrupted = new Promise<never>((_, reject) => {
       const stop = (error: Error) => {
         cancel();
         reject(error);
+        promptCancel.abort();
       };
 
       connection.attachSession(sessionId, {
@@ -777,11 +797,16 @@ async function promptSession(
       ? userInputToText(req.input)
       : buildAgyUserMessage({ coldHistory: req.coldHistory, input: req.input });
 
+    const promptRequest = connection.request(
+      "session/prompt",
+      { sessionId, prompt: [promptBlock(prompt)] },
+      { abortSignal: promptCancel.signal },
+    );
+
+    promptRequest.catch(() => {});
+
     try {
-      result = await Promise.race([
-        connection.request("session/prompt", { sessionId, prompt: [promptBlock(prompt)] }),
-        interrupted,
-      ]);
+      result = await Promise.race([promptRequest, interrupted]);
     } catch (e) {
       if (violation) throw violation;
 

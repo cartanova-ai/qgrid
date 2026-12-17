@@ -968,31 +968,43 @@ class RequestLogModelClass extends BaseModelClass<
         .where("type", "tool_call")
         .update(result.isError ? { error: result.output } : { tool_result: result.output });
     } else if (toolResults.length > 1) {
-      const placeholders = toolResults.map(() => "(?, ?, ?)").join(", ");
-
-      const bindings: Array<string | number | null> = [];
+      const merged = new Map<string, { toolResult: string | null; error: string | null }>();
 
       for (const result of toolResults) {
-        bindings.push(
-          result.toolCallId,
-          result.isError ? null : result.output,
-          result.isError ? result.output : null,
-        );
+        const existing = merged.get(result.toolCallId) ?? { toolResult: null, error: null };
+
+        if (result.isError) existing.error = result.output;
+        else existing.toolResult = result.output;
+
+        merged.set(result.toolCallId, existing);
       }
 
-      bindings.push(requestLogId);
+      const entries = [...merged.entries()];
+      const BATCH_SIZE = 5_000;
 
-      await wdb.knex.raw(
-        `UPDATE request_log_steps AS s
-        SET
-          tool_result = COALESCE(v.tool_result, s.tool_result),
-          error = COALESCE(v.error, s.error)
-        FROM (VALUES ${placeholders}) AS v(tool_call_id, tool_result, error)
-        WHERE s.request_log_id = ?
-          AND s.type = 'tool_call'
-          AND s.tool_call_id = v.tool_call_id`,
-        bindings,
-      );
+      for (let offset = 0; offset < entries.length; offset += BATCH_SIZE) {
+        const batch = entries.slice(offset, offset + BATCH_SIZE);
+        const placeholders = batch.map(() => "(?, ?, ?)").join(", ");
+        const bindings: Array<string | number | null> = [];
+
+        for (const [toolCallId, entry] of batch) {
+          bindings.push(toolCallId, entry.toolResult, entry.error);
+        }
+
+        bindings.push(requestLogId);
+
+        await wdb.knex.raw(
+          `UPDATE request_log_steps AS s
+          SET
+            tool_result = COALESCE(v.tool_result, s.tool_result),
+            error = COALESCE(v.error, s.error)
+          FROM (VALUES ${placeholders}) AS v(tool_call_id, tool_result, error)
+          WHERE s.request_log_id = ?
+            AND s.type = 'tool_call'
+            AND s.tool_call_id = v.tool_call_id`,
+          bindings,
+        );
+      }
     }
 
     const row = await wdb

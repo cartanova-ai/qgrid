@@ -243,18 +243,15 @@ const PENDING_STREAMS_MAX_BYTES = 128 * 1024 * 1024;
 const pendingStreams = new Map<string, PendingStreamEntry>();
 let pendingStreamsBytes = 0;
 
-function estimatePendingStreamBytes(args: QueryInput): number {
-  let bytes = args.prompt.length + (args.system?.length ?? 0) + (args.history?.length ?? 0);
+function estimatePendingStreamBytes(
+  args: QueryInput,
+  precomputedOutputSchema: JsonValue | null,
+): number {
+  const argsBytes = Buffer.byteLength(JSON.stringify(args), "utf8");
 
-  if (args.jsonSchema) bytes += args.jsonSchema.length;
+  if (precomputedOutputSchema === null) return argsBytes;
 
-  if (args.input) {
-    for (const part of args.input) {
-      bytes += part.type === "text" ? part.text.length : part.url.length;
-    }
-  }
-
-  return bytes;
+  return argsBytes + Buffer.byteLength(JSON.stringify(precomputedOutputSchema), "utf8");
 }
 
 function deletePendingStream(streamId: string): PendingStreamEntry | undefined {
@@ -273,7 +270,13 @@ function storePendingStream(
   args: InternalQueryInput,
   precomputedOutputSchema: JsonValue | null,
 ): void {
-  const estimatedBytes = estimatePendingStreamBytes(args);
+  const estimatedBytes = estimatePendingStreamBytes(args, precomputedOutputSchema);
+
+  if (estimatedBytes > PENDING_STREAMS_MAX_BYTES) {
+    throw new BadRequestException(
+      SD("error.detail")("prepared stream payload exceeds pending stream memory limit"),
+    );
+  }
 
   while (
     pendingStreams.size >= PENDING_STREAMS_MAX_ENTRIES ||
@@ -2074,10 +2077,10 @@ class QgridFrameClass extends BaseFrameClass {
     const precomputedOutputSchema = rejectInvalidCallerSchemas(args);
     const resolvedArgs = await resolveTokenName(args);
 
-    const dispatchBase: InternalQueryInput =
-      precomputedOutputSchema !== null
-        ? { ...resolvedArgs, precomputedOutputSchema }
-        : resolvedArgs;
+    const dispatchBase: InternalQueryInput = {
+      ...resolvedArgs,
+      precomputedOutputSchema,
+    };
 
     const disconnect = createHttpDisconnectHandle(externalSignal);
 
@@ -2202,8 +2205,10 @@ class QgridFrameClass extends BaseFrameClass {
       return;
     }
 
-    const dispatchBase: InternalQueryInput =
-      precomputedOutputSchema !== null ? { ...args, precomputedOutputSchema } : args;
+    const dispatchBase: InternalQueryInput = {
+      ...args,
+      precomputedOutputSchema,
+    };
 
     try {
       await QgridDispatcher.queryStream(
@@ -3762,7 +3767,17 @@ class QgridFrameClass extends BaseFrameClass {
     ws.onMessage("audio", ({ pcm }) => {
       if (closed || run?.finished) return;
 
-      if (queuedAudioFrames >= MAX_QUEUED_AUDIO_FRAMES) return;
+      if (queuedAudioFrames >= MAX_QUEUED_AUDIO_FRAMES) {
+        closed = true;
+        publish("error", {
+          message: "audio stream queue overflow; upstream cannot keep up",
+          fatal: true,
+        });
+        serial(() => end(true));
+
+        return;
+      }
+
       queuedAudioFrames += 1;
 
       serial(async () => {
@@ -3980,12 +3995,19 @@ class QgridFrameClass extends BaseFrameClass {
   }
 
   async doRefreshToken(token: RefreshableToken): Promise<string> {
+    const callerAccessToken = getAccessToken(token.credentials);
+    const callerExpiresAt = getExpiresAt(token.credentials);
     const latest = await TokenModel.findOne("A", { id: token.id }).catch(() => null);
     const creds = latest?.credentials ?? token.credentials;
+    const latestAccessToken = getAccessToken(creds);
     const latestExpiresAt = getExpiresAt(creds);
 
-    if (latest && latestExpiresAt > Date.now() + 60_000) {
-      return getAccessToken(creds);
+    if (
+      latest &&
+      (latestAccessToken !== callerAccessToken || latestExpiresAt > callerExpiresAt) &&
+      latestExpiresAt > Date.now() + 60_000
+    ) {
+      return latestAccessToken;
     }
 
     const rt = getRefreshToken(creds);

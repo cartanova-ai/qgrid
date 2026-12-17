@@ -930,6 +930,32 @@ describe("runAgyImageTurn", () => {
     expect(error).toBeInstanceOf(AgyImageTurnError);
     expect(error.quotaExhausted).toBe(true);
   });
+
+  it("취소된 session/new 의 늦은 응답이 오면 고아 세션을 닫는다", async () => {
+    const controller = new AbortController();
+    let replyLateSession!: () => void;
+    const { pool } = imagePool(
+      acpServer(drawImage(() => ({ Prompt: "x", ImageName: "x" })), {
+        "session/new": (msg, server) => {
+          replyLateSession = () => server.reply(msg, { sessionId: "late-session-1" });
+          controller.abort();
+        },
+      }),
+    );
+
+    const error = await runAgyImageTurn(
+      { ...imageReq, referenceImages: [], home, abortSignal: controller.signal },
+      { pool, refsDir },
+    ).catch((e) => e);
+
+    expect(error.message).toBe("aborted");
+    replyLateSession();
+
+    await vi.waitFor(() => {
+      const closeCall = servers[0]!.received.find((m) => m.method === "session/close");
+      expect(closeCall?.params).toEqual({ sessionId: "late-session-1" });
+    });
+  });
 });
 
 describe("pngDimensions", () => {

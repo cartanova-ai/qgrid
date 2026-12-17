@@ -155,10 +155,7 @@ function toUint8ArrayView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   return new Uint8Array(bytes);
 }
 
-async function readAudioBytes(
-  response: Response,
-  onChunk?: () => void,
-): Promise<Uint8Array<ArrayBuffer>> {
+async function readAudioBytes(response: Response): Promise<Uint8Array<ArrayBuffer>> {
   if (!response.body) return new Uint8Array(0);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -169,7 +166,6 @@ async function readAudioBytes(
       const { done, value } = await reader.read();
 
       if (done) break;
-      onChunk?.();
 
       if (value.byteLength === 0) continue;
       chunks.push(value);
@@ -315,37 +311,30 @@ export class GrokVoiceClient implements GrokVoicePort {
       "content-type": "application/json",
     };
 
-    return this.post(
-      "/tts",
-      headers,
-      JSON.stringify(body),
-      request.signal,
-      async (response, refreshRead) => {
-        const firstByteAt = Date.now();
-        const mediaType = contentMediaType(response);
+    return this.post("/tts", headers, JSON.stringify(body), request.signal, async (response) => {
+      const firstByteAt = Date.now();
+      const mediaType = contentMediaType(response);
 
-        if (body.with_timestamps) return readTimestampsBody(response, body.format, firstByteAt);
+      if (body.with_timestamps) return readTimestampsBody(response, body.format, firstByteAt);
 
-        if (mediaType === "application/json" || mediaType?.startsWith("text/"))
-          throw invalidBodyError(response, `expected audio, got ${mediaType}`);
-        let audio: Uint8Array;
+      if (mediaType === "application/json" || mediaType?.startsWith("text/"))
+        throw invalidBodyError(response, `expected audio, got ${mediaType}`);
+      let audio: Uint8Array;
 
-        try {
-          audio = await readAudioBytes(response, refreshRead);
-        } catch (error) {
-          throw invalidBodyError(response, "failed to read audio body", error);
-        }
+      try {
+        audio = await readAudioBytes(response);
+      } catch (error) {
+        throw invalidBodyError(response, "failed to read audio body", error);
+      }
 
-        if (audio.byteLength === 0) throw invalidBodyError(response, "empty audio body");
+      if (audio.byteLength === 0) throw invalidBodyError(response, "empty audio body");
 
-        return {
-          audio,
-          mediaType:
-            mediaType ?? MEDIA_TYPE_BY_FORMAT.get(body.format) ?? "application/octet-stream",
-          firstByteAt,
-        };
-      },
-    );
+      return {
+        audio,
+        mediaType: mediaType ?? MEDIA_TYPE_BY_FORMAT.get(body.format) ?? "application/octet-stream",
+        firstByteAt,
+      };
+    });
   }
 
   /**
@@ -357,7 +346,7 @@ export class GrokVoiceClient implements GrokVoicePort {
     headers: Record<string, string>,
     body: FormData | string,
     callerSignal: AbortSignal | undefined,
-    readBody: (response: Response, refreshRead: () => void) => Promise<T>,
+    readBody: (response: Response) => Promise<T>,
   ): Promise<T> {
     if (callerSignal?.aborted) throw abortReason(callerSignal);
     const controller = new AbortController();
@@ -367,10 +356,6 @@ export class GrokVoiceClient implements GrokVoicePort {
       timedOut = true;
       controller.abort(new DOMException(`timed out after ${this.timeoutMs} ms`, "TimeoutError"));
     }, this.timeoutMs);
-
-    const refreshRead = () => {
-      timer.refresh();
-    };
 
     const onAbort = () => controller.abort(callerSignal?.reason);
     callerSignal?.addEventListener("abort", onAbort, { once: true });
@@ -401,12 +386,10 @@ export class GrokVoiceClient implements GrokVoicePort {
         throw transportError(message, !isConnectFailure(error), error);
       }
 
-      refreshRead();
-
       try {
         if (!response.ok) throw await grokHttpErrorFromResponse(response);
 
-        return await readBody(response, refreshRead);
+        return await readBody(response);
       } catch (error) {
         throw interrupted(error) ?? error;
       }

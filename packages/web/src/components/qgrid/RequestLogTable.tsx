@@ -126,15 +126,7 @@ const COLUMNS: {
 export function buildAggregateRefreshSignature(
   rows: ReadonlyArray<Pick<RequestLogSubsetP, "id" | "status" | "cost_usd">>,
 ): string {
-  const running: string[] = [];
-
-  for (const row of rows) {
-    if (row.status === "running") {
-      running.push(`${row.id}:${row.cost_usd ?? ""}`);
-    }
-  }
-
-  return `${rows[0]?.id ?? ""}|${rows.length}|${running.join(",")}`;
+  return rows.map((row) => `${row.id}:${row.status}:${row.cost_usd ?? ""}`).join(",");
 }
 
 interface RequestLogTableProps {

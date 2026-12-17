@@ -543,6 +543,19 @@ function SttPanel() {
   const submit = async () => {
     if (!audio) return;
     setAudioError(undefined);
+    const submittedClip = audio.clip;
+    const submittedUrl = audio.url;
+    inFlightUrls.current.set(submittedUrl, (inFlightUrls.current.get(submittedUrl) ?? 0) + 1);
+
+    const releaseInFlightUrl = () => {
+      const remaining = (inFlightUrls.current.get(submittedUrl) ?? 1) - 1;
+
+      if (remaining <= 0) inFlightUrls.current.delete(submittedUrl);
+      else inFlightUrls.current.set(submittedUrl, remaining);
+
+      revokeIfUnused(submittedUrl);
+    };
+
     // Grok STT takes the recording or file as is; OpenAI realtime accepts only PCM, so only it gets
     // the decode to 24 kHz WAV (several times larger than mp3 or webm).
     const originalType = audio.blob.type.split(";")[0];
@@ -557,6 +570,7 @@ function SttPanel() {
             }
           : { audio: await audioToWavBase64(audio.blob), mediaType: "audio/wav" };
     } catch (error) {
+      releaseInFlightUrl();
       setAudioError(
         `could not decode audio: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -568,10 +582,6 @@ function SttPanel() {
 
     if (openai && prompt.trim()) params.prompt = prompt.trim();
     const startedAt = performance.now();
-    const submittedClip = audio.clip;
-    const submittedUrl = audio.url;
-
-    inFlightUrls.current.set(submittedUrl, (inFlightUrls.current.get(submittedUrl) ?? 0) + 1);
 
     transcribe.mutate(
       { params },
@@ -596,14 +606,7 @@ function SttPanel() {
           );
           setHistory((items) => [item, ...items]);
         },
-        onSettled: () => {
-          const remaining = (inFlightUrls.current.get(submittedUrl) ?? 1) - 1;
-
-          if (remaining <= 0) inFlightUrls.current.delete(submittedUrl);
-          else inFlightUrls.current.set(submittedUrl, remaining);
-
-          revokeIfUnused(submittedUrl);
-        },
+        onSettled: releaseInFlightUrl,
       },
     );
   };

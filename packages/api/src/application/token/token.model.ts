@@ -479,17 +479,40 @@ class TokenModelClass extends BaseModelClass<
   async reorder(ids: number[]): Promise<{ done: boolean }> {
     if (ids.length === 0) return { done: true };
 
-    const placeholders = ids.map(() => "(?::int, ?::int)").join(", ");
-    const bindings: number[] = [];
+    const deduped = new Map<number, number>();
 
     for (let i = 0; i < ids.length; i++) {
-      bindings.push(ids[i]!, i);
+      deduped.set(ids[i]!, i);
     }
 
-    await this.getPuri("w").knex.raw(
-      `UPDATE tokens AS t SET ord = v.ord FROM (VALUES ${placeholders}) AS v(id, ord) WHERE t.id = v.id`,
-      bindings,
-    );
+    const entries = [...deduped.entries()];
+    const BATCH_SIZE = 10_000;
+    const wdb = this.getPuri("w");
+
+    const runBatches = async (knex: typeof wdb.knex) => {
+      for (let offset = 0; offset < entries.length; offset += BATCH_SIZE) {
+        const batch = entries.slice(offset, offset + BATCH_SIZE);
+        const placeholders = batch.map(() => "(?::int, ?::int)").join(", ");
+        const bindings: number[] = [];
+
+        for (const [id, ord] of batch) {
+          bindings.push(id, ord);
+        }
+
+        await knex.raw(
+          `UPDATE tokens AS t SET ord = v.ord FROM (VALUES ${placeholders}) AS v(id, ord) WHERE t.id = v.id`,
+          bindings,
+        );
+      }
+    };
+
+    if (entries.length <= BATCH_SIZE) {
+      await runBatches(wdb.knex);
+    } else {
+      await wdb.transaction(async (trx) => {
+        await runBatches(trx.knex);
+      });
+    }
 
     return { done: true };
   }

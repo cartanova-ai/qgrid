@@ -36,12 +36,11 @@ function parseBlock(block: string): JsonValue | undefined {
   }
 }
 
-const SSE_DELIMITER = /\r\n\r\n|\n\n|\r\r/g;
-
 /** Parses arbitrary UTF-8/chunk boundaries and all complete SSE event blocks. */
 export async function* parseOpenAISSE(body: ReadableStream<Uint8Array>): AsyncGenerator<JsonValue> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  const sseDelimiter = /\r\n\r\n|\n\n|\r\r/g;
   let buffer = "";
   let scanOffset = 0;
   let reachedEof = false;
@@ -56,12 +55,12 @@ export async function* parseOpenAISSE(body: ReadableStream<Uint8Array>): AsyncGe
       if (decoded.length > 0) {
         const prevLen = buffer.length;
         buffer += decoded;
-        SSE_DELIMITER.lastIndex = Math.max(scanOffset, prevLen - 3);
+        sseDelimiter.lastIndex = Math.max(scanOffset, prevLen - 3);
 
         let blockStart = 0;
         let match: RegExpExecArray | null;
 
-        while ((match = SSE_DELIMITER.exec(buffer)) !== null) {
+        while ((match = sseDelimiter.exec(buffer)) !== null) {
           const block = buffer.slice(blockStart, match.index);
           blockStart = match.index + match[0].length;
           const parsed = parseBlock(block);

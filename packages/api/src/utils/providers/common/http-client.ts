@@ -1,4 +1,9 @@
-import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
+import {
+  Agent,
+  FormData as UndiciFormData,
+  fetch as undiciFetch,
+  type RequestInit as UndiciRequestInit,
+} from "undici";
 
 // Node's default undici Agent closes idle keep-alive sockets after 4 s, forcing a fresh TCP+TLS
 // handshake between conversational turns and tool-loop steps. A shared 60 s keep-alive pool with
@@ -58,7 +63,19 @@ function toUndiciInit(init: RequestInit | undefined, dispatcher: Agent): UndiciR
       // SAFETY: All four checked body shapes are directly accepted by undici's BodyInit.
       out.body = init.body as UndiciRequestInit["body"];
     } else if (init.body instanceof FormData) {
-      // SAFETY: Node's global FormData is undici's FormData implementation at runtime.
+      // Node's global FormData and npm undici's FormData use separate internal brands; copy entries
+      // into undici's FormData so multipart boundaries and File payloads serialize intact.
+      const form = new UndiciFormData();
+      init.body.forEach((value, key) => {
+        if (value instanceof Blob) {
+          form.append(key, value, value instanceof File ? value.name : undefined);
+        } else {
+          form.append(key, value);
+        }
+      });
+      out.body = form;
+    } else if (init.body instanceof Blob) {
+      // SAFETY: Node's global Blob satisfies undici's runtime Blob body serialization.
       out.body = init.body as UndiciRequestInit["body"];
     }
   }

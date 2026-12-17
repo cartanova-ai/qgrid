@@ -502,7 +502,7 @@ describe("GrokDispatcher selection", () => {
     await expect(pending).rejects.toBe(reason);
   });
 
-  it("caches /settings and /user for 5 min on non-video while still refreshing /billing every 60 s", async () => {
+  it("caches non-video /user for 5 min while still refreshing /billing and /settings every 60 s", async () => {
     const h = createHarness();
     h.add(1);
     h.users.set(1, { userId: guid(1, 1), codingDataRetentionOptOut: false });
@@ -513,7 +513,7 @@ describe("GrokDispatcher selection", () => {
     h.clock.now += 61_000;
     const second = await h.dispatcher.selectToken("chat");
     second.release();
-    expect(h.events.map((e) => e.split(" ")[0])).toEqual(["/billing"]);
+    expect(h.events.map((e) => e.split(" ")[0]).sort()).toEqual(["/billing", "/settings"]);
     h.events.length = 0;
 
     h.clock.now += 240_000;
