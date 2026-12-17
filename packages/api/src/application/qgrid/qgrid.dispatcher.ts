@@ -234,7 +234,7 @@ export class QgridDispatcherClass {
     if (!isProviderId(provider)) throw directLlmApiFallbackNotImplemented(input);
     const dispatcher = this.dispatchers.get(provider);
 
-    if (!dispatcher) throw this.notReadyError(provider);
+    if (!dispatcher || this.startupState[provider] === "failed") throw this.notReadyError(provider);
 
     return { provider, dispatcher };
   }
@@ -556,8 +556,9 @@ function strictSchemaCacheKey(
       return;
     }
 
-    hash.update(`s:${Buffer.byteLength(value, "utf8")}:`);
-    hash.update(value);
+    // Hash raw UTF-16LE code units so lone surrogates (e.g. \uD800) stay distinct from \uFFFD.
+    hash.update(`s:${value.length}:`);
+    hash.update(Buffer.from(value, "utf16le"));
     hash.update(";");
   };
 

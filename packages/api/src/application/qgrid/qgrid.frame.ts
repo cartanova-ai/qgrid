@@ -457,9 +457,10 @@ export async function persistGrokCredentials(
   tokenId: number,
   next: StrictGrokCredentials,
   previous?: StrictGrokCredentials,
-): Promise<void> {
+): Promise<boolean> {
   const credentials = StrictGrokCredentials.parse(next);
-  await TokenModel.updateCredentialsIfUnchanged(tokenId, credentials, previous);
+
+  return TokenModel.updateCredentialsIfUnchanged(tokenId, credentials, previous);
 }
 
 const trustedLoopbackBase = () => `http://localhost:${process.env.PORT ?? "44900"}`;
@@ -699,7 +700,14 @@ function grokMedia(): MediaDispatcher {
   const startVideo = dispatcher?.startVideo;
   const getVideo = dispatcher?.getVideo;
 
-  if (!dispatcher || !generateImages || !editImages || !startVideo || !getVideo) {
+  if (
+    !dispatcher ||
+    QgridDispatcher.startupState.grok === "failed" ||
+    !generateImages ||
+    !editImages ||
+    !startVideo ||
+    !getVideo
+  ) {
     throw grokNotReady();
   }
 
@@ -716,7 +724,9 @@ function grokVoice(): VoiceDispatcher {
   const transcribe = dispatcher?.transcribe;
   const speak = dispatcher?.speak;
 
-  if (!dispatcher || !transcribe || !speak) throw grokNotReady();
+  if (!dispatcher || QgridDispatcher.startupState.grok === "failed" || !transcribe || !speak) {
+    throw grokNotReady();
+  }
 
   return { transcribe: transcribe.bind(dispatcher), speak: speak.bind(dispatcher) };
 }
@@ -3772,7 +3782,12 @@ class QgridFrameClass extends BaseFrameClass {
           message: "audio stream queue overflow; upstream cannot keep up",
           fatal: true,
         });
-        serial(() => end(true));
+        // Run immediately instead of queueing behind a stalled upstream audio write.
+        void end(true).catch((e) => {
+          mediaLogger.error(
+            `transcribeStream overflow end failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
 
         return;
       }

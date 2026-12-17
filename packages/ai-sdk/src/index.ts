@@ -727,8 +727,6 @@ export function qgrid(
         runContext = { threadCoord: storedCoord };
       }
 
-      const transport = createQgridRequestTransport(modelId, timeoutMs);
-
       const args: QgridQueryArgs = {
         prompt,
         model: modelId,
@@ -771,6 +769,8 @@ export function qgrid(
         body: JSON.stringify({ args }),
         signal: options.abortSignal,
       };
+
+      const transport = createQgridRequestTransport(modelId, timeoutMs);
 
       const init: QgridRequestInit = transport
         ? { ...request, dispatcher: transport.dispatcher }

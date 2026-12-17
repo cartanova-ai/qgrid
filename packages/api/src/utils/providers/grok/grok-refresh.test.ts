@@ -318,4 +318,73 @@ describe("GrokRefresher port", () => {
     await Promise.all([first, joined]);
     expect(persisted).toEqual(["rt-second"]);
   });
+
+  it("rejects when conditional persist returns false and joins newer refresh when superseded finishes first", async () => {
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    let call = 0;
+    const { fetch } = tokenFetch(async () => {
+      call += 1;
+      if (call === 1) {
+        return json(200, {
+          access_token: accessToken("stale-db"),
+          refresh_token: "rt-stale-db",
+          expires_in: 600,
+        });
+      }
+      if (call === 2) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        return json(200, {
+          access_token: accessToken("superseded"),
+          refresh_token: "rt-superseded",
+          expires_in: 600,
+        });
+      }
+      await new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      return json(200, {
+        access_token: accessToken("winner"),
+        refresh_token: "rt-winner",
+        expires_in: 1200,
+      });
+    });
+
+    const staleCoordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async () => false,
+    });
+    const stale = credentials({ expiresAt: new Date(NOW + 60_000).toISOString() });
+    await expect(
+      staleCoordinator.ensureFresh({ tokenId: 11, credentials: stale }),
+    ).rejects.toBeInstanceOf(GrokRefreshTransientError);
+
+    const coordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async () => true,
+    });
+    const first = coordinator.ensureFresh({ tokenId: 12, credentials: stale });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = coordinator.ensureFresh({
+      tokenId: 12,
+      credentials: credentials({
+        refreshToken: "rt-relogged",
+        expiresAt: new Date(NOW + 60_000).toISOString(),
+      }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Superseded refresh finishes first: must await & return the newer refresh, not stale creds.
+    releaseFirst?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseSecond?.();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.refreshToken).toBe("rt-winner");
+    expect(secondResult.refreshToken).toBe("rt-winner");
+  });
 });

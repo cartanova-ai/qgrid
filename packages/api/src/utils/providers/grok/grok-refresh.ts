@@ -118,13 +118,17 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Pro
 export type GrokPersistCredentials = (
   next: GrokCredentials,
   previous: GrokCredentials,
-) => Promise<void>;
+) => Promise<boolean | void>;
 
 export interface GrokRefreshCoordinatorOptions {
   fetch?: GrokFetch;
   now?: () => number;
   /** Persistence used by the `GrokRefresher` port methods (`ensureFresh`, `refreshAfterUnauthorized`). */
-  persist?: (tokenId: number, next: GrokCredentials, previous: GrokCredentials) => Promise<void>;
+  persist?: (
+    tokenId: number,
+    next: GrokCredentials,
+    previous: GrokCredentials,
+  ) => Promise<boolean | void>;
 }
 
 interface CachedTokenSchedule {
@@ -217,6 +221,7 @@ export class GrokRefreshCoordinator implements GrokRefresher {
 
     entry.promise = this.doRefresh(
       tokenId,
+      generation,
       current,
       persist,
       isCurrent,
@@ -342,8 +347,32 @@ export class GrokRefreshCoordinator implements GrokRefresher {
     });
   }
 
+  private resolveSupersededOrStale(
+    tokenId: number,
+    generation: number,
+    presented: GrokCredentials,
+    reason: string,
+  ): Promise<GrokCredentials> {
+    const active = this.inflight.get(tokenId);
+
+    if (active && active.generation !== generation) return active.promise;
+
+    const latest = this.latest.get(tokenId)?.credentials;
+
+    if (
+      latest &&
+      (latest.accessToken !== presented.accessToken ||
+        latest.refreshToken !== presented.refreshToken)
+    ) {
+      return Promise.resolve(latest);
+    }
+
+    return Promise.reject(new GrokRefreshTransientError(reason));
+  }
+
   private async doRefresh(
     tokenId: number,
+    generation: number,
     credentials: GrokCredentials,
     persist: GrokPersistCredentials,
     isCurrent: () => boolean,
@@ -450,11 +479,18 @@ export class GrokRefreshCoordinator implements GrokRefresher {
     }
 
     if (!isCurrent()) {
-      return this.latest.get(tokenId)?.credentials ?? next.data;
+      return this.resolveSupersededOrStale(
+        tokenId,
+        generation,
+        credentials,
+        "Grok refresh superseded by newer credentials",
+      );
     }
 
+    let persisted: boolean | void;
+
     try {
-      await persist(next.data, credentials);
+      persisted = await persist(next.data, credentials);
     } catch (error) {
       // A rotated refresh token that is not persisted is lost: the next refresh with the old one
       // fails with invalid_grant. Keep it in memory so this process can still use it.
@@ -463,6 +499,17 @@ export class GrokRefreshCoordinator implements GrokRefresher {
         `grok refresh persist FAILED token=${tokenId} rotated=${rotated} err=${error instanceof Error ? error.name : "unknown"}`,
       );
       throw error;
+    }
+
+    if (persisted === false) {
+      logger.info(`grok token ${tokenId} refresh skipped: credentials changed in database`);
+
+      return this.resolveSupersededOrStale(
+        tokenId,
+        generation,
+        credentials,
+        "Grok refresh skipped because credentials changed in database",
+      );
     }
 
     if (shouldRecordLatest()) this.recordLatest(tokenId, next.data, expiresAtMs);

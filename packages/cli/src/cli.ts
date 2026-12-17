@@ -97,7 +97,15 @@ function readNpmConfigEnv(env: NodeJS.ProcessEnv, targetKey: string): string | u
   return undefined;
 }
 
-function parseNpmrc(content: string): Map<string, string> {
+function expandNpmrcEnv(value: string, env: NodeJS.ProcessEnv): string {
+  return value.replace(/\$\{([^}]+)\}/g, (match, name: string) => {
+    const resolved = env[name];
+
+    return resolved !== undefined ? resolved : match;
+  });
+}
+
+function parseNpmrc(content: string, env: NodeJS.ProcessEnv): Map<string, string> {
   const entries = new Map<string, string>();
 
   for (const rawLine of content.split(/\r?\n/)) {
@@ -108,7 +116,7 @@ function parseNpmrc(content: string): Map<string, string> {
 
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
-    const value = line.slice(eq + 1).trim();
+    const value = expandNpmrcEnv(line.slice(eq + 1).trim(), env);
 
     if (key && value) entries.set(key, value);
   }
@@ -127,20 +135,49 @@ function registryHostKey(registryUrl: string): string | null {
   }
 }
 
-function hasRegistryAuth(entries: ReadonlyMap<string, string>, registryUrl: string): boolean {
-  const hostPrefix = registryHostKey(registryUrl);
+const AUTH_SUFFIXES = [":_authtoken", ":_auth", ":_password", ":username"] as const;
+const GLOBAL_AUTH_KEYS = new Set(["_authtoken", "_auth", "_password", "username"]);
+
+function hasRegistryAuth(
+  entries: ReadonlyMap<string, string>,
+  env: NodeJS.ProcessEnv,
+  registryUrl: string,
+): boolean {
+  const hostPrefix = registryHostKey(registryUrl)?.toLowerCase() ?? null;
+
+  for (const [envKey, envValue] of Object.entries(env)) {
+    if (!envValue || !envValue.trim()) continue;
+    const lowerEnv = envKey.toLowerCase();
+
+    if (!lowerEnv.startsWith("npm_config_")) continue;
+    const configKey = lowerEnv.slice("npm_config_".length);
+
+    if (GLOBAL_AUTH_KEYS.has(configKey)) return true;
+
+    if (hostPrefix && configKey.startsWith("//")) {
+      for (const suffix of AUTH_SUFFIXES) {
+        if (!configKey.endsWith(suffix)) continue;
+        const prefix = configKey.slice(0, -suffix.length);
+        const normalized = prefix.endsWith("/") ? prefix : `${prefix}/`;
+
+        if (hostPrefix.startsWith(normalized)) return true;
+      }
+    }
+  }
 
   for (const key of entries.keys()) {
     const lower = key.toLowerCase();
 
-    if (
-      lower === "_authtoken" ||
-      lower === "_auth" ||
-      (hostPrefix &&
-        key.startsWith(hostPrefix) &&
-        (lower.endsWith(":_authtoken") || lower.endsWith(":_auth")))
-    ) {
-      return true;
+    if (GLOBAL_AUTH_KEYS.has(lower)) return true;
+
+    if (!hostPrefix || !lower.startsWith("//")) continue;
+
+    for (const suffix of AUTH_SUFFIXES) {
+      if (!lower.endsWith(suffix)) continue;
+      const prefix = lower.slice(0, -suffix.length);
+      const normalized = prefix.endsWith("/") ? prefix : `${prefix}/`;
+
+      if (hostPrefix.startsWith(normalized)) return true;
     }
   }
 
@@ -163,7 +200,7 @@ export function resolvePackageRegistry(
   const home = options.homeDir ?? homedir();
   const userConfig = readNpmConfigEnv(env, "userconfig");
 
-  const rcPaths = [join(home, ".npmrc"), ...(userConfig ? [userConfig] : []), join(cwd, ".npmrc")];
+  const rcPaths = [userConfig ?? join(home, ".npmrc"), join(cwd, ".npmrc")];
 
   const mergedRc = new Map<string, string>();
 
@@ -171,7 +208,7 @@ export function resolvePackageRegistry(
     if (!existsSync(rcPath)) continue;
 
     try {
-      for (const [k, v] of parseNpmrc(readFileSync(rcPath, "utf-8"))) {
+      for (const [k, v] of parseNpmrc(readFileSync(rcPath, "utf-8"), env)) {
         mergedRc.set(k, v);
       }
     } catch {}
@@ -184,7 +221,7 @@ export function resolvePackageRegistry(
     mergedRc.get("registry") ??
     DEFAULT_NPM_REGISTRY;
 
-  return { registry, hasAuth: hasRegistryAuth(mergedRc, registry) };
+  return { registry, hasAuth: hasRegistryAuth(mergedRc, env, registry) };
 }
 
 function npmViewLatestVersion(

@@ -1783,7 +1783,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     }
 
     if (result.status === "refreshed") {
-      this.storeCredentials(token, result.credentials);
+      this.storeCredentials(token, result.credentials, presented);
 
       return { kind: "refreshed" };
     }
@@ -1803,14 +1803,20 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
       signal,
     );
 
-    this.storeCredentials(token, fresh);
+    this.storeCredentials(token, fresh, current);
 
-    return fresh;
+    return token.credentials ?? fresh;
   }
 
-  storeCredentials(token: GrokTokenState, credentials: GrokCredentials): void {
+  storeCredentials(
+    token: GrokTokenState,
+    credentials: GrokCredentials,
+    expected?: GrokCredentials,
+  ): void {
     // A subscriber update may already have replaced the row; never overwrite newer credentials.
     if (this.tokens.get(token.id) !== token) return;
+
+    if (expected && !sameCredentials(token.credentials, expected)) return;
 
     if (token.credentials?.accessToken === credentials.accessToken) return;
     token.credentials = credentials;

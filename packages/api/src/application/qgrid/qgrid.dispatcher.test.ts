@@ -1643,4 +1643,29 @@ describe("QgridDispatcherClass antigravity route", () => {
     expect(JSON.stringify(schemaB)).toContain('"lookup\\u0000a"');
     expect(schemaA).not.toEqual(schemaB);
   });
+
+  it("strict schema cache distinguishes lone surrogates from U+FFFD", () => {
+    const schemaSurrogate = buildAndValidateStrictOutputSchema({
+      model: "openai/gpt-6-luna",
+      tools: [
+        {
+          name: "tool_\uD800",
+          description: "surrogate",
+          inputSchema: { type: "object", properties: { q: { type: "string" } } },
+        },
+      ],
+    });
+    const schemaReplacement = buildAndValidateStrictOutputSchema({
+      model: "openai/gpt-6-luna",
+      tools: [
+        {
+          name: "tool_\uFFFD",
+          description: "surrogate",
+          inputSchema: { type: "object", properties: { q: { type: "string" } } },
+        },
+      ],
+    });
+
+    expect(schemaSurrogate).not.toEqual(schemaReplacement);
+  });
 });

@@ -217,20 +217,52 @@ describe("resolvePackageRegistry", () => {
       const cwd = join(dir, "project");
       writeFileSync(
         join(dir, "user.npmrc"),
-        "@cartanova:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=secret\n",
+        "@cartanova:registry=https://${REGISTRY_HOST}/npm/team/\n//registry.example.com/:_authToken=secret\n",
       );
+      writeFileSync(
+        join(dir, "basic-auth.npmrc"),
+        "registry=https://basic.example.com/npm/\n//basic.example.com/:username=bot\n//basic.example.com/:_password=abc\n",
+      );
+      const customHome = mkdtempSync(join(dir, "custom-home-"));
+      writeFileSync(join(customHome, ".npmrc"), "registry=https://should-not-merge.example\n");
+      const emptyUserRc = join(dir, "empty.npmrc");
+      writeFileSync(emptyUserRc, "");
 
       expect(
-        resolvePackageRegistry("@cartanova/qgrid-cli", { NPM_CONFIG_REGISTRY: "https://mirror.example" }, { cwd, homeDir }),
+        resolvePackageRegistry(
+          "@cartanova/qgrid-cli",
+          { NPM_CONFIG_REGISTRY: "https://mirror.example" },
+          { cwd, homeDir },
+        ),
       ).toEqual({ registry: "https://mirror.example", hasAuth: false });
 
       expect(
         resolvePackageRegistry(
           "@cartanova/qgrid-cli",
-          { NPM_CONFIG_USERCONFIG: join(dir, "user.npmrc") },
+          {
+            NPM_CONFIG_USERCONFIG: join(dir, "user.npmrc"),
+            REGISTRY_HOST: "registry.example.com",
+          },
           { cwd, homeDir },
         ),
-      ).toEqual({ registry: "https://npm.pkg.github.com", hasAuth: true });
+      ).toEqual({ registry: "https://registry.example.com/npm/team/", hasAuth: true });
+
+      expect(
+        resolvePackageRegistry(
+          "@cartanova/qgrid-cli",
+          { NPM_CONFIG_USERCONFIG: join(dir, "basic-auth.npmrc") },
+          { cwd, homeDir },
+        ),
+      ).toEqual({ registry: "https://basic.example.com/npm/", hasAuth: true });
+
+      // Explicit NPM_CONFIG_USERCONFIG replaces ~/.npmrc instead of merging it underneath.
+      expect(
+        resolvePackageRegistry(
+          "@cartanova/qgrid-cli",
+          { NPM_CONFIG_USERCONFIG: emptyUserRc },
+          { cwd, homeDir: customHome },
+        ),
+      ).toEqual({ registry: "https://registry.npmjs.org", hasAuth: false });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
