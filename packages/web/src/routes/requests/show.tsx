@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import JsonView from "@uiw/react-json-view";
 import { lightTheme } from "@uiw/react-json-view/light";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { z } from "zod";
@@ -51,13 +51,18 @@ type TokenRateProvider = "anthropic" | "openai" | "grok";
 // U0 duration 기준 실측이 끝난 provider만 opt-in한다. 미판정 기본값은 전 provider off.
 const TOKENS_PER_SEC_PROVIDERS = new Set<TokenRateProvider>();
 
+const REMARK_PLUGINS = [remarkGfm];
+
 const JsonValue = z.json();
 
 type JsonValue = z.infer<typeof JsonValue>;
 
 function tryParseJson(text: string): { ok: true; value: JsonValue } | { ok: false } {
   try {
-    return { ok: true, value: JsonValue.parse(JSON.parse(text)) };
+    // SAFETY: JSON.parse only produces valid JSON values matching JsonValue.
+    const value = JSON.parse(text) as JsonValue;
+
+    return { ok: true, value };
   } catch {
     return { ok: false };
   }
@@ -67,7 +72,8 @@ function safeParseJson(text: string | null | undefined): JsonValue {
   if (!text) return {};
 
   try {
-    return JsonValue.parse(JSON.parse(text));
+    // SAFETY: JSON.parse only produces valid JSON values matching JsonValue.
+    return JSON.parse(text) as JsonValue;
   } catch {
     return text;
   }
@@ -114,13 +120,13 @@ function ImageAwareContent({
   audioWords?: TimedWord[];
 }) {
   const [viewerSrc, setViewerSrc] = useState<string | null>(null);
-  const segments = parseImageSegments(text);
-  const hasImage = segments.some((segment) => segment.type !== "text");
+  const segments = useMemo(() => parseImageSegments(text), [text]);
+  const hasImage = useMemo(() => segments.some((segment) => segment.type !== "text"), [segments]);
 
   if (!hasImage) {
     return markdown ? (
       <div className="prose prose-sm prose-qgrid max-w-none">
-        <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
+        <Markdown remarkPlugins={REMARK_PLUGINS}>{text}</Markdown>
       </div>
     ) : (
       <pre className="text-sm text-sand-800 whitespace-pre-wrap wrap-break-word font-mono leading-relaxed">
@@ -135,7 +141,7 @@ function ImageAwareContent({
         segment.type === "text" ? (
           markdown ? (
             <div key={`text-${index}`} className="prose prose-sm prose-qgrid max-w-none">
-              <Markdown remarkPlugins={[remarkGfm]}>{segment.text}</Markdown>
+              <Markdown remarkPlugins={REMARK_PLUGINS}>{segment.text}</Markdown>
             </div>
           ) : (
             <pre
@@ -200,25 +206,42 @@ function ImageAwareContent({
 
 function FormattedContent({
   text,
+  parsedValue,
   markdown,
   audioWords,
 }: {
-  text: string;
+  text?: string;
+  parsedValue?: JsonValue;
   markdown?: boolean;
   audioWords?: TimedWord[];
 }) {
-  const parsed = tryParseJson(text);
+  const parsed = useMemo<{ ok: true; value: JsonValue } | { ok: false }>(() => {
+    if (parsedValue !== undefined) return { ok: true, value: parsedValue };
+
+    return tryParseJson(text ?? "");
+  }, [parsedValue, text]);
+
   const [mode, setMode] = useState<"pretty" | "plain">("pretty");
 
   // JSON arrays and objects are the only parsed values that are Object instances.
   const jsonContainer = parsed.ok && parsed.value instanceof Object ? parsed.value : null;
 
+  const plainText = useMemo(() => {
+    if (!parsed.ok) return text ?? "";
+
+    if (jsonContainer !== null && mode !== "plain") return "";
+
+    if (jsonContainer === null && markdown) return text ?? "";
+
+    return JSON.stringify(parsed.value, null, 2);
+  }, [parsed, text, jsonContainer, mode, markdown]);
+
   if (!parsed.ok || jsonContainer === null) {
     if (markdown) {
-      return <ImageAwareContent text={text} markdown audioWords={audioWords} />;
+      return <ImageAwareContent text={text ?? ""} markdown audioWords={audioWords} />;
     }
 
-    return <ImageAwareContent text={parsed.ok ? JSON.stringify(parsed.value, null, 2) : text} />;
+    return <ImageAwareContent text={plainText} />;
   }
 
   return (
@@ -245,11 +268,11 @@ function FormattedContent({
           style={lightTheme}
           displayDataTypes={false}
           enableClipboard
-          collapsed={false}
+          collapsed={2}
         />
       ) : (
         <pre className="text-sm text-sand-800 whitespace-pre-wrap wrap-break-word font-mono leading-relaxed">
-          {JSON.stringify(parsed.value, null, 2)}
+          {plainText}
         </pre>
       )}
     </div>
@@ -292,7 +315,7 @@ function Section({
           </span>
         )}
       </summary>
-      <div className="p-4">{children}</div>
+      {open && <div className="p-4">{children}</div>}
     </details>
   );
 }
@@ -482,13 +505,6 @@ const MaskableToolInputImage = z.looseObject({
   data: JsonValue.optional(),
 });
 
-interface MaskedToolInputImage {
-  mediaType?: JsonValue;
-  byteSize?: JsonValue;
-  url?: JsonValue;
-  data?: string;
-}
-
 type GenerateStepEntry = {
   id: number;
   stepIndex: number;
@@ -616,12 +632,12 @@ function getToolInputImages(args: JsonValue): ToolInputImage[] {
   });
 }
 
-function maskToolInputImage(item: JsonValue): JsonValue | MaskedToolInputImage {
+function maskToolInputImage(item: JsonValue): JsonValue {
   const parsed = MaskableToolInputImage.safeParse(item);
 
   if (!parsed.success) return item;
   const image = parsed.data;
-  const masked: MaskedToolInputImage = {};
+  const masked: { [key: string]: JsonValue } = {};
 
   if (image.mediaType !== undefined) masked.mediaType = image.mediaType;
 
@@ -643,8 +659,8 @@ function maskToolInputImage(item: JsonValue): JsonValue | MaskedToolInputImage {
   return masked;
 }
 
-/** Returns the value passed to JSON.stringify for display; undefined fields are omitted there. */
-function hideToolInputImages(args: JsonValue) {
+/** Returns the value passed to display; undefined fields are omitted. */
+function hideToolInputImages(args: JsonValue): JsonValue {
   const parsedArgs = ToolInputArgs.safeParse(args);
 
   if (!parsedArgs.success || !(args instanceof Object) || Array.isArray(args)) return args;
@@ -713,9 +729,11 @@ function VoiceAwareContent({ text, stepId }: { text: string; stepId: number | nu
     enabled: stepId !== null,
   });
 
-  const words = detail
-    ? VoiceStepResult.safeParse(safeParseJson(detail.tool_result)).data?.words
-    : undefined;
+  const words = useMemo(
+    () =>
+      detail ? VoiceStepResult.safeParse(safeParseJson(detail.tool_result)).data?.words : undefined,
+    [detail],
+  );
 
   return <FormattedContent text={text} markdown audioWords={words} />;
 }
@@ -732,9 +750,12 @@ function RequestInputImages({
     enabled: images === null && stepId !== null,
   });
 
-  const args = detail ? safeParseJson(detail.tool_args) : null;
+  const fallbackImages = useMemo(
+    () => (images === null && detail ? getToolInputImages(safeParseJson(detail.tool_args)) : []),
+    [images, detail],
+  );
 
-  return <ToolInputImages images={images ?? getToolInputImages(args)} />;
+  return <ToolInputImages images={images ?? fallbackImages} />;
 }
 
 function ToolCallItem({ entry }: { entry: ToolCallEntry }) {
@@ -745,11 +766,20 @@ function ToolCallItem({ entry }: { entry: ToolCallEntry }) {
     enabled: opened,
   });
 
-  const args = detail ? safeParseJson(detail.tool_args) : null;
-  const displayArgs = hideToolInputImages(args);
-  const result = detail ? safeParseJson(detail.tool_result) : null;
-  const resultText = z.string().safeParse(result);
-  const responseText = resultText.success ? resultText.data : JSON.stringify(result);
+  const displayArgs = useMemo(
+    () => (detail ? hideToolInputImages(safeParseJson(detail.tool_args)) : null),
+    [detail],
+  );
+
+  const parsedResult = useMemo(() => (detail ? safeParseJson(detail.tool_result) : null), [detail]);
+
+  const responseText = useMemo(() => {
+    if (!detail || parsedResult instanceof Object) return "";
+    const resultText = z.string().safeParse(parsedResult);
+
+    return resultText.success ? resultText.data : JSON.stringify(parsedResult);
+  }, [detail, parsedResult]);
+
   const error = detail?.error ?? entry.error;
 
   return (
@@ -778,7 +808,11 @@ function ToolCallItem({ entry }: { entry: ToolCallEntry }) {
               Request
             </span>
             <div className="mt-1 rounded-md bg-sand-50 p-3 overflow-auto">
-              <FormattedContent text={detail ? JSON.stringify(displayArgs) : "Loading..."} />
+              {detail ? (
+                <FormattedContent parsedValue={displayArgs ?? {}} />
+              ) : (
+                <FormattedContent text="Loading..." />
+              )}
             </div>
           </div>
           {error && (
@@ -796,7 +830,15 @@ function ToolCallItem({ entry }: { entry: ToolCallEntry }) {
               Response
             </span>
             <div className="mt-1 rounded-md bg-sand-50 p-3 overflow-auto">
-              <FormattedContent text={detail ? responseText : "Loading..."} markdown />
+              {detail ? (
+                parsedResult instanceof Object ? (
+                  <FormattedContent parsedValue={parsedResult} markdown />
+                ) : (
+                  <FormattedContent text={responseText} markdown />
+                )
+              ) : (
+                <FormattedContent text="Loading..." markdown />
+              )}
             </div>
           </div>
         </div>
@@ -1094,29 +1136,35 @@ function MonoPre({ className, children }: { className?: string; children: ReactN
   );
 }
 
+function HistoryItems({ history }: { history: HistoryItem[] }) {
+  return (
+    <div className="space-y-1.5">
+      {history.map((item, i) => {
+        const content = HistoryContent.safeParse(item.content);
+
+        return (
+          <div key={`hist-${i}`} className={`rounded-md px-3 py-2 ${historyItemBg(item)}`}>
+            <div className="text-[10px] uppercase tracking-wider text-sand-500 font-medium mb-1">
+              {historyItemLabel(item)}
+            </div>
+            {item.content !== null && item.content !== undefined && (
+              <MonoPre>
+                {content.success ? extractText(content.data) : JSON.stringify(item.content)}
+              </MonoPre>
+            )}
+            {item.arguments && <MonoPre>{item.arguments}</MonoPre>}
+            {item.output && <MonoPre>{item.output}</MonoPre>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function HistorySection({ history }: { history: HistoryItem[] }) {
   return (
     <Section title="History" defaultOpen={false}>
-      <div className="space-y-1.5">
-        {history.map((item, i) => {
-          const content = HistoryContent.safeParse(item.content);
-
-          return (
-            <div key={`hist-${i}`} className={`rounded-md px-3 py-2 ${historyItemBg(item)}`}>
-              <div className="text-[10px] uppercase tracking-wider text-sand-500 font-medium mb-1">
-                {historyItemLabel(item)}
-              </div>
-              {item.content !== null && item.content !== undefined && (
-                <MonoPre>
-                  {content.success ? extractText(content.data) : JSON.stringify(item.content)}
-                </MonoPre>
-              )}
-              {item.arguments && <MonoPre>{item.arguments}</MonoPre>}
-              {item.output && <MonoPre>{item.output}</MonoPre>}
-            </div>
-          );
-        })}
-      </div>
+      <HistoryItems history={history} />
     </Section>
   );
 }
@@ -1292,15 +1340,12 @@ function ResponseTypeSection({ id }: { id: number }) {
 }
 
 function RequestDetail({ id }: { id: number }) {
-  const { data, isLoading, error, isError, refresh } = RequestLogService.useRequestLog("A", id);
-  const isRunning = data?.status === "running";
-
   // Token, serving model, and TTFT are recorded while the request runs; poll until it finishes.
-  useEffect(() => {
-    const timer = isRunning ? setInterval(() => void refresh(), 3_000) : undefined;
-
-    return () => clearInterval(timer);
-  }, [isRunning, refresh]);
+  // TanStack Query pauses refetchInterval automatically while the tab is hidden.
+  const { data, isLoading, error, isError } = useQuery({
+    ...RequestLogService.getRequestLogQueryOptions("A", id),
+    refetchInterval: (query) => (query.state.data?.status === "running" ? 3_000 : false),
+  });
 
   const {
     data: stepsData,
@@ -1311,10 +1356,11 @@ function RequestDetail({ id }: { id: number }) {
     num: 0,
     page: 1,
     orderBy: "id-asc" as const,
+    queryMode: "list" as const,
   });
 
-  const steps = stepsData?.rows ?? [];
-  const stepTree = buildStepTree(steps);
+  const stepTree = useMemo(() => buildStepTree(stepsData?.rows ?? []), [stepsData?.rows]);
+  const toolCalls = useMemo(() => stepTree.flatMap((step) => step.toolCalls), [stepTree]);
 
   if (isLoading || isStepsLoading) {
     return (
@@ -1348,8 +1394,6 @@ function RequestDetail({ id }: { id: number }) {
       </div>
     );
   }
-
-  const toolCalls = stepTree.flatMap((step) => step.toolCalls);
 
   const firstImageGenerationStepId =
     toolCalls.find((toolCall) => toolCall.toolName === "image_generation")?.id ?? null;

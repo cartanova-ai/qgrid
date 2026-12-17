@@ -8,6 +8,12 @@ import { RequestLogTable } from "./RequestLogTable";
 const hooks = vi.hoisted(() => ({
   useRequestLogs: vi.fn(),
   useTotalCost: vi.fn(),
+  useTokens: vi.fn(),
+  useQuery: vi.fn(),
+}));
+
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: hooks.useQuery,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -18,13 +24,20 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/services/services.generated", () => {
   const empty = { data: undefined, refresh: vi.fn() };
   return {
-    TokenService: { useTokens: () => empty },
+    TokenService: { useTokens: hooks.useTokens },
     QgridService: {
       useProjectNames: () => empty,
       useModelNames: () => empty,
       useTotalCost: hooks.useTotalCost,
     },
-    RequestLogService: { useRequestLogs: hooks.useRequestLogs },
+    RequestLogService: {
+      useRequestLogs: hooks.useRequestLogs,
+      getRequestLogsQueryOptions: (subset: string, params: Record<string, unknown>) => ({
+        queryKey: ["RequestLog", "getRequestLogs", subset, params],
+        queryFn: vi.fn(),
+        __params: params,
+      }),
+    },
   };
 });
 
@@ -62,6 +75,12 @@ const row: RequestLogSubsetP = {
 type Query = { data?: unknown; isLoading?: boolean; isError?: boolean };
 
 function mockQueries({ list, count }: { list: Query; count: Query }) {
+  hooks.useQuery.mockImplementation((options: { __params?: { queryMode?: string } }) => ({
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+    ...(options.__params?.queryMode === "count" ? count : list),
+  }));
   hooks.useRequestLogs.mockImplementation((_subset: string, params: { queryMode?: string }) => ({
     isLoading: false,
     isError: false,
@@ -79,6 +98,10 @@ function render() {
 
 describe("RequestLogTable", () => {
   beforeEach(() => {
+    hooks.useQuery.mockReset();
+    hooks.useRequestLogs.mockReset();
+    hooks.useTokens.mockReset();
+    hooks.useTokens.mockReturnValue({ data: undefined, refresh: vi.fn() });
     hooks.useTotalCost.mockReturnValue({ data: undefined, isError: false, refresh: vi.fn() });
   });
 
@@ -91,10 +114,25 @@ describe("RequestLogTable", () => {
       />,
     );
 
-    const [[, listParams], [, countParams]] = hooks.useRequestLogs.mock.calls.slice(-2);
-    expect(listParams).toMatchObject({ queryMode: "list", page: 2, orderBy: "cost_usd-desc", project_name: "deti" });
+    const listOptions = hooks.useQuery.mock.calls.at(-1)?.[0] as {
+      __params?: Record<string, unknown>;
+      refetchInterval?: (query: { state: { data?: { rows: RequestLogSubsetP[] } } }) => number | false;
+    };
+    const [, countParams] = hooks.useRequestLogs.mock.calls.at(-1) ?? [];
+    expect(listOptions.__params).toMatchObject({
+      queryMode: "list",
+      page: 2,
+      orderBy: "cost_usd-desc",
+      project_name: "deti",
+    });
     expect(countParams).toMatchObject({ queryMode: "count", project_name: "deti" });
     expect(countParams).not.toHaveProperty("orderBy");
+    expect(hooks.useTokens).toHaveBeenCalledWith("A", { num: 0, queryMode: "list" });
+
+    expect(
+      listOptions.refetchInterval?.({ state: { data: { rows: [{ ...row, status: "running" }] } } }),
+    ).toBe(3000);
+    expect(listOptions.refetchInterval?.({ state: { data: { rows: [row] } } })).toBe(false);
   });
 
   it("shows rows while the count is pending or failed, without pagination", () => {

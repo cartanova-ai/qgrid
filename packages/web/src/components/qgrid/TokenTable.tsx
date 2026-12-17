@@ -1,4 +1,3 @@
-import { Input } from "@sonamu-kit/react-components/components";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import PencilIcon from "~icons/lucide/pencil";
@@ -67,21 +66,32 @@ export function TokenTable({ data, isLoading }: TokenTableProps) {
   const updateMutation = useUpdateTokenMutation();
   const toggleMutation = QgridService.useToggleTokenMutation();
 
-  const invalidate = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["Token"] }),
-      queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
-    ]);
-
   const handleToggle = async (token: Token) => {
     await toggleMutation.mutateAsync({ id: token.id });
-    await invalidate();
+
+    const invalidations = [
+      queryClient.invalidateQueries({ queryKey: ["Token"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid", "usage", token.id] }),
+    ];
+
+    if (token.provider === "antigravity") {
+      invalidations.push(
+        queryClient.invalidateQueries({ queryKey: ["Qgrid", "antigravityStatus"] }),
+      );
+    }
+
+    await Promise.all(invalidations);
   };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
     await removeMutation.mutateAsync({ id: deleteTarget.id });
-    await invalidate();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["Token"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid", "usage"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid", "antigravityStatus"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid", "totalCostByToken"] }),
+    ]);
     setDeleteTarget(null);
   };
 
@@ -97,7 +107,7 @@ export function TokenTable({ data, isLoading }: TokenTableProps) {
       id: editTarget.id,
       name: editName.trim(),
     });
-    await invalidate();
+    await queryClient.invalidateQueries({ queryKey: ["Token"] });
     setEditTarget(null);
   };
 
@@ -254,11 +264,13 @@ export function TokenTable({ data, isLoading }: TokenTableProps) {
                 >
                   Name
                 </label>
-                <Input
+                <input
+                  id="token-name"
+                  type="text"
                   value={editName}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEditName(e.target.value)}
+                  onChange={(e) => setEditName(e.target.value)}
                   placeholder="e.g. prod, dev, team-a"
-                  className="mt-1 w-full border border-sand-200 rounded-md px-3 py-2 text-sm text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-sienna-300"
+                  className="mt-1 h-9 w-full min-w-0 border border-sand-200 rounded-md px-3 py-2 text-sm text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-sienna-300"
                 />
               </div>
             </div>

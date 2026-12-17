@@ -1,4 +1,3 @@
-import { Input } from "@sonamu-kit/react-components/components";
 import { useState } from "react";
 
 import { type Provider } from "./use-oauth-login-flow";
@@ -39,11 +38,12 @@ export function OAuthCodeEntry({
   return (
     <div className="space-y-2">
       <p className="text-[12px] text-sand-600 leading-relaxed">{HELP_TEXT[provider]}</p>
-      <Input
+      <input
+        type="text"
         value={pastedCode}
-        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPastedCode(e.target.value)}
+        onChange={(e) => setPastedCode(e.target.value)}
         placeholder={PLACEHOLDER[provider]}
-        className="w-full border border-sand-200 rounded-md px-3 py-2 text-sm font-mono text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-sienna-300"
+        className="h-9 w-full min-w-0 border border-sand-200 rounded-md px-3 py-2 text-sm font-mono text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-sienna-300"
       />
       {isError && (
         <p className="text-[11px] text-red-500">

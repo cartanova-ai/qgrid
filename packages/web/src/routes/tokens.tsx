@@ -9,7 +9,7 @@ export const Route = createFileRoute("/tokens")({
 });
 
 function TokensPage() {
-  const { data, isLoading } = TokenService.useTokens("A");
+  const { data, isLoading } = TokenService.useTokens("A", { num: 0, queryMode: "list" });
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">

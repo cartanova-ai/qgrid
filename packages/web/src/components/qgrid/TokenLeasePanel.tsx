@@ -1,5 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { Fragment, useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, memo, useCallback, useEffect, useMemo, useState } from "react";
 import CheckIcon from "~icons/lucide/check";
 import ChevronDownIcon from "~icons/lucide/chevron-down";
 import ChevronLeftIcon from "~icons/lucide/chevron-left";
@@ -266,45 +266,227 @@ function LoadingSkeleton() {
   );
 }
 
-interface TokenLeasePanelProps {
-  search: LeasesSearch;
-  onSearchChange: (next: LeasesSearch) => void;
+interface LegendItem {
+  key: string;
+  label: string;
+  color: string;
+  costUsd: number;
 }
 
-export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps) {
-  const { days, groupBy, token: filterToken, borrower: filterBorrower, page } = search;
+const LeaseBarRows = memo(function LeaseBarRows({
+  barRows,
+  groupBy,
+  filterToken,
+  filterBorrower,
+  maxRowCost,
+  chartWidth,
+  setTrackEl,
+  onToggleToken,
+  onToggleBorrower,
+  onTogglePair,
+  onHover,
+}: {
+  barRows: BarRowData[];
+  groupBy: LeasesSearch["groupBy"];
+  filterToken: string | undefined;
+  filterBorrower: string | undefined;
+  maxRowCost: number;
+  chartWidth: number;
+  setTrackEl: (el: HTMLDivElement | null) => void;
+  onToggleToken: (tokenName: string) => void;
+  onToggleBorrower: (borrower: string) => void;
+  onTogglePair: (borrower: string, tokenName: string) => void;
+  onHover: (segment: HoveredSegment | null) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      {barRows.map((row, rowIndex) => {
+        const rowSelected =
+          groupBy === "token"
+            ? filterToken === row.rowKey && !filterBorrower
+            : filterBorrower === row.rowKey && !filterToken;
 
-  const [copied, setCopied] = useState(false);
-  const [installOpen, setInstallOpen] = useState(false);
-  const [expandedId, setExpandedId] = useState<number | null>(null);
+        const rowHeight = 22;
+        const gapPx = 2;
+        const totalScale = maxRowCost > 0 ? maxRowCost : 1;
+        const usableWidth = Math.max(1, chartWidth - 2);
+
+        // Compute pixel rectangles for each segment along the 0..maxRowCost axis
+        const segmentRects: Array<{
+          seg: BarSegment;
+          x: number;
+          w: number;
+          isLast: boolean;
+        }> = [];
+
+        let cursorX = 0;
+
+        for (let i = 0; i < row.segments.length; i++) {
+          const seg = row.segments[i];
+          const isLast = i === row.segments.length - 1;
+          const rawW = (seg.costUsd / totalScale) * usableWidth;
+          const w = seg.costUsd > 0 ? Math.max(3, rawW - (isLast ? 0 : gapPx)) : 0;
+
+          if (w > 0) {
+            segmentRects.push({ seg, x: cursorX, w, isLast });
+            cursorX += w + gapPx;
+          }
+        }
+
+        return (
+          <div
+            key={row.rowKey}
+            className="grid grid-cols-[6.5rem_minmax(0,1fr)_4.75rem] items-center gap-3 h-9"
+          >
+            <button
+              type="button"
+              title={row.rowTitle}
+              onClick={() =>
+                groupBy === "token" ? onToggleToken(row.rowKey) : onToggleBorrower(row.rowKey)
+              }
+              className={`text-left text-[13px] truncate transition-colors cursor-pointer ${
+                rowSelected
+                  ? "font-semibold text-sienna-600"
+                  : "font-medium text-sand-800 hover:text-sienna-600"
+              } ${FOCUS_RING}`}
+            >
+              {row.rowLabel}
+            </button>
+
+            <div
+              ref={rowIndex === 0 ? setTrackEl : undefined}
+              className="relative h-full flex items-center"
+            >
+              {/* Vertical hairline gridlines at 0%, 50%, 100% */}
+              <div
+                className="pointer-events-none absolute inset-y-0 left-0 w-px bg-sand-200"
+                aria-hidden="true"
+              />
+              <div
+                className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-sand-200/70"
+                aria-hidden="true"
+              />
+              <div
+                className="pointer-events-none absolute inset-y-0 right-0 w-px bg-sand-200/70"
+                aria-hidden="true"
+              />
+
+              <svg
+                width={chartWidth}
+                height={rowHeight}
+                viewBox={`0 0 ${chartWidth} ${rowHeight}`}
+                role="img"
+                aria-label={`${row.rowLabel} 총 ${formatMicroUsd(row.totalCostUsd)}`}
+                className="relative z-10 block w-full overflow-visible"
+              >
+                {segmentRects.map(({ seg, x, w, isLast }) => {
+                  const segSelected =
+                    filterBorrower === seg.borrower && filterToken === seg.tokenName;
+
+                  const dimmed =
+                    (filterBorrower !== undefined || filterToken !== undefined) &&
+                    !segSelected &&
+                    !rowSelected;
+
+                  const sharePct =
+                    row.totalCostUsd > 0 ? Math.round((seg.costUsd / row.totalCostUsd) * 100) : 0;
+
+                  return (
+                    <path
+                      key={seg.seriesKey}
+                      d={segmentPath(x, 1, w, rowHeight - 2, isLast)}
+                      fill={seg.color}
+                      opacity={dimmed ? 0.35 : 1}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${row.rowLabel} ${seg.seriesLabel} ${formatMicroUsd(seg.costUsd)} (${sharePct}%)`}
+                      className="cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-sienna-600"
+                      onMouseEnter={() =>
+                        onHover({
+                          rowLabel: row.rowLabel,
+                          seriesLabel: seg.seriesLabel,
+                          costUsd: seg.costUsd,
+                          sharePct,
+                          turnCount: seg.turnCount,
+                          leaseCount: seg.leaseCount,
+                        })
+                      }
+                      onMouseLeave={() => onHover(null)}
+                      onFocus={() =>
+                        onHover({
+                          rowLabel: row.rowLabel,
+                          seriesLabel: seg.seriesLabel,
+                          costUsd: seg.costUsd,
+                          sharePct,
+                          turnCount: seg.turnCount,
+                          leaseCount: seg.leaseCount,
+                        })
+                      }
+                      onBlur={() => onHover(null)}
+                      onClick={() => onTogglePair(seg.borrower, seg.tokenName)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onTogglePair(seg.borrower, seg.tokenName);
+                        }
+                      }}
+                    />
+                  );
+                })}
+              </svg>
+            </div>
+
+            <div
+              className="text-right text-[13px] font-medium tabular-nums text-sand-800 whitespace-nowrap"
+              title={formatMicroUsd(row.totalCostUsd)}
+            >
+              {formatHeroCost(row.totalCostUsd)}
+            </div>
+          </div>
+        );
+      })}
+
+      {/* X-axis tick row aligned directly under bar tracks */}
+      <div className="grid grid-cols-[6.5rem_minmax(0,1fr)_4.75rem] items-center gap-3 pt-1">
+        <span />
+        <div className="flex items-center justify-between text-[11px] tabular-nums text-sand-400">
+          <span>$0</span>
+          <span>{formatAxisCost(Math.round(maxRowCost / 2))}</span>
+          <span>{formatAxisCost(maxRowCost)}</span>
+        </div>
+        <span />
+      </div>
+    </div>
+  );
+});
+
+// hover·리사이즈 상태를 차트 영역 안에 가둬 마우스 이동이 상위 패널과 대여 이력 표를 다시 그리지 않게 한다.
+function LeaseBreakdownChart({
+  barRows,
+  legendItems,
+  maxRowCost,
+  groupBy,
+  filterToken,
+  filterBorrower,
+  onGroupByChange,
+  onToggleToken,
+  onToggleBorrower,
+  onTogglePair,
+}: {
+  barRows: BarRowData[];
+  legendItems: LegendItem[];
+  maxRowCost: number;
+  groupBy: LeasesSearch["groupBy"];
+  filterToken: string | undefined;
+  filterBorrower: string | undefined;
+  onGroupByChange: (next: LeasesSearch["groupBy"]) => void;
+  onToggleToken: (tokenName: string) => void;
+  onToggleBorrower: (borrower: string) => void;
+  onTogglePair: (borrower: string, tokenName: string) => void;
+}) {
   const [hovered, setHovered] = useState<HoveredSegment | null>(null);
   const [chartWidth, setChartWidth] = useState(640);
   const [trackEl, setTrackEl] = useState<HTMLDivElement | null>(null);
-
-  const queryClient = useQueryClient();
-  const summaryQuery = TokenLeaseService.useTokenLeaseSummary({ days });
-
-  const leasesQuery = TokenLeaseService.useTokenLeases("A", {
-    num: PAGE_SIZE,
-    page,
-    orderBy: "id-desc",
-    token_name: filterToken,
-    borrower: filterBorrower,
-  });
-
-  const summary = summaryQuery.data;
-  const activeCount = summary?.activeLeaseCount ?? 0;
-
-  // 진행 중 세션이 있을 때는 30초마다 자동으로 최신 사용량을 반영한다.
-  useEffect(() => {
-    if (activeCount <= 0) return;
-
-    const timer = window.setInterval(() => {
-      void queryClient.invalidateQueries({ queryKey: ["TokenLease"] });
-    }, 30_000);
-
-    return () => window.clearInterval(timer);
-  }, [activeCount, queryClient]);
 
   // SVG 막대 트랙의 실제 픽셀 폭을 추적해 2px 간격과 2px 끝단 라운드가 왜곡되지 않게 한다.
   useEffect(() => {
@@ -321,6 +503,116 @@ export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps
 
     return () => observer.disconnect();
   }, [trackEl]);
+
+  return (
+    <section aria-label="대여 비중 차트" className="py-6 border-b border-sand-200/80 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-[15px] font-semibold text-sand-900">
+            {groupBy === "token" ? "토큰별 대여 비중" : "사용자별 대여 비중"}
+          </h2>
+          <div
+            className="segmented-control inline-flex items-center"
+            role="group"
+            aria-label="집계 기준"
+          >
+            <button
+              type="button"
+              data-active={groupBy === "token"}
+              onClick={() => onGroupByChange("token")}
+              className={`h-7 px-2.5 rounded-[6px] text-xs font-medium text-sand-600 data-[active=true]:text-sand-900 transition-colors cursor-pointer ${FOCUS_RING}`}
+            >
+              토큰별
+            </button>
+            <button
+              type="button"
+              data-active={groupBy === "borrower"}
+              onClick={() => onGroupByChange("borrower")}
+              className={`h-7 px-2.5 rounded-[6px] text-xs font-medium text-sand-600 data-[active=true]:text-sand-900 transition-colors cursor-pointer ${FOCUS_RING}`}
+            >
+              사용자별
+            </button>
+          </div>
+        </div>
+
+        {/* Legend: swatches carry data color, text stays neutral ink */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          {legendItems.map((item) => (
+            <div key={item.key} className="inline-flex items-center gap-1.5 text-xs text-sand-700">
+              <span
+                className="size-2.5 rounded-[2px] shrink-0"
+                style={{ backgroundColor: item.color }}
+                aria-hidden="true"
+              />
+              <span>{item.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Interactive readout — fixed min-height prevents layout shift */}
+      <div className="min-h-[18px] text-xs text-sand-500 tabular-nums">
+        {hovered ? (
+          <span className="text-sand-800">
+            {hovered.rowLabel} / {hovered.seriesLabel}:{" "}
+            <strong className="font-medium">{formatMicroUsd(hovered.costUsd)}</strong> (
+            {hovered.sharePct}%, {formatNum(hovered.turnCount)}턴, {hovered.leaseCount}회)
+          </span>
+        ) : (
+          <span>0 기준 절대 비용 비교. 막대나 이름을 클릭하면 아래 이력이 필터링됩니다.</span>
+        )}
+      </div>
+
+      <LeaseBarRows
+        barRows={barRows}
+        groupBy={groupBy}
+        filterToken={filterToken}
+        filterBorrower={filterBorrower}
+        maxRowCost={maxRowCost}
+        chartWidth={chartWidth}
+        setTrackEl={setTrackEl}
+        onToggleToken={onToggleToken}
+        onToggleBorrower={onToggleBorrower}
+        onTogglePair={onTogglePair}
+        onHover={setHovered}
+      />
+    </section>
+  );
+}
+
+interface TokenLeasePanelProps {
+  search: LeasesSearch;
+  onSearchChange: (next: LeasesSearch) => void;
+}
+
+export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps) {
+  const { days, groupBy, token: filterToken, borrower: filterBorrower, page } = search;
+
+  const [copied, setCopied] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  const queryClient = useQueryClient();
+
+  // 진행 중 세션이 있을 때는 30초마다 자동으로 최신 사용량을 반영한다(백그라운드 탭에서는 TanStack Query 가 자동 정지).
+  const summaryQuery = useQuery({
+    ...TokenLeaseService.getTokenLeaseSummaryQueryOptions({ days }),
+    refetchInterval: (query) => ((query.state.data?.activeLeaseCount ?? 0) > 0 ? 30_000 : false),
+  });
+
+  const summary = summaryQuery.data;
+  const activeCount = summary?.activeLeaseCount ?? 0;
+
+  const leasesQuery = useQuery({
+    ...TokenLeaseService.getTokenLeasesQueryOptions("A", {
+      num: PAGE_SIZE,
+      page,
+      orderBy: "id-desc",
+      token_name: filterToken,
+      borrower: filterBorrower,
+    }),
+    refetchInterval: activeCount > 0 ? 30_000 : false,
+  });
 
   const origin =
     typeof window !== "undefined" ? window.location.origin : "https://qgrid.cartanova.ai";
@@ -341,43 +633,55 @@ export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps
     void queryClient.invalidateQueries({ queryKey: ["TokenLease"] });
   };
 
-  const updateSearch = (patch: Partial<LeasesSearch>) => {
-    onSearchChange({
-      ...search,
-      ...patch,
-    });
-  };
+  const updateSearch = useCallback(
+    (patch: Partial<LeasesSearch>) => {
+      onSearchChange({
+        ...search,
+        ...patch,
+      });
+    },
+    [onSearchChange, search],
+  );
 
-  const toggleTokenFilter = (tokenName: string) => {
-    updateSearch({
-      page: 1,
-      borrower: undefined,
-      token: filterToken === tokenName && !filterBorrower ? undefined : tokenName,
-    });
-  };
+  const toggleTokenFilter = useCallback(
+    (tokenName: string) => {
+      updateSearch({
+        page: 1,
+        borrower: undefined,
+        token: filterToken === tokenName && !filterBorrower ? undefined : tokenName,
+      });
+    },
+    [filterBorrower, filterToken, updateSearch],
+  );
 
-  const toggleBorrowerFilter = (borrower: string) => {
-    updateSearch({
-      page: 1,
-      token: undefined,
-      borrower: filterBorrower === borrower && !filterToken ? undefined : borrower,
-    });
-  };
+  const toggleBorrowerFilter = useCallback(
+    (borrower: string) => {
+      updateSearch({
+        page: 1,
+        token: undefined,
+        borrower: filterBorrower === borrower && !filterToken ? undefined : borrower,
+      });
+    },
+    [filterBorrower, filterToken, updateSearch],
+  );
 
-  const togglePairFilter = (borrower: string, tokenName: string) => {
-    if (filterBorrower === borrower && filterToken === tokenName) {
-      updateSearch({ page: 1, borrower: undefined, token: undefined });
-    } else {
-      updateSearch({ page: 1, borrower, token: tokenName });
-    }
-  };
+  const togglePairFilter = useCallback(
+    (borrower: string, tokenName: string) => {
+      if (filterBorrower === borrower && filterToken === tokenName) {
+        updateSearch({ page: 1, borrower: undefined, token: undefined });
+      } else {
+        updateSearch({ page: 1, borrower, token: tokenName });
+      }
+    },
+    [filterBorrower, filterToken, updateSearch],
+  );
 
   const clearFilters = () => {
     updateSearch({ page: 1, borrower: undefined, token: undefined });
   };
 
   // Stacked horizontal bar 데이터 계산 (토큰별 또는 사용자별)
-  const { barRows, legendItems, maxRowCost, totalTurns } = (() => {
+  const { barRows, legendItems, maxRowCost, totalTurns } = useMemo(() => {
     const pairs = summary?.pairs ?? [];
     const seriesTotals = new Map<string, { label: string; cost: number }>();
     let turns = 0;
@@ -397,7 +701,7 @@ export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps
 
     const sortedSeries = [...seriesTotals.entries()].toSorted((a, b) => b[1].cost - a[1].cost);
     const colorMap = new Map<string, string>();
-    const legend: Array<{ key: string; label: string; color: string; costUsd: number }> = [];
+    const legend: LegendItem[] = [];
 
     sortedSeries.forEach(([key, info], index) => {
       const color = SERIES_COLORS[Math.min(index, SERIES_COLORS.length - 1)];
@@ -457,7 +761,7 @@ export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps
       maxRowCost: maxCost,
       totalTurns: turns,
     };
-  })();
+  }, [summary?.pairs, groupBy]);
 
   const isLoading = summaryQuery.isLoading && leasesQuery.isLoading;
   const isError = summaryQuery.isError || leasesQuery.isError;
@@ -700,234 +1004,18 @@ export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps
           </section>
 
           {/* Band 2: Supporting Chart — Inline SVG Stacked Horizontal Bars */}
-          <section
-            aria-label="대여 비중 차트"
-            className="py-6 border-b border-sand-200/80 space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <h2 className="text-[15px] font-semibold text-sand-900">
-                  {groupBy === "token" ? "토큰별 대여 비중" : "사용자별 대여 비중"}
-                </h2>
-                <div
-                  className="segmented-control inline-flex items-center"
-                  role="group"
-                  aria-label="집계 기준"
-                >
-                  <button
-                    type="button"
-                    data-active={groupBy === "token"}
-                    onClick={() => updateSearch({ groupBy: "token" })}
-                    className={`h-7 px-2.5 rounded-[6px] text-xs font-medium text-sand-600 data-[active=true]:text-sand-900 transition-colors cursor-pointer ${FOCUS_RING}`}
-                  >
-                    토큰별
-                  </button>
-                  <button
-                    type="button"
-                    data-active={groupBy === "borrower"}
-                    onClick={() => updateSearch({ groupBy: "borrower" })}
-                    className={`h-7 px-2.5 rounded-[6px] text-xs font-medium text-sand-600 data-[active=true]:text-sand-900 transition-colors cursor-pointer ${FOCUS_RING}`}
-                  >
-                    사용자별
-                  </button>
-                </div>
-              </div>
-
-              {/* Legend: swatches carry data color, text stays neutral ink */}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                {legendItems.map((item) => (
-                  <div
-                    key={item.key}
-                    className="inline-flex items-center gap-1.5 text-xs text-sand-700"
-                  >
-                    <span
-                      className="size-2.5 rounded-[2px] shrink-0"
-                      style={{ backgroundColor: item.color }}
-                      aria-hidden="true"
-                    />
-                    <span>{item.label}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Interactive readout — fixed min-height prevents layout shift */}
-            <div className="min-h-[18px] text-xs text-sand-500 tabular-nums">
-              {hovered ? (
-                <span className="text-sand-800">
-                  {hovered.rowLabel} / {hovered.seriesLabel}:{" "}
-                  <strong className="font-medium">{formatMicroUsd(hovered.costUsd)}</strong> (
-                  {hovered.sharePct}%, {formatNum(hovered.turnCount)}턴, {hovered.leaseCount}회)
-                </span>
-              ) : (
-                <span>0 기준 절대 비용 비교. 막대나 이름을 클릭하면 아래 이력이 필터링됩니다.</span>
-              )}
-            </div>
-
-            {/* Chart rows with shared 0-baseline hairline vertical grid */}
-            <div className="space-y-1">
-              {barRows.map((row, rowIndex) => {
-                const rowSelected =
-                  groupBy === "token"
-                    ? filterToken === row.rowKey && !filterBorrower
-                    : filterBorrower === row.rowKey && !filterToken;
-
-                const rowHeight = 22;
-                const gapPx = 2;
-                const totalScale = maxRowCost > 0 ? maxRowCost : 1;
-                const usableWidth = Math.max(1, chartWidth - 2);
-
-                // Compute pixel rectangles for each segment along the 0..maxRowCost axis
-                const segmentRects: Array<{
-                  seg: BarSegment;
-                  x: number;
-                  w: number;
-                  isLast: boolean;
-                }> = [];
-
-                let cursorX = 0;
-
-                for (let i = 0; i < row.segments.length; i++) {
-                  const seg = row.segments[i];
-                  const isLast = i === row.segments.length - 1;
-                  const rawW = (seg.costUsd / totalScale) * usableWidth;
-                  const w = seg.costUsd > 0 ? Math.max(3, rawW - (isLast ? 0 : gapPx)) : 0;
-
-                  if (w > 0) {
-                    segmentRects.push({ seg, x: cursorX, w, isLast });
-                    cursorX += w + gapPx;
-                  }
-                }
-
-                return (
-                  <div
-                    key={row.rowKey}
-                    className="grid grid-cols-[6.5rem_minmax(0,1fr)_4.75rem] items-center gap-3 h-9"
-                  >
-                    <button
-                      type="button"
-                      title={row.rowTitle}
-                      onClick={() =>
-                        groupBy === "token"
-                          ? toggleTokenFilter(row.rowKey)
-                          : toggleBorrowerFilter(row.rowKey)
-                      }
-                      className={`text-left text-[13px] truncate transition-colors cursor-pointer ${
-                        rowSelected
-                          ? "font-semibold text-sienna-600"
-                          : "font-medium text-sand-800 hover:text-sienna-600"
-                      } ${FOCUS_RING}`}
-                    >
-                      {row.rowLabel}
-                    </button>
-
-                    <div
-                      ref={rowIndex === 0 ? setTrackEl : undefined}
-                      className="relative h-full flex items-center"
-                    >
-                      {/* Vertical hairline gridlines at 0%, 50%, 100% */}
-                      <div
-                        className="pointer-events-none absolute inset-y-0 left-0 w-px bg-sand-200"
-                        aria-hidden="true"
-                      />
-                      <div
-                        className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-sand-200/70"
-                        aria-hidden="true"
-                      />
-                      <div
-                        className="pointer-events-none absolute inset-y-0 right-0 w-px bg-sand-200/70"
-                        aria-hidden="true"
-                      />
-
-                      <svg
-                        width={chartWidth}
-                        height={rowHeight}
-                        viewBox={`0 0 ${chartWidth} ${rowHeight}`}
-                        role="img"
-                        aria-label={`${row.rowLabel} 총 ${formatMicroUsd(row.totalCostUsd)}`}
-                        className="relative z-10 block w-full overflow-visible"
-                      >
-                        {segmentRects.map(({ seg, x, w, isLast }) => {
-                          const segSelected =
-                            filterBorrower === seg.borrower && filterToken === seg.tokenName;
-
-                          const dimmed =
-                            (filterBorrower !== undefined || filterToken !== undefined) &&
-                            !segSelected &&
-                            !rowSelected;
-
-                          const sharePct =
-                            row.totalCostUsd > 0
-                              ? Math.round((seg.costUsd / row.totalCostUsd) * 100)
-                              : 0;
-
-                          return (
-                            <path
-                              key={seg.seriesKey}
-                              d={segmentPath(x, 1, w, rowHeight - 2, isLast)}
-                              fill={seg.color}
-                              opacity={dimmed ? 0.35 : 1}
-                              role="button"
-                              tabIndex={0}
-                              aria-label={`${row.rowLabel} ${seg.seriesLabel} ${formatMicroUsd(seg.costUsd)} (${sharePct}%)`}
-                              className="cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-sienna-600"
-                              onMouseEnter={() =>
-                                setHovered({
-                                  rowLabel: row.rowLabel,
-                                  seriesLabel: seg.seriesLabel,
-                                  costUsd: seg.costUsd,
-                                  sharePct,
-                                  turnCount: seg.turnCount,
-                                  leaseCount: seg.leaseCount,
-                                })
-                              }
-                              onMouseLeave={() => setHovered(null)}
-                              onFocus={() =>
-                                setHovered({
-                                  rowLabel: row.rowLabel,
-                                  seriesLabel: seg.seriesLabel,
-                                  costUsd: seg.costUsd,
-                                  sharePct,
-                                  turnCount: seg.turnCount,
-                                  leaseCount: seg.leaseCount,
-                                })
-                              }
-                              onBlur={() => setHovered(null)}
-                              onClick={() => togglePairFilter(seg.borrower, seg.tokenName)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  togglePairFilter(seg.borrower, seg.tokenName);
-                                }
-                              }}
-                            />
-                          );
-                        })}
-                      </svg>
-                    </div>
-
-                    <div
-                      className="text-right text-[13px] font-medium tabular-nums text-sand-800 whitespace-nowrap"
-                      title={formatMicroUsd(row.totalCostUsd)}
-                    >
-                      {formatHeroCost(row.totalCostUsd)}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {/* X-axis tick row aligned directly under bar tracks */}
-              <div className="grid grid-cols-[6.5rem_minmax(0,1fr)_4.75rem] items-center gap-3 pt-1">
-                <span />
-                <div className="flex items-center justify-between text-[11px] tabular-nums text-sand-400">
-                  <span>$0</span>
-                  <span>{formatAxisCost(Math.round(maxRowCost / 2))}</span>
-                  <span>{formatAxisCost(maxRowCost)}</span>
-                </div>
-                <span />
-              </div>
-            </div>
-          </section>
+          <LeaseBreakdownChart
+            barRows={barRows}
+            legendItems={legendItems}
+            maxRowCost={maxRowCost}
+            groupBy={groupBy}
+            filterToken={filterToken}
+            filterBorrower={filterBorrower}
+            onGroupByChange={(next) => updateSearch({ groupBy: next })}
+            onToggleToken={toggleTokenFilter}
+            onToggleBorrower={toggleBorrowerFilter}
+            onTogglePair={togglePairFilter}
+          />
 
           {/* Band 3: The Ledger — Horizontal-Rule Table */}
           <section aria-label="대여 이력" className="pt-6 space-y-3">

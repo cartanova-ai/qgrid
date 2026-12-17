@@ -2,6 +2,21 @@ import { useEffect, useRef, useState } from "react";
 
 export type TimedWord = { text: string; start: number; end: number };
 
+function findActiveWordIndex(words: TimedWord[] | undefined, time: number, hint: number): number {
+  if (!words || words.length === 0 || time < 0) return -1;
+
+  if (hint >= 0 && hint < words.length) {
+    const current = words[hint];
+
+    if (time >= current.start && time < current.end) return hint;
+    const next = words[hint + 1];
+
+    if (next && time >= next.start && time < next.end) return hint + 1;
+  }
+
+  return words.findIndex((word) => time >= word.start && time < word.end);
+}
+
 /**
  * Audio player with the timed words under it; the word being spoken is highlighted. The current
  * time is read every animation frame while playing, since timeupdate fires only about 4 times a
@@ -21,14 +36,39 @@ export function TimedPlayer({
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const frame = useRef(0);
-  const [time, setTime] = useState(-1);
+  const wordsRef = useRef(words);
+  const activeIndexRef = useRef(-1);
+  const [activeWordIndex, setActiveWordIndex] = useState(-1);
 
-  const tick = () => {
-    setTime(audioRef.current?.currentTime ?? -1);
-    frame.current = requestAnimationFrame(tick);
+  useEffect(() => {
+    wordsRef.current = words;
+
+    if (!words || words.length === 0) {
+      cancelAnimationFrame(frame.current);
+      activeIndexRef.current = -1;
+    }
+  }, [words]);
+
+  const highlightedWordIndex = words && words.length > 0 ? activeWordIndex : -1;
+
+  const syncWordIndex = (time: number) => {
+    const next = findActiveWordIndex(wordsRef.current, time, activeIndexRef.current);
+
+    if (next !== activeIndexRef.current) {
+      activeIndexRef.current = next;
+      setActiveWordIndex(next);
+    }
   };
 
   const stop = () => cancelAnimationFrame(frame.current);
+
+  const tick = () => {
+    const currentWords = wordsRef.current;
+
+    if (!currentWords || currentWords.length === 0) return;
+    syncWordIndex(audioRef.current?.currentTime ?? -1);
+    frame.current = requestAnimationFrame(tick);
+  };
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
@@ -43,14 +83,23 @@ export function TimedPlayer({
         className={className}
         onPlay={() => {
           stop();
-          tick();
+
+          if (wordsRef.current && wordsRef.current.length > 0) tick();
         }}
         onPause={stop}
         // Fallback when animation frames are throttled (hidden tab or webview).
-        onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+        onTimeUpdate={(e) => {
+          if (wordsRef.current && wordsRef.current.length > 0) {
+            syncWordIndex(e.currentTarget.currentTime);
+          }
+        }}
         onEnded={() => {
           stop();
-          setTime(-1);
+
+          if (activeIndexRef.current !== -1) {
+            activeIndexRef.current = -1;
+            setActiveWordIndex(-1);
+          }
         }}
       />
       {words && words.length > 0 && (
@@ -65,12 +114,13 @@ export function TimedPlayer({
 
                 if (!audio) return;
                 audio.currentTime = word.start;
-                setTime(word.start);
+                activeIndexRef.current = i;
+                setActiveWordIndex(i);
                 void audio.play();
               }}
               title={`${word.start.toFixed(2)}–${word.end.toFixed(2)}s · play from here`}
               className={`rounded px-1 transition-colors duration-75 ${
-                time >= word.start && time < word.end
+                highlightedWordIndex === i
                   ? "bg-sienna-500 text-white"
                   : "text-sand-700 hover:bg-sand-100"
               }`}

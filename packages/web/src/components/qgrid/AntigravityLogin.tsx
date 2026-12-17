@@ -1,4 +1,3 @@
-import { Input } from "@sonamu-kit/react-components/components";
 import { useEffect, useRef, useState } from "react";
 
 import { type AntigravityRegisterResult } from "@/services/qgrid/qgrid.types";
@@ -49,14 +48,13 @@ export function AntigravityLoginPanel(props: AntigravityLoginPanelProps) {
             페이지 주소 전체를 붙여넣고 연결을 누르세요. 10분 안에 마쳐야 합니다.
           </p>
           <div className="flex items-center gap-1.5">
-            <Input
+            <input
+              type="text"
               value={props.code}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                props.onCodeChange(e.target.value)
-              }
+              onChange={(e) => props.onCodeChange(e.target.value)}
               placeholder="4/0A... 또는 https://antigravity.google/oauth-callback?..."
               autoComplete="off"
-              className="flex-1 min-w-0 border border-sand-200 rounded-md px-2 py-1 text-[11px] font-mono text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-google-300"
+              className="flex-1 h-9 min-w-0 border border-sand-200 rounded-md px-2 py-1 text-[11px] font-mono text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-google-300"
             />
             <button
               type="button"

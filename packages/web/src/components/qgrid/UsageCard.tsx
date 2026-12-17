@@ -8,7 +8,6 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, rectSortingStrategy, arrayMove } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Input } from "@sonamu-kit/react-components/components";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import GaugeIcon from "~icons/lucide/gauge";
@@ -16,7 +15,6 @@ import GripVerticalIcon from "~icons/lucide/grip-vertical";
 
 import { formatUsd } from "@/lib/cost";
 import { type AntigravityStatusResponse } from "@/services/qgrid/qgrid.types";
-import { type RequestLogListParams } from "@/services/request-log/request-log.types";
 import { QgridService, TokenService } from "@/services/services.generated";
 import { type TokenSubsetMapping } from "@/services/sonamu.generated";
 import { useUpdateTokenMutation } from "@/services/token/use-update-token-mutation";
@@ -253,7 +251,8 @@ function AntigravityReconnectButton({ token, label }: { token: Token; label: str
       await mutation.mutateAsync({ tokenId: token.id });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["Token"] }),
-        queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
+        queryClient.invalidateQueries({ queryKey: ["Qgrid", "antigravityStatus"] }),
+        queryClient.invalidateQueries({ queryKey: ["Qgrid", "usage", token.id] }),
       ]);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -315,7 +314,11 @@ function loginCommandOf(token: Token, status: AntigravityStatusResponse | undefi
 function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme }) {
   const queryClient = useQueryClient();
   const status = QgridService.useAntigravityStatus();
-  const usage = QgridService.useUsage(token.id, { enabled: token.active });
+
+  const usage = QgridService.useUsage(token.id, {
+    enabled: token.active && !token.reauth_required,
+  });
+
   const s = status.data;
   const problem = antigravityProblem(token, s);
   const loginCommand = token.reauth_required ? loginCommandOf(token, s) : null;
@@ -372,7 +375,8 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
               onConnected={async () => {
                 await Promise.all([
                   queryClient.invalidateQueries({ queryKey: ["Token"] }),
-                  queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
+                  queryClient.invalidateQueries({ queryKey: ["Qgrid", "antigravityStatus"] }),
+                  queryClient.invalidateQueries({ queryKey: ["Qgrid", "usage", token.id] }),
                 ]);
               }}
             />
@@ -392,7 +396,11 @@ function AntigravityUsage({ token, theme }: { token: Token; theme: ProviderTheme
 
 function TokenUsage({ token, theme }: { token: Token; theme: ProviderTheme }) {
   const queryClient = useQueryClient();
-  const { data, isLoading, dataUpdatedAt } = QgridService.useUsage(token.id);
+
+  const { data, isLoading, dataUpdatedAt } = QgridService.useUsage(token.id, {
+    enabled: !token.reauth_required && token.active,
+  });
+
   // A usage refresh can confirm expiry after the parent loaded its token list.
   // Re-read persisted state once per failed lookup, without interpreting error text.
   const failedLookupAt = data?.error ? dataUpdatedAt : undefined;
@@ -406,6 +414,17 @@ function TokenUsage({ token, theme }: { token: Token; theme: ProviderTheme }) {
       <div className="py-1">
         <p className="text-[11px] text-amber-600">Session expired</p>
         <p className="text-[10px] text-sand-400 mt-0.5">Please re-login via OAuth</p>
+      </div>
+    );
+  }
+
+  if (!token.active) {
+    const tier = "authMode" in token.credentials ? token.credentials.subscriptionTier : undefined;
+
+    return (
+      <div className="space-y-1.5 py-1">
+        {tier && <UsageStateNotes usage={{ tier }} />}
+        <p className="text-[11px] text-sand-400">Inactive — 이 토큰으로 요청을 보내지 않습니다.</p>
       </div>
     );
   }
@@ -541,10 +560,7 @@ function ThresholdControl({ token }: { token: Token }) {
       id: token.id,
       quotaThreshold: validation.value,
     });
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["Token"] }),
-      queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
-    ]);
+    await queryClient.invalidateQueries({ queryKey: ["Token"] });
     close();
   };
 
@@ -584,10 +600,11 @@ function ThresholdControl({ token }: { token: Token }) {
               >
                 −
               </button>
-              <Input
+              <input
                 id={`threshold-${token.id}`}
+                type="text"
                 value={value}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)}
+                onChange={(e) => setValue(e.target.value)}
                 inputMode="numeric"
                 className={`h-9 w-14 border rounded-md text-center text-sm text-sand-900 bg-white tabular-nums focus:outline-none ${
                   validation.ok
@@ -687,10 +704,7 @@ function WeightControl({ token }: { token: Token }) {
       id: token.id,
       weight: validation.value,
     });
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["Token"] }),
-      queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
-    ]);
+    await queryClient.invalidateQueries({ queryKey: ["Token"] });
     close();
   };
 
@@ -723,15 +737,16 @@ function WeightControl({ token }: { token: Token }) {
               >
                 −
               </button>
-              <Input
+              <input
                 id={`weight-${token.id}`}
+                type="text"
                 value={value}
-                onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                  setValue(event.target.value)
-                }
+                onChange={(event) => setValue(event.target.value)}
                 inputMode="numeric"
-                className={`h-9 w-16 border rounded-md text-center text-sm tabular-nums ${
-                  validation.ok ? "border-sand-200" : "border-red-300"
+                className={`h-9 w-16 border rounded-md text-center text-sm text-sand-900 bg-white tabular-nums focus:outline-none ${
+                  validation.ok
+                    ? "border-sand-200 focus:border-sienna-300"
+                    : "border-red-300 focus:border-red-400"
                 }`}
               />
               <button
@@ -830,21 +845,13 @@ function ReloginButton({ token }: { token: Token }) {
   );
 }
 
-function SortableTokenCard({ token }: { token: Token }) {
+function SortableTokenCard({ token, costUsd }: { token: Token; costUsd: number }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: String(token.id),
     transition: {
       duration: 200,
       easing: "ease",
     },
-  });
-
-  const totalCostParams: RequestLogListParams = { num: 0, page: 1 };
-
-  if (token.name) totalCostParams.token_name = token.name;
-
-  const { data: costData } = QgridService.useTotalCost(totalCostParams, {
-    enabled: !!token.name,
   });
 
   const theme = getProviderTheme(token.provider);
@@ -884,7 +891,7 @@ function SortableTokenCard({ token }: { token: Token }) {
             </span>
           </div>
           <span className={`text-[11px] tabular-nums font-medium shrink-0 ${theme.cost}`}>
-            {formatUsd(costData?.usd ?? 0)}
+            {formatUsd(costUsd)}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1 mb-2">
@@ -946,8 +953,15 @@ const PROVIDER_FILTER_LABELS: Record<ProviderFilter, string> = {
   antigravity: "Antigravity",
 };
 
+const TOKENS_LIST_PARAMS = {
+  orderBy: "ord-asc" as const,
+  num: 0,
+  queryMode: "list" as const,
+};
+
 export function UsageCard() {
-  const { data, isLoading } = TokenService.useTokens("A", { orderBy: "ord-asc" });
+  const { data, isLoading } = TokenService.useTokens("A", TOKENS_LIST_PARAMS);
+  const { data: costsByToken } = QgridService.useTotalCostByToken();
   const queryClient = useQueryClient();
   const reorderMutation = TokenService.useReorderMutation();
 
@@ -978,9 +992,7 @@ export function UsageCard() {
     const reordered = arrayMove(localTokens, oldIndex, newIndex);
     setReorder({ from: serverTokens, tokens: reordered });
 
-    const queryKey = TokenService.getTokensQueryOptions("A", {
-      orderBy: "ord-asc" as const,
-    }).queryKey;
+    const queryKey = TokenService.getTokensQueryOptions("A", TOKENS_LIST_PARAMS).queryKey;
 
     const prev = queryClient.getQueryData(queryKey);
 
@@ -996,10 +1008,7 @@ export function UsageCard() {
           setReorder(null);
         },
         onSettled: () => {
-          Promise.all([
-            queryClient.invalidateQueries({ queryKey: ["Token"] }),
-            queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
-          ]);
+          void queryClient.invalidateQueries({ queryKey: ["Token"] });
         },
       },
     );
@@ -1062,7 +1071,11 @@ export function UsageCard() {
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {filteredTokens.map((token) => (
-                <SortableTokenCard key={token.id} token={token} />
+                <SortableTokenCard
+                  key={token.id}
+                  token={token}
+                  costUsd={token.name ? (costsByToken?.byToken[token.name]?.usd ?? 0) : 0}
+                />
               ))}
             </div>
           </SortableContext>

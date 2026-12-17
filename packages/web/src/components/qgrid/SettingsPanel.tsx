@@ -317,7 +317,13 @@ function SettingRow({ item, disabled = false }: { item: SettingItem; disabled?: 
 function KeepaliveTokenSettings({ runnerEnabled }: { runnerEnabled: boolean }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const tokensQuery = TokenService.useTokens("A", { orderBy: "ord-asc", num: 100 });
+
+  const tokensQuery = TokenService.useTokens("A", {
+    orderBy: "ord-asc",
+    num: 0,
+    queryMode: "list",
+  });
+
   const updateMutation = useUpdateTokenMutation();
 
   const anthropicTokens = (tokensQuery.data?.rows ?? []).filter(
