@@ -24,21 +24,22 @@ describe("request-log provider inference", () => {
   });
 
   it("groups grok rows under their own provider in recent stats", async () => {
-    const rows = [
-      { requested_model_name: "grok/grok-4.7", status: "succeeded", input_tokens: 10, cache_read_tokens: 4 },
-      { requested_model_name: "grok/grok-imagine-image-quality", status: "error", input_tokens: 0, cache_read_tokens: 0 },
-      { requested_model_name: "openai/gpt-6-sol", status: "succeeded", input_tokens: 5, cache_read_tokens: 0 },
-    ];
-    const chain = { select: vi.fn(() => chain), where: vi.fn(async () => rows) };
+    const raw = vi.fn(async () => ({
+      rows: [
+        { prefix: "grok", requests: "2", errors: "1", input_tokens: "10", cache_read_tokens: "4" },
+        { prefix: "openai", requests: "1", errors: "0", input_tokens: "5", cache_read_tokens: "0" },
+      ],
+    }));
     vi.spyOn(
-      RequestLogModel as unknown as { getPuri: () => { from: () => typeof chain } },
+      RequestLogModel as unknown as { getPuri: () => { knex: { raw: typeof raw } } },
       "getPuri",
-    ).mockReturnValue({ from: () => chain });
+    ).mockReturnValue({ knex: { raw } });
 
     await expect(RequestLogModel.providerStatsSince(new Date(0))).resolves.toEqual([
       { provider: "grok", requests: 2, errors: 1, inputTokens: 10, cacheReadTokens: 4 },
       { provider: "openai", requests: 1, errors: 0, inputTokens: 5, cacheReadTokens: 0 },
     ]);
+    expect(raw).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -110,22 +111,21 @@ describe("RequestLogModel TTFT", () => {
   });
 
   it("stores server-derived ttft_ms during finishRun", async () => {
-    const ubRegister = vi.fn();
-    const transaction = vi.fn(async (cb: (trx: { ubUpsert: () => Promise<number[]> }) => void) =>
-      cb({ ubUpsert: vi.fn(async () => [7]) }),
-    );
+    const updateChain = { where: vi.fn(), update: vi.fn(async () => 1) };
+    updateChain.where.mockReturnValue(updateChain);
+    const from = vi.fn(() => updateChain);
     vi.spyOn(RequestLogModel, "firstGenerateStepTtft").mockResolvedValue(55);
     vi.spyOn(
-      RequestLogModel as unknown as { getPuri: () => { ubRegister: typeof ubRegister; transaction: typeof transaction } },
+      RequestLogModel as unknown as { getPuri: () => { from: typeof from } },
       "getPuri",
-    ).mockReturnValue({ ubRegister, transaction });
+    ).mockReturnValue({ from });
 
     await RequestLogModel.finishRun(7, { status: "error", error_message: "boom" });
 
-    expect(ubRegister).toHaveBeenCalledWith(
-      "request_logs",
+    expect(from).toHaveBeenCalledWith("request_logs");
+    expect(updateChain.where).toHaveBeenCalledWith("id", 7);
+    expect(updateChain.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        id: 7,
         status: "error",
         error_message: "boom",
         ttft_ms: 55,
@@ -134,41 +134,39 @@ describe("RequestLogModel TTFT", () => {
   });
 
   it("stores zero during finishRun when no generate step has ttft", async () => {
-    const ubRegister = vi.fn();
-    const transaction = vi.fn(async (cb: (trx: { ubUpsert: () => Promise<number[]> }) => void) =>
-      cb({ ubUpsert: vi.fn(async () => [7]) }),
-    );
+    const updateChain = { where: vi.fn(), update: vi.fn(async () => 1) };
+    updateChain.where.mockReturnValue(updateChain);
+    const from = vi.fn(() => updateChain);
     vi.spyOn(RequestLogModel, "firstGenerateStepTtft").mockResolvedValue(null);
     vi.spyOn(
-      RequestLogModel as unknown as { getPuri: () => { ubRegister: typeof ubRegister; transaction: typeof transaction } },
+      RequestLogModel as unknown as { getPuri: () => { from: typeof from } },
       "getPuri",
-    ).mockReturnValue({ ubRegister, transaction });
+    ).mockReturnValue({ from });
 
     await RequestLogModel.finishRun(7, { status: "error", error_message: "boom" });
 
-    expect(ubRegister).toHaveBeenCalledWith(
-      "request_logs",
+    expect(updateChain.where).toHaveBeenCalledWith("id", 7);
+    expect(updateChain.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        id: 7,
         ttft_ms: 0,
       }),
     );
   });
 
   it("prefers an explicit ttft_ms for runs without generate steps", async () => {
-    const ubRegister = vi.fn();
-    const transaction = vi.fn(async (cb: (trx: { ubUpsert: () => Promise<number[]> }) => void) =>
-      cb({ ubUpsert: vi.fn(async () => [7]) }),
-    );
+    const updateChain = { where: vi.fn(), update: vi.fn(async () => 1) };
+    updateChain.where.mockReturnValue(updateChain);
+    const from = vi.fn(() => updateChain);
     const derived = vi.spyOn(RequestLogModel, "firstGenerateStepTtft").mockResolvedValue(55);
     vi.spyOn(
-      RequestLogModel as unknown as { getPuri: () => { ubRegister: typeof ubRegister; transaction: typeof transaction } },
+      RequestLogModel as unknown as { getPuri: () => { from: typeof from } },
       "getPuri",
-    ).mockReturnValue({ ubRegister, transaction });
+    ).mockReturnValue({ from });
 
     await RequestLogModel.finishRun(7, { status: "error", error_message: "boom", ttft_ms: 240 });
 
-    expect(ubRegister).toHaveBeenCalledWith("request_logs", expect.objectContaining({ id: 7, ttft_ms: 240 }));
+    expect(updateChain.where).toHaveBeenCalledWith("id", 7);
+    expect(updateChain.update).toHaveBeenCalledWith(expect.objectContaining({ ttft_ms: 240 }));
     expect(derived).not.toHaveBeenCalled();
   });
 });
@@ -489,6 +487,8 @@ describe("RequestLogModel run lifecycle", () => {
       .mockReturnValueOnce(aggregateChain)
       .mockResolvedValueOnce([
         {
+          id: 1,
+          step_index: 0,
           input_tokens: 10,
           output_tokens: 2,
           cache_read_tokens: 3,
@@ -496,21 +496,12 @@ describe("RequestLogModel run lifecycle", () => {
           cache_creation_5m_tokens: 1,
           cache_creation_1h_tokens: 3,
           duration_ms: 90,
+          ttft_ms: 15,
           fallback_count: 1,
           cost_usd: 250,
           cost_source: "provider",
         },
       ]);
-
-    const ttftChain = {
-      select: vi.fn(),
-      where: vi.fn(),
-      orderBy: vi.fn(),
-      first: vi.fn(async () => ({ ttft_ms: 15 })),
-    };
-    ttftChain.select.mockReturnValue(ttftChain);
-    ttftChain.where.mockReturnValue(ttftChain);
-    ttftChain.orderBy.mockReturnValue(ttftChain);
 
     const updateChain = {
       where: vi.fn(),
@@ -522,7 +513,6 @@ describe("RequestLogModel run lifecycle", () => {
       .fn()
       .mockReturnValueOnce(unresolvedChain)
       .mockReturnValueOnce(aggregateChain)
-      .mockReturnValueOnce(ttftChain)
       .mockReturnValueOnce(updateChain);
     const raw = vi.fn(async () => ({ rows: [{ acquired: true }] }));
     const transaction = mockTransactionalWritePuri({ knex: { raw }, from });
@@ -588,12 +578,6 @@ describe("RequestLogModel run lifecycle", () => {
     runChain.select.mockReturnValue(runChain);
     runChain.where.mockReturnValue(runChain);
 
-    const toolChain = {
-      where: vi.fn(),
-      update: vi.fn(async () => 1),
-    };
-    toolChain.where.mockReturnValue(toolChain);
-
     const maxChain = {
       select: vi.fn(),
       where: vi.fn(),
@@ -602,12 +586,7 @@ describe("RequestLogModel run lifecycle", () => {
     maxChain.select.mockReturnValue(maxChain);
     maxChain.where.mockReturnValue(maxChain);
 
-    const from = vi
-      .fn()
-      .mockReturnValueOnce(runChain)
-      .mockReturnValueOnce(toolChain)
-      .mockReturnValueOnce(toolChain)
-      .mockReturnValueOnce(maxChain);
+    const from = vi.fn().mockReturnValueOnce(runChain).mockReturnValueOnce(maxChain);
     const raw = vi.fn(async () => undefined);
     const transaction = mockTransactionalWritePuri({ knex: { raw }, from });
 
@@ -619,10 +598,13 @@ describe("RequestLogModel run lifecycle", () => {
     ).resolves.toBe(5);
 
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(raw).toHaveBeenCalledWith("SELECT pg_advisory_xact_lock(?, ?)", [718, 7]);
+    expect(raw).toHaveBeenNthCalledWith(1, "SELECT pg_advisory_xact_lock(?, ?)", [718, 7]);
     expect(raw.mock.invocationCallOrder[0]).toBeLessThan(runChain.first.mock.invocationCallOrder[0]!);
-    expect(toolChain.update).toHaveBeenNthCalledWith(1, { tool_result: "sunny" });
-    expect(toolChain.update).toHaveBeenNthCalledWith(2, { error: "failed" });
+    expect(raw).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("UPDATE request_log_steps AS s"),
+      ["call-1", "sunny", null, "call-2", null, "failed", 7],
+    );
   });
 
 });
@@ -935,6 +917,91 @@ describe("RequestLogModel PostgreSQL", () => {
         await client.query("ROLLBACK").catch(() => {});
         await client.end().catch(() => {});
       }
+    }
+  });
+
+  it("aggregates totalCostByToken, providerStatsSince, and deduplicated continueToolRun batches in PostgreSQL", async () => {
+    const tokenA = `tok-a-${randomUUID().slice(0, 8)}`;
+    const tokenB = `tok-b-${randomUUID().slice(0, 8)}`;
+    const since = new Date(Date.now() - 5_000);
+    const ids: number[] = [];
+
+    try {
+      const id1 = await RequestLogModel.createRun({
+        user_prompt: "batch stats 1",
+        requested_model_name: "grok/grok-4.7",
+      });
+      const id2 = await RequestLogModel.createRun({
+        user_prompt: "batch stats 2",
+        requested_model_name: "openai/gpt-6-sol",
+      });
+      ids.push(id1, id2);
+
+      await RequestLogModel.appendStep(id1, {
+        step_index: 0,
+        type: "tool_call",
+        tool_call_id: "c1",
+        tool_name: "search",
+      });
+      await RequestLogModel.appendStep(id1, {
+        step_index: 1,
+        type: "tool_call",
+        tool_call_id: "c2",
+        tool_name: "calc",
+      });
+
+      const nextStep = await RequestLogModel.continueToolRun(id1, [
+        { toolCallId: "c1", output: "stale-first" },
+        { toolCallId: "c1", output: "final-result" },
+        { toolCallId: "c2", output: "boom", isError: true },
+      ]);
+      expect(nextStep).toBe(2);
+
+      const steps = await RequestLogModel.getPuri("r")
+        .from("request_log_steps")
+        .select({ tool_call_id: "tool_call_id", tool_result: "tool_result", error: "error" })
+        .where("request_log_id", id1)
+        .orderBy("step_index", "asc");
+      expect(steps).toEqual([
+        { tool_call_id: "c1", tool_result: "final-result", error: null },
+        { tool_call_id: "c2", tool_result: null, error: "boom" },
+      ]);
+
+      await RequestLogModel.finishRun(id1, {
+        status: "succeeded",
+        token_name: tokenA,
+        model_name: "grok/grok-4.7",
+        input_tokens: 100,
+        output_tokens: 50,
+        cache_read_tokens: 40,
+        cost_usd: 12_000,
+        cost_source: "provider",
+        image_cost_usd: 8_000,
+      });
+      await RequestLogModel.finishRun(id2, {
+        status: "error",
+        token_name: tokenB,
+        model_name: "openai/gpt-6-sol",
+        input_tokens: 20,
+        output_tokens: 0,
+        cache_read_tokens: 5,
+        cost_usd: 5_000,
+        cost_source: "provider",
+      });
+
+      const byToken = await RequestLogModel.totalCostByToken();
+      expect(byToken[tokenA]?.usd).toBeCloseTo(0.02, 10);
+      expect(byToken[tokenB]?.usd).toBeCloseTo(0.005, 10);
+
+      const stats = await RequestLogModel.providerStatsSince(since);
+      const grokStat = stats.find((s) => s.provider === "grok");
+      const openaiStat = stats.find((s) => s.provider === "openai");
+      expect(grokStat?.requests).toBeGreaterThanOrEqual(1);
+      expect(grokStat?.inputTokens).toBeGreaterThanOrEqual(100);
+      expect(grokStat?.cacheReadTokens).toBeGreaterThanOrEqual(40);
+      expect(openaiStat?.errors).toBeGreaterThanOrEqual(1);
+    } finally {
+      await RequestLogModel.del(ids);
     }
   });
 });
