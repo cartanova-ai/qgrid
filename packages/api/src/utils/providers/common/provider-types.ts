@@ -31,22 +31,43 @@ export interface ReadonlyJsonObject {
 /** Decodes parsed JSON text (for example `JSON.parse` output) into `JsonValue`. */
 export const jsonValueSchema: z.ZodType<JsonValue> = z.json();
 
-// Shallow: accepts any non-null, non-array object, including null-prototype objects.
-const anyJsonObject = z.looseObject({});
+function isJsonString(value: JsonValue | undefined): value is string {
+  return (
+    value !== null &&
+    value !== undefined &&
+    Object.prototype.toString.call(value) === "[object String]" &&
+    String(value) === value
+  );
+}
 
-/** Narrows an already-decoded JSON value to its object member. */
+function isFiniteNumber(value: JsonValue | undefined): value is number {
+  return Number.isFinite(value);
+}
+
+/** Narrows an already-decoded JSON value to its object member (including null-prototype objects). */
 export function isJsonObject(value: JsonValue | undefined): value is JsonObject {
-  return anyJsonObject.safeParse(value).success;
+  if (
+    value === null ||
+    value === undefined ||
+    value === true ||
+    value === false ||
+    isFiniteNumber(value) ||
+    isJsonString(value)
+  ) {
+    return false;
+  }
+
+  return Object(value) === value && !Array.isArray(value);
 }
 
 /** The string member of a decoded JSON value, or undefined for any other member. */
 export function jsonString(value: JsonValue | undefined): string | undefined {
-  return z.string().safeParse(value).data;
+  return isJsonString(value) ? value : undefined;
 }
 
 /** The number member of a decoded JSON value, or undefined for any other member. */
 export function jsonNumber(value: JsonValue | undefined): number | undefined {
-  return z.number().safeParse(value).data;
+  return isFiniteNumber(value) ? value : undefined;
 }
 
 export type UserInput =

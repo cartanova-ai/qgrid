@@ -230,7 +230,68 @@ import {
 import { deactivateAuthDeadToken, notifyTokenAdded } from "./token-death";
 import { ToolSchemaCompositionError } from "./tool-emulation-schema";
 
-const pendingStreams = new Map<string, QueryInput>();
+interface PendingStreamEntry {
+  args: InternalQueryInput;
+  precomputedOutputSchema: JsonValue | null;
+  expiry: ReturnType<typeof setTimeout>;
+  estimatedBytes: number;
+}
+
+const PENDING_STREAMS_MAX_ENTRIES = 256;
+const PENDING_STREAMS_MAX_BYTES = 128 * 1024 * 1024;
+const pendingStreams = new Map<string, PendingStreamEntry>();
+let pendingStreamsBytes = 0;
+
+function estimatePendingStreamBytes(args: QueryInput): number {
+  let bytes = args.prompt.length + (args.system?.length ?? 0) + (args.history?.length ?? 0);
+
+  if (args.jsonSchema) bytes += args.jsonSchema.length;
+
+  if (args.input) {
+    for (const part of args.input) {
+      bytes += part.type === "text" ? part.text.length : part.url.length;
+    }
+  }
+
+  return bytes;
+}
+
+function deletePendingStream(streamId: string): PendingStreamEntry | undefined {
+  const entry = pendingStreams.get(streamId);
+
+  if (!entry) return undefined;
+  clearTimeout(entry.expiry);
+  pendingStreams.delete(streamId);
+  pendingStreamsBytes = Math.max(0, pendingStreamsBytes - entry.estimatedBytes);
+
+  return entry;
+}
+
+function storePendingStream(
+  streamId: string,
+  args: InternalQueryInput,
+  precomputedOutputSchema: JsonValue | null,
+): void {
+  const estimatedBytes = estimatePendingStreamBytes(args);
+
+  while (
+    pendingStreams.size >= PENDING_STREAMS_MAX_ENTRIES ||
+    (pendingStreams.size > 0 && pendingStreamsBytes + estimatedBytes > PENDING_STREAMS_MAX_BYTES)
+  ) {
+    const oldestId = pendingStreams.keys().next().value;
+
+    if (oldestId === undefined) break;
+    deletePendingStream(oldestId);
+  }
+
+  const expiry = setTimeout(() => {
+    deletePendingStream(streamId);
+  }, 30_000);
+
+  expiry.unref?.();
+  pendingStreams.set(streamId, { args, precomputedOutputSchema, expiry, estimatedBytes });
+  pendingStreamsBytes += estimatedBytes;
+}
 
 const PendingOAuth = z.object({
   codeVerifier: z.string(),
@@ -484,11 +545,11 @@ function rejectInvalidImageQuery(args: QueryInput): void {
 
 // anthropic 은 --json-schema 를 쓰지 않으므로(SON-532) strict 변환·argv 제한 없이 원형의
 // 구문·복잡도만 검증된다 — provider 분기는 buildAndValidateStrictOutputSchema 가 소유한다.
-function rejectInvalidCallerSchemas(args: QueryInput): void {
-  if (args.jsonSchema === undefined && !args.tools?.length) return;
+function rejectInvalidCallerSchemas(args: QueryInput): JsonValue | null {
+  if (args.jsonSchema === undefined && !args.tools?.length) return null;
 
   try {
-    buildAndValidateStrictOutputSchema(args);
+    return buildAndValidateStrictOutputSchema(args) ?? null;
   } catch (error) {
     if (
       error instanceof CallerSchemaValidationError ||
@@ -1918,14 +1979,20 @@ class QgridFrameClass extends BaseFrameClass {
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async query(args: QueryInput): Promise<QueryOutput> {
     rejectInvalidImageQuery(args);
-    rejectInvalidCallerSchemas(args);
+    const precomputedOutputSchema = rejectInvalidCallerSchemas(args);
     const resolvedArgs = await resolveTokenName(args);
+
+    const dispatchBase: InternalQueryInput =
+      precomputedOutputSchema !== null
+        ? { ...resolvedArgs, precomputedOutputSchema }
+        : resolvedArgs;
+
     const disconnect = createHttpDisconnectHandle();
 
     try {
       if (resolvedArgs.logger === false) {
         try {
-          return await QgridDispatcher.query(resolvedArgs, disconnect.signal);
+          return await QgridDispatcher.query(dispatchBase, disconnect.signal);
         } catch (e) {
           throwGrokCallerError(e);
         }
@@ -1937,7 +2004,7 @@ class QgridFrameClass extends BaseFrameClass {
       try {
         result = await QgridDispatcher.query(
           {
-            ...resolvedArgs,
+            ...dispatchBase,
             onProgress: runProgressRecorder(requestLogId, stepIndex, resolvedArgs),
           },
           disconnect.signal,
@@ -2000,22 +2067,20 @@ class QgridFrameClass extends BaseFrameClass {
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async prepareStream(args: QueryInput): Promise<{ streamId: string }> {
     rejectImageGenerationStream(args);
-    rejectInvalidCallerSchemas(args);
+    const precomputedOutputSchema = rejectInvalidCallerSchemas(args);
     const resolvedArgs = await resolveTokenName(args);
     const streamId = crypto.randomUUID();
-    pendingStreams.set(streamId, resolvedArgs);
-    const expiry = setTimeout(() => pendingStreams.delete(streamId), 30_000);
-    expiry.unref?.();
+    storePendingStream(streamId, resolvedArgs, precomputedOutputSchema);
 
     return { streamId };
   }
 
   @stream({ type: "sse", events: StreamEvents })
   async queryStream(streamId: string): Promise<void> {
-    const args = pendingStreams.get(streamId);
-    pendingStreams.delete(streamId);
+    const pending = deletePendingStream(streamId);
 
-    if (!args) throw new Error("invalid or expired streamId");
+    if (!pending) throw new Error("invalid or expired streamId");
+    const { args, precomputedOutputSchema } = pending;
     rejectImageGenerationStream(args);
 
     const ctx = Sonamu.getContext();
@@ -2045,14 +2110,17 @@ class QgridFrameClass extends BaseFrameClass {
       return;
     }
 
+    const dispatchBase: InternalQueryInput =
+      precomputedOutputSchema !== null ? { ...args, precomputedOutputSchema } : args;
+
     try {
       await QgridDispatcher.queryStream(
         runInfo
           ? {
-              ...args,
+              ...dispatchBase,
               onProgress: runProgressRecorder(runInfo.requestLogId, runInfo.stepIndex, args),
             }
-          : args,
+          : dispatchBase,
         {
           onDelta: (text) => {
             if (!clientClosed && !sse.closed) sse.publish("delta", { text });

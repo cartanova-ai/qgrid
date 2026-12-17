@@ -15,10 +15,10 @@
  * - 렌더된 계약은 parseEnvelope 의 zod 계약({"result": ...} 한 겹, 상호배타 변형)과
  *   정확히 일치해야 한다 — 교차 테스트(schema-prompt.test.ts)가 드리프트를 막는다.
  */
-import { z } from "zod";
-
 import {
   isJsonObject,
+  jsonNumber,
+  jsonString,
   type JsonObject,
   type JsonValue,
   jsonValueSchema,
@@ -132,10 +132,6 @@ function exampleArgsForTool(tool: QgridTool | undefined): ExampleResult {
   const inputSchema = jsonValueSchema.safeParse(tool.inputSchema);
 
   return inputSchema.success ? exampleValueForSchema(inputSchema.data) : { ok: false };
-}
-
-function jsonNumber(value: JsonValue | undefined): number | undefined {
-  return z.number().safeParse(value).data;
 }
 
 /** 생성기가 값 선택에 반영하는 keyword. 어노테이션(description 등)은 값과 무관해 무시한다. */
@@ -280,7 +276,7 @@ function exampleValueForSchema(schema: JsonValue | undefined): ExampleResult {
       const properties: JsonObject = isJsonObject(node.properties) ? node.properties : {};
 
       const required = Array.isArray(node.required)
-        ? node.required.flatMap((key) => z.string().safeParse(key).data ?? [])
+        ? node.required.flatMap((key) => jsonString(key) ?? [])
         : [];
 
       const entries: Array<[string, JsonValue]> = [];

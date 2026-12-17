@@ -36,39 +36,49 @@ interface FenceStripTransform {
  * 제거" 불변식이 성립하지 않는다.
  */
 export function createFenceStripTransform(): FenceStripTransform {
-  let full = "";
-  // full 에서 본문(leading trim + 여는 펜스 이후)이 시작하는 인덱스. -1 = 아직 미확정.
-  let bodyStart = -1;
-  // 본문 기준으로 이미 방출한 문자 수. 방출분은 최종 결과의 prefix 임이 보장된다 —
-  // 공백은 비공백 내용이 뒤따르기 전까지 항상 보류되므로, 나중에 닫는 펜스의 일부로
-  // 판명될 문자가 미리 방출되는 일이 없다.
-  let emitted = 0;
+  let leadBuf = "";
+  let resolved = false;
+  let pending = "";
 
   return {
     push(delta: string): string {
-      full += delta;
+      if (delta.length === 0) return "";
 
-      if (bodyStart < 0) {
-        bodyStart = resolveLeadingOffset(full);
+      if (!resolved) {
+        leadBuf += delta;
+        const bodyStart = resolveLeadingOffset(leadBuf);
 
         if (bodyStart < 0) return "";
+        resolved = true;
+        pending = leadBuf.slice(bodyStart);
+        leadBuf = "";
+      } else {
+        pending += delta;
       }
 
-      const body = full.slice(bodyStart);
-      const unemitted = body.slice(emitted);
-      const safe = unemitted.length - trailingHoldLength(unemitted);
+      const hold = trailingHoldLength(pending);
+      const safe = pending.length - hold;
 
       if (safe <= 0) return "";
 
-      const out = unemitted.slice(0, safe);
-      emitted += safe;
+      const out = pending.slice(0, safe);
+      pending = hold > 0 ? pending.slice(safe) : "";
 
       return out;
     },
 
     flush(): string {
-      // 방출분이 최종 결과의 prefix 라는 불변식 위에서, 잔여만 잘라 돌려준다.
-      return stripFences(full).slice(emitted);
+      if (!resolved) {
+        const result = stripFences(leadBuf);
+        leadBuf = "";
+
+        return result;
+      }
+
+      const rest = pending.trimEnd().replace(/\n?```\s*$/i, "");
+      pending = "";
+
+      return rest;
     },
   };
 }
@@ -81,36 +91,63 @@ export function createFenceStripTransform(): FenceStripTransform {
 function resolveLeadingOffset(text: string): number {
   const trimmedStart = text.trimStart();
 
-  if (trimmedStart === "") return -1; // 아직 공백뿐 — flush 가 정리한다
+  if (trimmedStart === "") return -1;
   const ws = text.length - trimmedStart.length;
 
   if (!trimmedStart.startsWith("`")) return ws;
 
-  if (/^`{1,2}$/.test(trimmedStart)) return -1; // "```" 로 자랄 수 있음
+  if (/^`{1,2}$/.test(trimmedStart)) return -1;
 
   const fence = /^```(?:json)?/i.exec(trimmedStart);
 
-  if (!fence) return ws; // "`x", "``x" — 펜스가 아니라 본문
+  if (!fence) return ws;
 
-  if (/^```(?:j|js|jso)$/i.test(trimmedStart)) return -1; // "json" 태그가 자라는 중
+  if (/^```(?:j|js|jso)$/i.test(trimmedStart)) return -1;
 
   const afterFence = trimmedStart.slice(fence[0].length);
   const afterFenceBody = afterFence.trimStart();
 
-  if (afterFenceBody === "") return -1; // 펜스 뒤 공백만 — 본문 첫 글자 대기
+  if (afterFenceBody === "") return -1;
 
   return ws + fence[0].length + (afterFence.length - afterFenceBody.length);
 }
 
+function isAsciiWhitespace(code: number): boolean {
+  return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+}
+
 /**
- * 아직 방출하면 안 되는 suffix 길이. 닫는 펜스 후보는 "(개행?)(백틱 1~3)(공백*)" 또는
- * 순수 trailing 공백 — stripFences 의 trim + /\n?```\s*$/ 가 지울 수 있는 모든 형태를
- * 덮는다. 공백 클래스는 반드시 `\s`(+BOM) — trim() 은 NBSP·VT·FF·U+2028·U+2029 까지
- * 지우므로 ASCII 만 보류하면 그 문자들이 먼저 방출돼 "방출 == strip(전체)" 불변식이
- * 깨진다(2차 검토 #8 실측). 미방출 구간에만 적용하므로 비용은 (보류분+delta)에 비례.
+ * 아직 방출하면 안 되는 suffix 길이. 닫는 펜스 후보 "(개행?)(백틱 1~3)(공백*)" 또는
+ * 순수 trailing 공백을 뒤에서부터 스캔한다.
  */
 function trailingHoldLength(unemitted: string): number {
-  const match = /(?:\n?`{1,3})?[\s﻿]*$/.exec(unemitted);
+  let end = unemitted.length;
 
-  return match ? match[0].length : 0;
+  while (end > 0) {
+    const code = unemitted.charCodeAt(end - 1);
+
+    if (isAsciiWhitespace(code)) {
+      end -= 1;
+      continue;
+    }
+
+    if (code >= 0x80) {
+      end = unemitted.slice(0, end).trimEnd().length;
+    }
+
+    break;
+  }
+
+  let ticks = 0;
+
+  while (ticks < 3 && end > 0 && unemitted.charCodeAt(end - 1) === 0x60) {
+    end -= 1;
+    ticks += 1;
+  }
+
+  if (ticks > 0 && end > 0 && unemitted.charCodeAt(end - 1) === 0x0a) {
+    end -= 1;
+  }
+
+  return unemitted.length - end;
 }

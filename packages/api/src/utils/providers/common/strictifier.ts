@@ -8,8 +8,6 @@
  *  - recursive 처리 (nested objects, arrays, allOf/anyOf/oneOf)
  */
 
-import { z } from "zod";
-
 import {
   SCHEMA_ARRAY_KEYWORDS,
   SCHEMA_MAP_KEYWORDS,
@@ -18,6 +16,8 @@ import {
 } from "./json-schema-keywords";
 import {
   isJsonObject,
+  jsonNumber,
+  jsonString,
   type JsonObject,
   type JsonValue,
   type ReadonlyJsonObject,
@@ -253,10 +253,9 @@ function collectSchemaReference(
 ): void {
   if (!Object.hasOwn(current.node, "$ref")) return;
 
-  const reference = current.node.$ref;
-  const referenceText = z.string().safeParse(reference);
+  const referenceText = jsonString(current.node.$ref);
 
-  if (!referenceText.success) {
+  if (referenceText === undefined) {
     throw new StrictifierError("$ref must be a string", `${current.path}.$ref`);
   }
 
@@ -267,7 +266,7 @@ function collectSchemaReference(
     );
   }
 
-  references.push({ value: referenceText.data, path: `${current.path}.$ref` });
+  references.push({ value: referenceText, path: `${current.path}.$ref` });
 }
 
 function assertReferenceTargets(
@@ -463,7 +462,7 @@ function strictifyObject(node: JsonSchema, path: string, provider?: string): Jso
   const required = ownValue(node, "required");
 
   const existingRequired = new Set(
-    Array.isArray(required) ? required.flatMap((key) => z.string().safeParse(key).data ?? []) : [],
+    Array.isArray(required) ? required.flatMap((key) => jsonString(key) ?? []) : [],
   );
 
   const allKeys = Object.keys(properties);
@@ -643,23 +642,19 @@ function normalizeTupleBounds(
   return bounds;
 }
 
-const nonNegativeSafeInteger = z
-  .number()
-  .refine((value) => Number.isSafeInteger(value) && value >= 0);
-
 function integerBound(
   value: JsonValue | undefined,
   keyword: string,
   path: string,
 ): number | undefined {
   if (value === undefined) return undefined;
-  const bound = nonNegativeSafeInteger.safeParse(value);
+  const bound = jsonNumber(value);
 
-  if (!bound.success) {
+  if (bound === undefined || !Number.isSafeInteger(bound) || bound < 0) {
     throw new StrictifierError(`${keyword} must be a non-negative safe integer`, path);
   }
 
-  return bound.data;
+  return bound;
 }
 
 function isSchemaObject(value: JsonValue | undefined): value is JsonSchema {

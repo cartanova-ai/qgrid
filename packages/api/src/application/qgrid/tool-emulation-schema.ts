@@ -11,8 +11,6 @@
  *   → "Composing Tools With A User Output Schema"
  */
 
-import { z } from "zod";
-
 import {
   SCHEMA_ARRAY_KEYWORDS,
   SCHEMA_DEPENDENCIES_KEYWORD,
@@ -22,6 +20,7 @@ import {
 } from "../../utils/providers/common/json-schema-keywords";
 import {
   isJsonObject,
+  jsonString,
   type JsonObject,
   type JsonValue,
 } from "../../utils/providers/common/provider-types";
@@ -46,10 +45,14 @@ export class ToolSchemaCompositionError extends Error {
 // 이 조합이 constrained decoding 을 통과해 13.5k 건의 오염 응답을 만든 실사고가 근거.
 // union 을 result property 안에 중첩하는 이유: OpenAI structured outputs 는 루트가
 // object 여야 하고 top-level anyOf 를 거부한다. 중첩 anyOf 와 minItems 는 지원된다.
-export function buildToolCallSchema(tools: QgridTool[], answerSchema?: JsonValue): JsonValue {
+export function buildToolCallSchema(
+  tools: QgridTool[],
+  answerSchema?: JsonValue,
+  serializedToolSchemas?: readonly string[],
+): JsonValue {
   const toolDescriptions = tools
-    .map((tool) => {
-      const schema = JSON.stringify(tool.inputSchema);
+    .map((tool, index) => {
+      const schema = serializedToolSchemas?.[index] ?? JSON.stringify(tool.inputSchema);
 
       return `- ${tool.name}: ${tool.description ?? ""}\n  inputSchema: ${schema}`;
     })
@@ -148,7 +151,7 @@ function rewriteSchemaNode(value: JsonValue | undefined, path: string): JsonValu
   }
 
   if ("$ref" in source) {
-    const ref = z.string().safeParse(source.$ref).data;
+    const ref = jsonString(source.$ref);
 
     if (ref === undefined || (ref !== "#" && !ref.startsWith("#/"))) {
       throw new ToolSchemaCompositionError(
