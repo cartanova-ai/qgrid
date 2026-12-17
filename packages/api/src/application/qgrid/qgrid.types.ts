@@ -980,6 +980,20 @@ export const TokenStats = z.object({
 
 export type TokenStats = z.infer<typeof TokenStats>;
 
+export const TokenTotalCost = z.object({
+  usd: z.number(),
+  unknownImageCostCount: z.number(),
+  unknownCostCount: z.number(),
+});
+
+export type TokenTotalCost = z.infer<typeof TokenTotalCost>;
+
+export const TotalCostByTokenResponse = z.object({
+  byToken: z.record(z.string(), TokenTotalCost),
+});
+
+export type TotalCostByTokenResponse = z.infer<typeof TotalCostByTokenResponse>;
+
 // ─── OAuth ───
 
 export const OAuthStartResult = z.object({

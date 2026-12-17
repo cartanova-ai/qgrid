@@ -225,6 +225,7 @@ import {
   REQUEST_BODY_LIMIT_BYTES,
   StreamEvents,
   type TokenStats,
+  type TotalCostByTokenResponse,
   type UsageResponse,
 } from "./qgrid.types";
 import { deactivateAuthDeadToken, notifyTokenAdded } from "./token-death";
@@ -2400,12 +2401,7 @@ class QgridFrameClass extends BaseFrameClass {
   > | null = null;
 
   @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"] })
-  async totalCostByToken(): Promise<{
-    byToken: Record<
-      string,
-      { usd: number; unknownImageCostCount: number; unknownCostCount: number }
-    >;
-  }> {
+  async totalCostByToken(): Promise<TotalCostByTokenResponse> {
     const now = Date.now();
 
     if (this.totalCostByTokenCache && this.totalCostByTokenCache.expiresAt > now) {

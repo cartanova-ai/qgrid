@@ -612,6 +612,12 @@ Content-Type: application/json
 
 ###
 
+GET {{baseUrl}}/api/qgrid/totalCostByToken
+	?
+Content-Type: application/json
+
+###
+
 GET {{baseUrl}}/api/qgrid/projectNames
 	?
 Content-Type: application/json
