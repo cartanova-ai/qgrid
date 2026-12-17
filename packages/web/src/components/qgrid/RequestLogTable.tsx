@@ -1,5 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import ChevronLeftIcon from "~icons/lucide/chevron-left";
 import ChevronRightIcon from "~icons/lucide/chevron-right";
 import RefreshIcon from "~icons/lucide/refresh-cw";
@@ -10,7 +11,8 @@ import { requestModelDisplay } from "@/lib/request-model";
 import { type LogsSearch } from "@/routes/logs";
 import { type RequestLogListParams } from "@/services/request-log/request-log.types";
 import { QgridService, RequestLogService, TokenService } from "@/services/services.generated";
-import { RequestLogOrderBy } from "@/services/sonamu.generated";
+import { RequestLogOrderBy, type RequestLogSubsetP } from "@/services/sonamu.generated";
+import { useRefreshable } from "@/services/sonamu.shared";
 
 const PAGE_SIZE = 50;
 const UNASSIGNED = "__unassigned__";
@@ -38,6 +40,7 @@ function formatDuration(ms: number): string {
 }
 
 const RUNNING_REFRESH_MS = 3_000;
+const RUNNING_AGGREGATE_REFRESH_MS = 10_000;
 
 function RequestModel({
   status,
@@ -121,6 +124,12 @@ const COLUMNS: {
   { label: "$", align: "right", width: "w-20", sortKey: "cost_usd" },
 ];
 
+export function buildAggregateRefreshSignature(
+  rows: ReadonlyArray<Pick<RequestLogSubsetP, "id" | "status" | "cost_usd">>,
+): string {
+  return rows.map((row) => `${row.id}:${row.status}:${row.cost_usd ?? ""}`).join(",");
+}
+
 interface RequestLogTableProps {
   search: LogsSearch;
   onSearchChange: (next: LogsSearch) => void;
@@ -133,7 +142,7 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
   const projectFilter = search.project ?? "";
   const modelFilter = search.model ?? "";
 
-  const { data: tokensData } = TokenService.useTokens("A");
+  const { data: tokensData } = TokenService.useTokens("A", { num: 0, queryMode: "list" });
   const tokenNames = (tokensData?.rows ?? []).map((t) => t.name).filter(Boolean);
 
   const { data: projectData } = QgridService.useProjectNames();
@@ -165,50 +174,69 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
 
   // 행은 COUNT 없이(list) 먼저 받고, 건수는 별도 요청으로 채운다 — 대량 로그에서 COUNT 가
   // 행 표시를 1초 넘게 막았다. 건수 키에는 페이지·정렬을 넣지 않아 페이지 이동 때 재사용된다.
-  const { data, isLoading, isError, refresh, isRefreshing } = RequestLogService.useRequestLogs(
-    "P",
-    {
-      num: PAGE_SIZE,
-      page,
-      orderBy: sort,
-      queryMode: "list",
-      ...listFilters,
-    },
+  const listParams = {
+    num: PAGE_SIZE,
+    page,
+    orderBy: sort,
+    queryMode: "list" as const,
+    ...listFilters,
+  };
+
+  const { data, isLoading, isError, refresh, isRefreshing } = useRefreshable(
+    useQuery({
+      ...RequestLogService.getRequestLogsQueryOptions("P", listParams),
+      refetchInterval: (query) =>
+        query.state.data?.rows.some((row) => row.status === "running") ? RUNNING_REFRESH_MS : false,
+    }),
   );
 
-  const { data: countData, refresh: refreshCount } = RequestLogService.useRequestLogs("P", {
-    num: PAGE_SIZE,
-    page: 1,
-    queryMode: "count",
-    ...listFilters,
-  });
+  const rows = data?.rows ?? [];
+  const hasRunning = rows.some((row) => row.status === "running");
+
+  const { data: countData, refresh: refreshCount } = useRefreshable(
+    useQuery({
+      ...RequestLogService.getRequestLogsQueryOptions("P", {
+        num: PAGE_SIZE,
+        page: 1,
+        queryMode: "count",
+        ...listFilters,
+      }),
+      refetchInterval: hasRunning ? RUNNING_AGGREGATE_REFRESH_MS : false,
+    }),
+  );
 
   const {
     data: costData,
     isError: isCostError,
     refresh: refreshCost,
-  } = QgridService.useTotalCost({
-    num: 0,
-    page: 1,
-    ...listFilters,
-  });
+  } = useRefreshable(
+    useQuery({
+      ...QgridService.totalCostQueryOptions({
+        num: 0,
+        page: 1,
+        ...listFilters,
+      }),
+      refetchInterval: hasRunning ? RUNNING_AGGREGATE_REFRESH_MS : false,
+    }),
+  );
 
-  const rows = data?.rows ?? [];
   const total = countData?.total;
-  const hasRunning = rows.some((row) => row.status === "running");
 
-  // Running rows gain their token, serving model, and TTFT mid-run; poll until they finish.
+  const aggregateSignature = data ? buildAggregateRefreshSignature(data.rows) : undefined;
+
+  const queryScopeKey = `${page}:${sort}:${tokenFilter}:${projectFilter}:${modelFilter}`;
+  const prevAggregateRef = useRef<{ scope: string; signature: string } | null>(null);
+
   useEffect(() => {
-    const timer = hasRunning
-      ? setInterval(() => {
-          void refresh();
-          void refreshCount();
-          void refreshCost();
-        }, RUNNING_REFRESH_MS)
-      : undefined;
+    if (aggregateSignature === undefined) return;
+    const prev = prevAggregateRef.current;
+    prevAggregateRef.current = { scope: queryScopeKey, signature: aggregateSignature };
 
-    return () => clearInterval(timer);
-  }, [hasRunning, refresh, refreshCount, refreshCost]);
+    if (prev !== null && prev.scope === queryScopeKey && prev.signature !== aggregateSignature) {
+      void refreshCount();
+      void refreshCost();
+    }
+  }, [queryScopeKey, aggregateSignature, refreshCount, refreshCost]);
   // 건수 응답 전에는 페이지 수를 모르므로 이동 버튼을 숨긴다(0 → 렌더 안 함).
   const totalPages = total === undefined ? 0 : Math.ceil(total / PAGE_SIZE);
 

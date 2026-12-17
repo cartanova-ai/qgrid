@@ -95,29 +95,64 @@ function matchesTokenName(storedName: string, requestedName: string): boolean {
   return false;
 }
 
+const STALE_LEASE_SWEEP_THROTTLE_MS = 30_000;
+
+function toBigintCount(value: string | number): number {
+  return Number(value);
+}
+
 class TokenLeaseModelClass extends BaseModelClass<
   TokenLeaseSubsetKey,
   TokenLeaseSubsetMapping,
   typeof tokenLeaseSubsetQueries,
   typeof tokenLeaseLoaderQueries
 > {
+  private lastStaleSweepAt = 0;
+  private staleSweepInFlight: Promise<void> | undefined;
+
   constructor() {
     super("TokenLease", tokenLeaseSubsetQueries, tokenLeaseLoaderQueries);
   }
 
   /** 오래 갱신이 끊겼거나 토큰이 만료된 active 대여를 abandoned로 정리한다. */
-  async markStaleActiveLeasesAbandoned(now: Date = new Date()): Promise<void> {
-    const staleCutoff = new Date(now.getTime() - STALE_LEASE_TIMEOUT_MS);
+  async markStaleActiveLeasesAbandoned(now?: Date): Promise<void> {
+    if (now === undefined) {
+      if (this.staleSweepInFlight) return this.staleSweepInFlight;
+
+      const currentMs = Date.now();
+
+      if (currentMs - this.lastStaleSweepAt < STALE_LEASE_SWEEP_THROTTLE_MS) return;
+      this.lastStaleSweepAt = currentMs;
+    }
+
+    const runAt = now ?? new Date();
+    const staleCutoff = new Date(runAt.getTime() - STALE_LEASE_TIMEOUT_MS);
     const wdb = this.getPuri("w");
 
-    await wdb
-      .table("token_leases")
-      .where("status", "active")
-      .whereRaw("(expires_at < ? OR COALESCE(last_reported_at, started_at) < ?)", [
-        now,
-        staleCutoff,
-      ])
-      .update({ status: "abandoned" });
+    const sweep = (async () => {
+      await wdb
+        .table("token_leases")
+        .where("status", "active")
+        .whereRaw("(expires_at < ? OR COALESCE(last_reported_at, started_at) < ?)", [
+          runAt,
+          staleCutoff,
+        ])
+        .update({ status: "abandoned" });
+    })();
+
+    if (now !== undefined) {
+      await sweep;
+
+      return;
+    }
+
+    this.staleSweepInFlight = sweep;
+
+    try {
+      await sweep;
+    } finally {
+      if (this.staleSweepInFlight === sweep) this.staleSweepInFlight = undefined;
+    }
   }
 
   @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"], resourceName: "TokenLeases" })
@@ -191,82 +226,77 @@ class TokenLeaseModelClass extends BaseModelClass<
     const days = parsed.days ?? DEFAULT_SUMMARY_DAYS;
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
-    const rdb = this.getPuri("r");
+    const result = await this.getPuri("r").knex.raw<{
+      rows: Array<{
+        borrower: string;
+        token_name: string;
+        lease_count: string | number;
+        active_count: string | number;
+        turn_count: string | number;
+        input_tokens: string | number;
+        output_tokens: string | number;
+        cache_read_tokens: string | number;
+        cache_creation_tokens: string | number;
+        cost_usd: string | number;
+        last_used_at: Date | string;
+      }>;
+    }>(
+      `SELECT
+        borrower,
+        token_name,
+        COUNT(*) AS lease_count,
+        COUNT(*) FILTER (WHERE status = 'active') AS active_count,
+        COALESCE(SUM(turn_count), 0) AS turn_count,
+        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+        COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+        COALESCE(SUM(cost_usd), 0) AS cost_usd,
+        MAX(started_at) AS last_used_at
+      FROM token_leases
+      WHERE started_at >= ?
+      GROUP BY borrower, token_name
+      ORDER BY cost_usd DESC, lease_count DESC, last_used_at DESC`,
+      [since],
+    );
 
-    const rows = await rdb.from("token_leases").where("started_at", ">=", since).select({
-      borrower: "token_leases.borrower",
-      token_name: "token_leases.token_name",
-      status: "token_leases.status",
-      started_at: "token_leases.started_at",
-      input_tokens: "token_leases.input_tokens",
-      output_tokens: "token_leases.output_tokens",
-      cache_read_tokens: "token_leases.cache_read_tokens",
-      cache_creation_tokens: "token_leases.cache_creation_tokens",
-      cost_usd: "token_leases.cost_usd",
-      turn_count: "token_leases.turn_count",
-    });
-
-    const grouped = new Map<string, TokenLeaseSummaryPair>();
     let totalCostUsd = 0;
+    let totalLeaseCount = 0;
     let activeLeaseCount = 0;
 
-    for (const row of rows) {
-      const key = `${row.borrower}\0${row.token_name}`;
+    const pairs: TokenLeaseSummaryPair[] = result.rows.map((row) => {
+      const leaseCount = toBigintCount(row.lease_count);
+      const activeCount = toBigintCount(row.active_count);
+      const costUsd = toBigintCount(row.cost_usd);
 
-      const startedIso =
-        row.started_at instanceof Date ? row.started_at.toISOString() : String(row.started_at);
+      const lastUsedAt =
+        row.last_used_at instanceof Date
+          ? row.last_used_at.toISOString()
+          : String(row.last_used_at);
 
-      const isActive = row.status === "active";
+      totalCostUsd += costUsd;
+      totalLeaseCount += leaseCount;
+      activeLeaseCount += activeCount;
 
-      totalCostUsd += row.cost_usd;
-
-      if (isActive) activeLeaseCount += 1;
-
-      const existing = grouped.get(key);
-
-      if (existing) {
-        existing.leaseCount += 1;
-
-        if (isActive) existing.activeCount += 1;
-        existing.turnCount += row.turn_count;
-        existing.inputTokens += row.input_tokens;
-        existing.outputTokens += row.output_tokens;
-        existing.cacheReadTokens += row.cache_read_tokens;
-        existing.cacheCreationTokens += row.cache_creation_tokens;
-        existing.costUsd += row.cost_usd;
-
-        if (startedIso > existing.lastUsedAt) {
-          existing.lastUsedAt = startedIso;
-        }
-      } else {
-        grouped.set(key, {
-          borrower: row.borrower,
-          tokenName: row.token_name,
-          leaseCount: 1,
-          activeCount: isActive ? 1 : 0,
-          turnCount: row.turn_count,
-          inputTokens: row.input_tokens,
-          outputTokens: row.output_tokens,
-          cacheReadTokens: row.cache_read_tokens,
-          cacheCreationTokens: row.cache_creation_tokens,
-          costUsd: row.cost_usd,
-          lastUsedAt: startedIso,
-        });
-      }
-    }
-
-    const pairs = [...grouped.values()].toSorted((a, b) => {
-      if (b.costUsd !== a.costUsd) return b.costUsd - a.costUsd;
-
-      if (b.leaseCount !== a.leaseCount) return b.leaseCount - a.leaseCount;
-
-      return b.lastUsedAt.localeCompare(a.lastUsedAt);
+      return {
+        borrower: row.borrower,
+        tokenName: row.token_name,
+        leaseCount,
+        activeCount,
+        turnCount: toBigintCount(row.turn_count),
+        inputTokens: toBigintCount(row.input_tokens),
+        outputTokens: toBigintCount(row.output_tokens),
+        cacheReadTokens: toBigintCount(row.cache_read_tokens),
+        cacheCreationTokens: toBigintCount(row.cache_creation_tokens),
+        costUsd,
+        lastUsedAt,
+      };
     });
 
     return {
       days,
       totalCostUsd,
-      totalLeaseCount: rows.length,
+      totalLeaseCount,
       activeLeaseCount,
       pairs,
     };
@@ -394,49 +424,54 @@ class TokenLeaseModelClass extends BaseModelClass<
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async report(input: ReportTokenLeaseInput): Promise<TokenLeaseReportOutput> {
     const parsedInput = ReportTokenLeaseInput.parse(input);
+    const agg = aggregateLeaseModelUsages(parsedInput.modelUsages);
+    const now = new Date();
+    const modelUsageJson = agg.modelUsage.length > 0 ? JSON.stringify(agg.modelUsage) : null;
 
-    const rdb = this.getPuri("r");
+    const result = await this.getPuri("w").knex.raw<{
+      rows: Array<{ status: TokenLeaseReportOutput["status"] }>;
+    }>(
+      `UPDATE token_leases
+      SET
+        status = CASE WHEN status = 'ended' THEN 'ended' ELSE 'active' END,
+        last_reported_at = ?,
+        session_id = COALESCE(?, session_id),
+        input_tokens = ?,
+        output_tokens = ?,
+        cache_read_tokens = ?,
+        cache_creation_tokens = ?,
+        cache_creation_5m_tokens = ?,
+        cache_creation_1h_tokens = ?,
+        cost_usd = ?,
+        turn_count = ?,
+        model_usage = ?::jsonb
+      WHERE id = ?
+      RETURNING status`,
+      [
+        now,
+        parsedInput.sessionId ?? null,
+        agg.inputTokens,
+        agg.outputTokens,
+        agg.cacheReadTokens,
+        agg.cacheCreationTokens,
+        agg.cacheCreation5mTokens,
+        agg.cacheCreation1hTokens,
+        agg.costUsd,
+        agg.turnCount,
+        modelUsageJson,
+        parsedInput.leaseId,
+      ],
+    );
 
-    const existing = await rdb
-      .from("token_leases")
-      .where("id", parsedInput.leaseId)
-      .select({
-        id: "token_leases.id",
-        status: "token_leases.status",
-        session_id: "token_leases.session_id",
-      })
-      .first();
+    const updated = result.rows[0];
 
-    if (!existing) {
+    if (!updated) {
       throw new NotFoundException(SD("error.entityNotFound")("TokenLease", parsedInput.leaseId));
     }
 
-    const agg = aggregateLeaseModelUsages(parsedInput.modelUsages);
-    const nextStatus = existing.status === "ended" ? "ended" : "active";
-    const now = new Date();
-
-    const wdb = this.getPuri("w");
-    await wdb
-      .table("token_leases")
-      .where("id", parsedInput.leaseId)
-      .update({
-        status: nextStatus,
-        last_reported_at: now,
-        session_id: parsedInput.sessionId ?? existing.session_id ?? null,
-        input_tokens: agg.inputTokens,
-        output_tokens: agg.outputTokens,
-        cache_read_tokens: agg.cacheReadTokens,
-        cache_creation_tokens: agg.cacheCreationTokens,
-        cache_creation_5m_tokens: agg.cacheCreation5mTokens,
-        cache_creation_1h_tokens: agg.cacheCreation1hTokens,
-        cost_usd: agg.costUsd,
-        turn_count: agg.turnCount,
-        model_usage: agg.modelUsage.length > 0 ? agg.modelUsage : null,
-      });
-
     return {
       leaseId: parsedInput.leaseId,
-      status: nextStatus,
+      status: updated.status,
       costUsd: agg.costUsd,
     };
   }

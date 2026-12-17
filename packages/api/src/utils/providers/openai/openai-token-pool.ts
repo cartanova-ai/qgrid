@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-
 import { getLogger } from "@logtape/logtape";
 
 import { QuotaThresholdExceededError } from "../../../application/qgrid/qgrid.types";
@@ -34,6 +32,40 @@ function quotaMessage(entries: Array<{ name: string; threshold: number }>): stri
     ? `All openai tokens exceeded quota threshold: ${detail}`
     : "All openai tokens exceeded quota threshold";
 }
+
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+
+    return Promise.reject(abortError(signal));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(abortError(signal));
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
+}
+
+const RATE_LIMIT_LOOKUP_TIMEOUT_MS = 10_000;
 
 /**
  * The OpenAI subscription tokens every OpenAI API surface shares: weighted selection behind the
@@ -102,6 +134,7 @@ export class OpenAITokenPool {
     // the cached lookup (60 s TTL) like Responses does.
     options: { refreshQuota: boolean } = { refreshQuota: true },
   ): Promise<MediaDispatchResult<T>> {
+    if (signal?.aborted) throw abortError(signal);
     const active = signal ?? new AbortController().signal;
 
     const selected = await this.selectToken(
@@ -204,6 +237,8 @@ export class OpenAITokenPool {
     requirePreferredToken: boolean,
     signal: AbortSignal,
   ): Promise<TokenSelection> {
+    if (signal.aborted) throw abortError(signal);
+
     if (preferredTokenId !== undefined) {
       const preferred = this.tokenMetadata.get(preferredTokenId);
 
@@ -267,6 +302,24 @@ export class OpenAITokenPool {
     return { tokenId: selected, metadata };
   }
 
+  private hasOnlyCredentialMetadataChange(
+    old: TokenMetadata,
+    name: string,
+    credentials: OpenAICredentials,
+    quotaThreshold: number | null | undefined,
+    weight: number,
+    active: boolean,
+  ): boolean {
+    return (
+      old.name === name &&
+      old.weight === weight &&
+      old.active === active &&
+      (old.quotaThreshold ?? null) === (quotaThreshold ?? null) &&
+      old.credentials.accessToken === credentials.accessToken &&
+      old.credentials.accountId === credentials.accountId
+    );
+  }
+
   setToken(
     id: number,
     name: string,
@@ -277,16 +330,12 @@ export class OpenAITokenPool {
   ): void {
     const old = this.tokenMetadata.get(id);
 
-    // The periodic reconcile re-sends every token. An unchanged one keeps its generation, so its
-    // Responses client, quota cache, and over-threshold state survive.
     if (
       old &&
-      old.name === name &&
-      old.weight === weight &&
-      old.active === active &&
-      (old.quotaThreshold ?? null) === (quotaThreshold ?? null) &&
-      isDeepStrictEqual(old.credentials, credentials)
+      this.hasOnlyCredentialMetadataChange(old, name, credentials, quotaThreshold, weight, active)
     ) {
+      old.credentials = credentials;
+
       return;
     }
 
@@ -319,6 +368,7 @@ export class OpenAITokenPool {
     tokenId: number,
     signal?: AbortSignal,
   ): Promise<OpenAIRateLimitsWithMeta> {
+    if (signal?.aborted) throw abortError(signal);
     const token = this.tokenMetadata.get(tokenId);
 
     if (!token) throw new Error(`openai token ${tokenId} not found`);
@@ -332,17 +382,18 @@ export class OpenAITokenPool {
     )
       return cached;
 
-    // TTL 만료 시 조회를 공유한다. 최초 호출자의 abort로 실패해도 isQuotaEligible은 fail-open한다.
     const pending = this.pendingRateLimits.get(tokenId);
 
-    if (pending?.token === token && pending.generation === generation) return pending.promise;
+    if (pending?.token === token && pending.generation === generation) {
+      return raceWithAbort(pending.promise, signal);
+    }
 
     const fetchPromise = (async () => {
       const result = await readOpenAIQuotaUsage({
         credentials: token.credentials,
         refreshCredentials: () => this.refreshCredentials(tokenId),
         fetch: this.fetchImpl,
-        signal,
+        signal: AbortSignal.timeout(RATE_LIMIT_LOOKUP_TIMEOUT_MS),
       });
 
       if (result.kind === "lookup_failed") throw new Error(result.reason);
@@ -361,9 +412,13 @@ export class OpenAITokenPool {
       }
     });
 
+    // Shared lookups outlive any single aborted caller; observe rejections here so no
+    // background failure can escape as an unhandledRejection.
+    fetchPromise.catch(() => undefined);
+
     this.pendingRateLimits.set(tokenId, { token, generation, promise: fetchPromise });
 
-    return fetchPromise;
+    return raceWithAbort(fetchPromise, signal);
   }
 
   async refreshCredentials(tokenId: number) {

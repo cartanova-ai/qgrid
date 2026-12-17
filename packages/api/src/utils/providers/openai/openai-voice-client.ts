@@ -4,6 +4,8 @@ import { type ClientRequest } from "node:http";
 import WsClient, { type RawData } from "ws";
 import { z } from "zod";
 
+import { providerFetch } from "../common/http-client";
+import { isJsonObject, jsonString } from "../common/provider-types";
 import { type JsonValue, OpenAIProtocolError } from "./openai-backend-protocol";
 import { type OpenAIWebSocketFactory, type OpenAIWebSocketLike } from "./openai-direct-client";
 import {
@@ -91,6 +93,7 @@ const LIVE_UNLOGGED_EVENTS: ReadonlySet<string> = new Set([
 /** One second of 24 kHz mono PCM16 per input_audio_buffer.append. */
 const APPEND_CHUNK_BYTES = OPENAI_REALTIME_SAMPLE_RATE * 2;
 const MAX_BUFFERED_EVENTS = 4096;
+const MAX_LIVE_LOGGED_EVENTS = 5_000;
 
 export interface OpenAIVoiceClientOptions {
   fetch?: typeof fetch;
@@ -165,6 +168,8 @@ export interface OpenAITranscription {
   transport: OpenAITranscriptionTransport;
   /** Why the /calls attempt was abandoned, when the fallback ran. */
   fallbackReason: string | undefined;
+  /** Prepared 24 kHz mono PCM16 bytes reused by downstream forced alignment. */
+  pcm?: Uint8Array;
 }
 
 export interface OpenAISpeakRequest {
@@ -259,11 +264,19 @@ type SocketRecord =
   | { kind: "rejected"; status?: number };
 
 function rawDataText(data: RawData): string {
-  if (Array.isArray(data)) return Buffer.concat(data).toString();
+  if (Buffer.isBuffer(data)) return data.toString("utf8");
 
-  if (data instanceof ArrayBuffer) return Buffer.from(new Uint8Array(data)).toString();
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
 
-  return Buffer.from(data).toString();
+  return Buffer.from(data).toString("utf8");
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+}
+
+function eventTypeOf(event: JsonValue): string {
+  return isJsonObject(event) ? (jsonString(event.type) ?? "") : "";
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -273,19 +286,39 @@ function abortError(signal: AbortSignal): Error {
 /** Buffers socket records so the caller can await them in order; cleanup drops the listeners. */
 function socketRecords(socket: OpenAIWebSocketLike, signal: AbortSignal) {
   const records: SocketRecord[] = [];
+  let recordHead = 0;
   const waiters: Array<(record: SocketRecord) => void> = [];
   let active = true;
+
+  const bufferedCount = () => records.length - recordHead;
+
+  const dequeueRecord = (): SocketRecord | undefined => {
+    if (recordHead >= records.length) return undefined;
+    const item = records[recordHead]!;
+    recordHead += 1;
+
+    if (recordHead === records.length) {
+      records.length = 0;
+      recordHead = 0;
+    } else if (recordHead >= 64 && recordHead * 2 >= records.length) {
+      records.splice(0, recordHead);
+      recordHead = 0;
+    }
+
+    return item;
+  };
 
   const push = (record: SocketRecord) => {
     if (!active) return;
     const waiter = waiters.shift();
 
     if (waiter) waiter(record);
-    else if (records.length < MAX_BUFFERED_EVENTS) records.push(record);
+    else if (bufferedCount() < MAX_BUFFERED_EVENTS) records.push(record);
     else {
       active = false;
       socket.terminate();
       records.length = 0;
+      recordHead = 0;
       records.push({
         kind: "error",
         error: new OpenAIProtocolError("realtime socket exceeded the receive buffer"),
@@ -302,7 +335,7 @@ function socketRecords(socket: OpenAIWebSocketLike, signal: AbortSignal) {
       return;
     }
 
-    let parsed: unknown;
+    let parsed: JsonValue;
 
     try {
       parsed = JSON.parse(rawDataText(data));
@@ -312,10 +345,7 @@ function socketRecords(socket: OpenAIWebSocketLike, signal: AbortSignal) {
       return;
     }
 
-    const event = jsonValueSchema.safeParse(parsed);
-
-    if (event.success) push({ kind: "event", event: event.data });
-    else push({ kind: "error", error: new OpenAIProtocolError("realtime event is not JSON") });
+    push({ kind: "event", event: parsed });
   };
 
   const onClose = (code: number, reason: Buffer) =>
@@ -340,7 +370,7 @@ function socketRecords(socket: OpenAIWebSocketLike, signal: AbortSignal) {
 
   return {
     next: (): Promise<SocketRecord> => {
-      const buffered = records.shift();
+      const buffered = dequeueRecord();
 
       return buffered
         ? Promise.resolve(buffered)
@@ -355,6 +385,7 @@ function socketRecords(socket: OpenAIWebSocketLike, signal: AbortSignal) {
       // The error listener stays: terminate() on a connecting socket emits "error" next tick.
       socket.off("unexpected-response", onUnexpectedResponse);
       records.length = 0;
+      recordHead = 0;
 
       const closed: SocketRecord = {
         kind: "error",
@@ -365,17 +396,6 @@ function socketRecords(socket: OpenAIWebSocketLike, signal: AbortSignal) {
     },
   };
 }
-
-const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
-  z.union([
-    z.string(),
-    z.number(),
-    z.boolean(),
-    z.null(),
-    z.array(jsonValueSchema),
-    z.record(z.string(), jsonValueSchema),
-  ]),
-);
 
 function serverErrorFromEvent(event: JsonValue): OpenAIProtocolError | undefined {
   const parsed = realtimeErrorEvent.safeParse(event);
@@ -420,7 +440,7 @@ function parseCallErrorMessage(text: string): string | undefined {
   let json: JsonValue;
 
   try {
-    json = jsonValueSchema.parse(JSON.parse(text));
+    json = JSON.parse(text);
   } catch {
     return undefined;
   }
@@ -464,7 +484,7 @@ export class OpenAIVoiceClient {
   private readonly liveSockets = new Set<OpenAIWebSocketLike>();
 
   constructor(options: OpenAIVoiceClientOptions = {}) {
-    this.fetchImpl = options.fetch ?? fetch;
+    this.fetchImpl = options.fetch ?? providerFetch;
     this.webSocketFactory =
       options.webSocketFactory ?? ((url, wsOptions) => new WsClient(url, wsOptions));
     this.callsUrl = options.callsUrl ?? OPENAI_REALTIME_CALLS_URL;
@@ -515,7 +535,13 @@ export class OpenAIVoiceClient {
     try {
       const viaCalls = await this.transcribeViaCalls(headers, model, session, pcm, request.signal);
 
-      return { ...viaCalls, durationSec, transport: "realtime-calls", fallbackReason: undefined };
+      return {
+        ...viaCalls,
+        durationSec,
+        transport: "realtime-calls",
+        fallbackReason: undefined,
+        pcm,
+      };
     } catch (error) {
       if (!(error instanceof Error) || !this.sttDirectFallback || !isSidebandTeardownError(error))
         throw error;
@@ -531,6 +557,7 @@ export class OpenAIVoiceClient {
         quotaHeaders: new Map(),
         transport: "realtime-ws",
         fallbackReason,
+        pcm,
       };
     }
   }
@@ -672,13 +699,16 @@ export class OpenAIVoiceClient {
       clearTimeout(openTimer);
     }
 
-    void pumpTranscriptionStream(records, request.onEvent).finally(() =>
-      request.signal?.removeEventListener("abort", onCallerAbort),
-    );
+    this.liveSockets.add(socket);
+
+    void pumpTranscriptionStream(records, request.onEvent).finally(() => {
+      this.liveSockets.delete(socket);
+      request.signal?.removeEventListener("abort", onCallerAbort);
+    });
 
     return {
       model,
-      append: (pcm) => sendJson(socket, audioAppendEvent(Buffer.from(pcm).toString("base64"))),
+      append: (pcm) => sendJson(socket, audioAppendEvent(uint8ToBase64(pcm))),
       commit: () => sendJson(socket, audioCommitEvent()),
       clear: () => sendJson(socket, { type: "input_audio_buffer.clear" }),
       close: () => socket.close(1000, "done"),
@@ -851,7 +881,12 @@ export class OpenAIVoiceClient {
     let audioDurationMs: number | undefined;
     let serverError: string | undefined;
     this.liveSockets.add(socket);
-    const keep = (event: JsonValue) => events.push({ atMs: Date.now() - startedAt, event });
+
+    const keep = (event: JsonValue) => {
+      if (events.length < MAX_LIVE_LOGGED_EVENTS) {
+        events.push({ atMs: Date.now() - startedAt, event });
+      }
+    };
 
     const ended = (endReason: string, error = serverError): OpenAILiveSummary =>
       error === undefined
@@ -900,43 +935,57 @@ export class OpenAIVoiceClient {
         if (next.kind === "close") return ended(`sideband closed (${next.code})`);
 
         if (next.kind !== "event") continue;
-        const type = realtimeServerEvent.safeParse(next.event).data?.type ?? "";
+        const type = eventTypeOf(next.event);
 
-        if (!LIVE_UNLOGGED_EVENTS.has(type)) keep(next.event);
-        const delegation = liveDelegationCreatedEvent.safeParse(next.event);
+        if (LIVE_UNLOGGED_EVENTS.has(type)) continue;
+        keep(next.event);
 
-        if (delegation.success) {
-          const { id, content } = delegation.data.item;
-          answer({ itemId: id, text: content.flatMap((part) => part.text ?? []).join("") });
+        if (type === "delegation.created") {
+          const delegation = liveDelegationCreatedEvent.safeParse(next.event);
+
+          if (delegation.success) {
+            const { id, content } = delegation.data.item;
+            answer({ itemId: id, text: content.flatMap((part) => part.text ?? []).join("") });
+          }
+
           continue;
         }
 
-        const turn = liveTurnDoneEvent.safeParse(next.event);
+        if (type === "turn.done") {
+          const turn = liveTurnDoneEvent.safeParse(next.event);
 
-        if (turn.success) {
-          const { role, transcript, start_ms, end_ms } = turn.data.turn;
-          turns.push({ role, transcript, startMs: start_ms, endMs: end_ms });
-          onTurn?.(turns);
+          if (turn.success) {
+            const { role, transcript, start_ms, end_ms } = turn.data.turn;
+            turns.push({ role, transcript, startMs: start_ms, endMs: end_ms });
+            onTurn?.(turns);
+          }
+
           continue;
         }
 
-        const usage = liveUsageUpdatedEvent.safeParse(next.event);
+        if (type === "session.usage.updated") {
+          const usage = liveUsageUpdatedEvent.safeParse(next.event);
 
-        if (usage.success) {
-          audioDurationMs = usage.data.usage.audio_duration_ms;
+          if (usage.success) audioDurationMs = usage.data.usage.audio_duration_ms;
           continue;
         }
 
-        const closed = liveSessionClosedEvent.safeParse(next.event);
+        if (type === "session.closed") {
+          const closed = liveSessionClosedEvent.safeParse(next.event);
 
-        if (closed.success) {
-          audioDurationMs = closed.data.usage?.audio_duration_ms ?? audioDurationMs;
-          socket.close(1000, "done");
+          if (closed.success) {
+            audioDurationMs = closed.data.usage?.audio_duration_ms ?? audioDurationMs;
+            socket.close(1000, "done");
 
-          return ended(closed.data.reason ?? "closed");
+            return ended(closed.data.reason ?? "closed");
+          }
+
+          continue;
         }
 
-        serverError = serverErrorFromEvent(next.event)?.message ?? serverError;
+        if (type === "error") {
+          serverError = serverErrorFromEvent(next.event)?.message ?? serverError;
+        }
       }
     } catch (error) {
       return ended("sideband error", error instanceof Error ? error.message : String(error));
@@ -1004,7 +1053,7 @@ export class OpenAIVoiceClient {
   private async streamPcm(socket: OpenAIWebSocketLike, pcm: Uint8Array): Promise<void> {
     for (let offset = 0; offset < pcm.byteLength; offset += APPEND_CHUNK_BYTES) {
       const chunk = pcm.subarray(offset, Math.min(offset + APPEND_CHUNK_BYTES, pcm.byteLength));
-      await sendJson(socket, audioAppendEvent(Buffer.from(chunk).toString("base64")));
+      await sendJson(socket, audioAppendEvent(uint8ToBase64(chunk)));
     }
   }
 
@@ -1023,19 +1072,25 @@ export class OpenAIVoiceClient {
         );
 
       if (record.kind !== "event") continue;
-      const serverError = serverErrorFromEvent(record.event);
+      const type = eventTypeOf(record.event);
 
-      if (serverError) throw serverError;
-      const completed = transcriptionCompletedEvent.safeParse(record.event);
+      if (type === "error") {
+        const serverError = serverErrorFromEvent(record.event);
 
-      if (completed.success) return completed.data.transcript;
-      const failed = transcriptionFailedEvent.safeParse(record.event);
+        if (serverError) throw serverError;
+      } else if (type === "conversation.item.input_audio_transcription.completed") {
+        const completed = transcriptionCompletedEvent.safeParse(record.event);
 
-      if (failed.success)
-        throw new OpenAIProtocolError(
-          failed.data.error?.message ?? "transcription failed",
-          failed.data.error?.code ?? undefined,
-        );
+        if (completed.success) return completed.data.transcript;
+      } else if (type === "conversation.item.input_audio_transcription.failed") {
+        const failed = transcriptionFailedEvent.safeParse(record.event);
+
+        if (failed.success)
+          throw new OpenAIProtocolError(
+            failed.data.error?.message ?? "transcription failed",
+            failed.data.error?.code ?? undefined,
+          );
+      }
     }
   }
 
@@ -1058,23 +1113,34 @@ export class OpenAIVoiceClient {
         );
 
       if (record.kind !== "event") continue;
-      const serverError = serverErrorFromEvent(record.event);
+      const type = eventTypeOf(record.event);
 
-      if (serverError) throw serverError;
-      const delta = outputAudioDeltaEvent.safeParse(record.event);
+      if (type === "response.output_audio.delta") {
+        const delta = outputAudioDeltaEvent.safeParse(record.event);
 
-      if (delta.success) {
-        if (chunks.length === 0) firstAudioAt = Date.now();
-        chunks.push(Buffer.from(delta.data.delta, "base64"));
+        if (delta.success) {
+          if (chunks.length === 0) firstAudioAt = Date.now();
+          chunks.push(Buffer.from(delta.data.delta, "base64"));
+        }
+
         continue;
       }
 
-      const transcriptDone = outputAudioTranscriptDoneEvent.safeParse(record.event);
+      if (type === "response.output_audio_transcript.done") {
+        const transcriptDone = outputAudioTranscriptDoneEvent.safeParse(record.event);
 
-      if (transcriptDone.success) {
-        transcript = transcriptDone.data.transcript;
+        if (transcriptDone.success) transcript = transcriptDone.data.transcript;
         continue;
       }
+
+      if (type === "error") {
+        const serverError = serverErrorFromEvent(record.event);
+
+        if (serverError) throw serverError;
+        continue;
+      }
+
+      if (type !== "response.done") continue;
 
       const done = responseDoneEvent.safeParse(record.event);
 
@@ -1086,7 +1152,8 @@ export class OpenAIVoiceClient {
           `realtime response ${status}: ${JSON.stringify(done.data.response?.status_details ?? null)}`,
           `realtime_response_${status}`,
         );
-      const audio = new Uint8Array(Buffer.concat(chunks));
+      const audioBuf = Buffer.concat(chunks);
+      const audio = new Uint8Array(audioBuf.buffer, audioBuf.byteOffset, audioBuf.byteLength);
 
       if (audio.byteLength === 0)
         throw new OpenAIProtocolError("realtime response carried no audio");
@@ -1158,46 +1225,60 @@ async function pumpTranscriptionStream(
       }
 
       if (record.kind !== "event") continue;
-      const serverError = serverErrorFromEvent(record.event);
+      const type = eventTypeOf(record.event);
 
-      if (serverError) {
-        onEvent({ type: "error", message: serverError.message, code: serverError.code });
+      if (type === "conversation.item.input_audio_transcription.delta") {
+        const delta = transcriptionDeltaEvent.safeParse(record.event);
+
+        if (delta.success) {
+          onEvent({ type: "delta", itemId: delta.data.item_id, text: delta.data.delta });
+        }
+
         continue;
       }
 
-      const delta = transcriptionDeltaEvent.safeParse(record.event);
+      if (type === "input_audio_buffer.committed") {
+        const committed = audioBufferCommittedEvent.safeParse(record.event);
 
-      if (delta.success) {
-        onEvent({ type: "delta", itemId: delta.data.item_id, text: delta.data.delta });
+        if (committed.success) onEvent({ type: "committed", itemId: committed.data.item_id });
         continue;
       }
 
-      const committed = audioBufferCommittedEvent.safeParse(record.event);
+      if (type === "conversation.item.input_audio_transcription.completed") {
+        const completed = transcriptionCompletedItemEvent.safeParse(record.event);
 
-      if (committed.success) {
-        onEvent({ type: "committed", itemId: committed.data.item_id });
+        if (completed.success) {
+          onEvent({
+            type: "completed",
+            itemId: completed.data.item_id,
+            text: completed.data.transcript,
+          });
+        }
+
         continue;
       }
 
-      const completed = transcriptionCompletedItemEvent.safeParse(record.event);
+      if (type === "conversation.item.input_audio_transcription.failed") {
+        const failed = transcriptionFailedItemEvent.safeParse(record.event);
 
-      if (completed.success) {
-        onEvent({
-          type: "completed",
-          itemId: completed.data.item_id,
-          text: completed.data.transcript,
-        });
+        if (failed.success) {
+          onEvent({
+            type: "failed",
+            itemId: failed.data.item_id,
+            message: failed.data.error?.message ?? "transcription failed",
+          });
+        }
+
         continue;
       }
 
-      const failed = transcriptionFailedItemEvent.safeParse(record.event);
+      if (type === "error") {
+        const serverError = serverErrorFromEvent(record.event);
 
-      if (failed.success)
-        onEvent({
-          type: "failed",
-          itemId: failed.data.item_id,
-          message: failed.data.error?.message ?? "transcription failed",
-        });
+        if (serverError) {
+          onEvent({ type: "error", message: serverError.message, code: serverError.code });
+        }
+      }
     }
   } finally {
     records.cleanup();

@@ -16,6 +16,7 @@ import {
   stopExpiredTokenReminder,
 } from "./application/qgrid/expired-token-reminder";
 import { chatCompletionsHandler } from "./application/qgrid/openai-compat";
+import { startStaleRunCleanup, stopStaleRunCleanup } from "./application/qgrid/qgrid-run-lifecycle";
 import { QgridDispatcher } from "./application/qgrid/qgrid.dispatcher";
 import {
   mapRequestBodyTooLarge,
@@ -35,6 +36,7 @@ import { handleServerError } from "./server-error-handler";
 import { AnthropicDispatcher } from "./utils/providers/anthropic/anthropic-dispatcher";
 import { agyLogins } from "./utils/providers/antigravity/agy-login";
 import { AntigravityDispatcher } from "./utils/providers/antigravity/antigravity-dispatcher";
+import { closeProviderHttpClient } from "./utils/providers/common/http-client";
 import { GrokDispatcher, GrokRefreshCoordinator } from "./utils/providers/grok";
 import { GrokMediaClient } from "./utils/providers/grok/grok-media-client";
 import { GrokVoiceClient } from "./utils/providers/grok/grok-voice-client";
@@ -80,6 +82,11 @@ export default defineConfig({
         ...connConfig,
         keepAlive: true,
         keepAliveInitialDelayMillis: 10000,
+      },
+      pool: {
+        min: 2,
+        max: 20,
+        idleTimeoutMillis: 30000,
       },
     },
   },
@@ -202,8 +209,6 @@ export default defineConfig({
         const subscriber = new TokenSubscriber(connConfig, QgridDispatcher);
         QgridDispatcher.subscriber = subscriber;
 
-        const started = await subscriber.start();
-
         // 기동 상태를 남긴다 — HTTP 는 이미 열려 있어서, 준비 전 요청이 "잠시 후 되는지"
         // "재시도해도 안 되는지"를 구분해 응답해야 한다(503 vs 500).
         try {
@@ -226,6 +231,8 @@ export default defineConfig({
           log.warn(`anthropic dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
         }
 
+        let grokDispatcherReady = false;
+
         try {
           const grokRefresher = new GrokRefreshCoordinator({ persist: persistGrokCredentials });
 
@@ -238,16 +245,8 @@ export default defineConfig({
           await grokDispatcher.start();
           QgridFrame.grokRefresher = grokRefresher;
           QgridDispatcher.grokDispatcher = grokDispatcher;
-          QgridDispatcher.startupState.grok = "ready";
-          // The subscriber's startup reconcile ran before this dispatcher existed; a failure here
-          // is retried by the periodic reconcile and does not make the runtime unusable.
-          await subscriber
-            .reconcile()
-            .catch((e) =>
-              log.warn(
-                `grok initial reconcile failed: ${e instanceof Error ? e.message : String(e)}`,
-              ),
-            );
+          QgridDispatcher.startupState.grok = "starting";
+          grokDispatcherReady = true;
         } catch (e) {
           QgridDispatcher.startupState.grok = "failed";
           log.warn(`grok dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -263,10 +262,35 @@ export default defineConfig({
           log.warn(`antigravity dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
         }
 
+        let grokReconciled = false;
+
+        subscriber.onGrokReconciled = () => {
+          grokReconciled = true;
+
+          if (grokDispatcherReady) QgridDispatcher.startupState.grok = "ready";
+        };
+
+        const started = await subscriber.start();
+
+        if (!started) {
+          await subscriber
+            .reconcile()
+            .catch((e) =>
+              log.warn(
+                `initial token reconcile failed: ${e instanceof Error ? e.message : String(e)}`,
+              ),
+            );
+        }
+
+        if (grokDispatcherReady && !grokReconciled) {
+          QgridDispatcher.startupState.grok = "failed";
+        }
+
         subscriber.tokenChangeHandler = () => {
           void rescheduleTokenWindowKeepalive();
         };
 
+        startStaleRunCleanup();
         startExpiredTokenReminder();
         void startTokenWindowKeepalive();
 
@@ -285,12 +309,16 @@ export default defineConfig({
       },
       onShutdown: async () => {
         const log = getLogger(["qgrid", "startup"]);
+        stopStaleRunCleanup();
         stopExpiredTokenReminder();
         stopTokenWindowKeepalive();
         stopOpenAICallbackRelay();
         setSettingChangeHandler(null);
 
-        if (QgridDispatcher.subscriber) QgridDispatcher.subscriber.tokenChangeHandler = null;
+        if (QgridDispatcher.subscriber) {
+          QgridDispatcher.subscriber.tokenChangeHandler = null;
+          QgridDispatcher.subscriber.onGrokReconciled = null;
+        }
 
         if (QgridDispatcher.openaiDispatcher) {
           await QgridDispatcher.openaiDispatcher.stop();
@@ -316,6 +344,8 @@ export default defineConfig({
         if (QgridDispatcher.subscriber) {
           await QgridDispatcher.subscriber.stop();
         }
+
+        await closeProviderHttpClient();
 
         log.info("graceful shutdown");
       },

@@ -127,6 +127,18 @@
       "name": "request_log_steps_request_log_id_index",
       "columns": [{ "name": "request_log_id" }],
       "using": "btree"
+    },
+    {
+      "type": "index",
+      "name": "request_log_steps_request_log_id_type_step_index_index",
+      "columns": [{ "name": "request_log_id" }, { "name": "type" }, { "name": "step_index" }],
+      "using": "btree"
+    },
+    {
+      "type": "index",
+      "name": "request_log_steps_request_log_id_tool_call_id_index",
+      "columns": [{ "name": "request_log_id" }, { "name": "tool_call_id" }],
+      "using": "btree"
     }
   ],
   "subsets": {

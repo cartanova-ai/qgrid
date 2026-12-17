@@ -1,4 +1,3 @@
-import { Input } from "@sonamu-kit/react-components/components";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import KeyIcon from "~icons/lucide/key-round";
@@ -128,7 +127,8 @@ export function AddTokenModal() {
   const refreshTokens = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["Token"] }),
-      queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid", "antigravityStatus"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid", "usage"] }),
     ]);
 
   const handleAntigravity = async () => {
@@ -190,11 +190,13 @@ export function AddTokenModal() {
                 >
                   Name *
                 </label>
-                <Input
+                <input
+                  id="token-name"
+                  type="text"
                   value={name}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)}
+                  onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. your-token-name"
-                  className="mt-1 w-full border border-sand-200 rounded-md px-3 py-2 text-sm text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-sienna-300"
+                  className="mt-1 h-9 w-full min-w-0 border border-sand-200 rounded-md px-3 py-2 text-sm text-sand-900 bg-white placeholder:text-sand-300 focus:outline-none focus:border-sienna-300"
                 />
               </div>
 

@@ -10,6 +10,19 @@ import { type QgridSupportedModel } from "./index.types";
 
 const DEFAULT_CLI_SPAWN_TIMEOUT_MS = 240_000;
 const TRANSPORT_RESPONSE_GRACE_MS = 60_000;
+const MAX_POOLED_CLI_SPAWN_AGENTS = 16;
+const POOLED_AGENT_KEEP_ALIVE_TIMEOUT_MS = 60_000;
+const POOLED_AGENT_KEEP_ALIVE_MAX_TIMEOUT_MS = 300_000;
+
+type PooledAgentEntry = {
+  agent: Agent;
+  inFlight: number;
+  retired: boolean;
+};
+
+const cliSpawnAgentPool = new Map<number, PooledAgentEntry>();
+const pooledEntriesByDispatcher = new WeakMap<Dispatcher, PooledAgentEntry>();
+const releasedTransports = new WeakSet<QgridRequestTransport>();
 
 type TransportOperation = "query";
 
@@ -75,6 +88,46 @@ export function cliSpawnTransportOptions(timeoutMs?: number): CliSpawnTransportO
   };
 }
 
+function acquirePooledCliSpawnAgent(options: CliSpawnTransportOptions): Agent {
+  const key = options.headersTimeout;
+  const cached = cliSpawnAgentPool.get(key);
+
+  if (cached) {
+    cliSpawnAgentPool.delete(key);
+    cliSpawnAgentPool.set(key, cached);
+    cached.inFlight += 1;
+
+    return cached.agent;
+  }
+
+  const agent = new Agent({
+    ...options,
+    keepAliveTimeout: POOLED_AGENT_KEEP_ALIVE_TIMEOUT_MS,
+    keepAliveMaxTimeout: POOLED_AGENT_KEEP_ALIVE_MAX_TIMEOUT_MS,
+  });
+
+  const entry: PooledAgentEntry = { agent, inFlight: 1, retired: false };
+  cliSpawnAgentPool.set(key, entry);
+  pooledEntriesByDispatcher.set(agent, entry);
+
+  if (cliSpawnAgentPool.size > MAX_POOLED_CLI_SPAWN_AGENTS) {
+    const oldestKey = cliSpawnAgentPool.keys().next().value;
+
+    if (oldestKey !== undefined) {
+      const evicted = cliSpawnAgentPool.get(oldestKey);
+      cliSpawnAgentPool.delete(oldestKey);
+
+      if (evicted) {
+        evicted.retired = true;
+
+        if (evicted.inFlight === 0) void evicted.agent.close().catch(() => undefined);
+      }
+    }
+  }
+
+  return agent;
+}
+
 export function createQgridRequestTransport(
   modelId: QgridSupportedModel,
   timeoutMs?: number,
@@ -85,7 +138,7 @@ export function createQgridRequestTransport(
   const options = cliSpawnTransportOptions(timeoutMs);
 
   return {
-    dispatcher: new Agent(options),
+    dispatcher: acquirePooledCliSpawnAgent(options),
     timeoutMs: options.headersTimeout,
   };
 }
@@ -93,7 +146,21 @@ export function createQgridRequestTransport(
 export async function closeQgridRequestTransport(
   transport: QgridRequestTransport | undefined,
 ): Promise<void> {
-  if (!transport) return;
+  if (!transport || releasedTransports.has(transport)) return;
+  releasedTransports.add(transport);
+
+  const entry = pooledEntriesByDispatcher.get(transport.dispatcher);
+
+  if (entry) {
+    entry.inFlight = Math.max(0, entry.inFlight - 1);
+
+    if (entry.retired && entry.inFlight === 0) {
+      await entry.agent.close().catch(() => undefined);
+    }
+
+    return;
+  }
+
   await transport.dispatcher.close().catch(() => undefined);
 }
 

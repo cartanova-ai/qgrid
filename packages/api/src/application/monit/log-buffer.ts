@@ -1,10 +1,9 @@
 import { type LogRecord, type Sink } from "@logtape/logtape";
+
 /**
  * 재시작하면 초기화되는 Monit 로그 버퍼.
  * timestamp/processStartedAt은 web의 dateReviver 변환을 피하고 동등성 비교를 유지하도록 epoch ms를 쓴다.
  */
-import { z } from "zod";
-
 const DEFAULT_CAPACITY = 2_000;
 const DEFAULT_MAX_TEXT_LENGTH = 4_000;
 
@@ -24,58 +23,100 @@ export interface MonitLogChunk {
   dropped: number;
 }
 
-// Interpolated log values are arbitrary; this decodes one into its console text.
-const renderedLogValue = z.unknown().transform((value): string => {
-  const text = z.string().safeParse(value);
-
-  if (text.success) return text.data;
-
-  if (value instanceof Error) return value.message;
-
-  try {
-    return JSON.stringify(value) ?? String(value);
-  } catch {
-    return String(value);
-  }
-});
-
 // logtape message 배열은 홀수 길이 — 짝수 인덱스가 템플릿 텍스트(문자열), 홀수가 보간 값.
-function flattenMessage(message: readonly unknown[]): string {
-  return message
-    .map((part, index) =>
-      index % 2 === 0 ? (z.string().safeParse(part).data ?? "") : renderedLogValue.parse(part),
-    )
-    .join("");
+function flattenMessage(record: LogRecord): string {
+  const { message } = record;
+  let out = "";
+
+  for (let index = 0; index < message.length; index += 1) {
+    const part = message[index];
+
+    const isString =
+      part !== null &&
+      part !== undefined &&
+      Object.prototype.toString.call(part) === "[object String]" &&
+      Object(part) !== part;
+
+    if (isString) {
+      out += String(part);
+    } else if (index % 2 !== 0) {
+      if (part instanceof Error) {
+        out += part.message;
+      } else {
+        try {
+          out += JSON.stringify(part) ?? String(part);
+        } catch {
+          out += String(part);
+        }
+      }
+    }
+  }
+
+  return out;
 }
 
 export class MonitLogBuffer {
   readonly processStartedAt = Date.now();
-  entries: MonitLogEntry[] = [];
+  private readonly ring: Array<MonitLogEntry | undefined>;
+  private head = 0;
+  private count = 0;
   nextSeq = 1;
 
   constructor(
     readonly capacity = DEFAULT_CAPACITY,
     readonly maxTextLength = DEFAULT_MAX_TEXT_LENGTH,
-  ) {}
+  ) {
+    this.ring = Array.from({ length: capacity }, () => undefined);
+  }
+
+  get entries(): MonitLogEntry[] {
+    return this.sliceEntries(0, this.count);
+  }
+
+  private entryAt(logicalIndex: number): MonitLogEntry | undefined {
+    if (logicalIndex < 0 || logicalIndex >= this.count) return undefined;
+
+    return this.ring[(this.head + logicalIndex) % this.capacity];
+  }
+
+  private sliceEntries(start: number, end: number): MonitLogEntry[] {
+    const clampedStart = Math.max(0, start);
+    const clampedEnd = Math.min(this.count, end);
+    const out: MonitLogEntry[] = [];
+
+    for (let i = clampedStart; i < clampedEnd; i += 1) {
+      const entry = this.entryAt(i);
+
+      if (entry) out.push(entry);
+    }
+
+    return out;
+  }
 
   push(record: LogRecord): void {
     try {
-      let text = flattenMessage(record.message);
+      let text = flattenMessage(record);
 
       if (text.length > this.maxTextLength) {
         text = `${text.slice(0, this.maxTextLength)}…`;
       }
 
-      this.entries.push({
+      const entry: MonitLogEntry = {
         seq: this.nextSeq++,
         timestamp: record.timestamp,
         level: record.level,
         category: [...record.category],
         text,
-      });
+      };
 
-      if (this.entries.length > this.capacity) {
-        this.entries.splice(0, this.entries.length - this.capacity);
+      if (this.capacity <= 0) return;
+
+      if (this.count < this.capacity) {
+        this.ring[(this.head + this.count) % this.capacity] = entry;
+        this.count += 1;
+      } else {
+        this.ring[this.head] = entry;
+        this.head = (this.head + 1) % this.capacity;
       }
     } catch {
       // 로그 캡처 실패는 조용히 무시 — 로깅 경로를 절대 방해하지 않는다.
@@ -85,10 +126,10 @@ export class MonitLogBuffer {
   // cursor 미지정이면 최근 엔트리부터 반환한다.
   after(cursor: number | undefined, limit: number): MonitLogChunk {
     const latestSeq = this.nextSeq - 1;
-    const oldestSeq = this.entries[0]?.seq ?? this.nextSeq;
+    const oldestSeq = this.entryAt(0)?.seq ?? this.nextSeq;
 
     if (cursor === undefined) {
-      const entries = this.entries.slice(-limit);
+      const entries = limit <= 0 ? [] : this.sliceEntries(this.count - limit, this.count);
 
       return {
         entries,
@@ -103,8 +144,12 @@ export class MonitLogBuffer {
     }
 
     const dropped = Math.max(oldestSeq - cursor - 1, 0);
-    const startIndex = this.entries.findIndex((entry) => entry.seq > cursor);
-    const entries = startIndex === -1 ? [] : this.entries.slice(startIndex, startIndex + limit);
+    const startIndex = Math.max(0, cursor - oldestSeq + 1);
+
+    const entries =
+      startIndex >= this.count || limit <= 0
+        ? []
+        : this.sliceEntries(startIndex, startIndex + limit);
 
     return {
       entries,

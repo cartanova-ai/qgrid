@@ -288,6 +288,19 @@
         }
       ],
       "using": "btree"
+    },
+    {
+      "type": "index",
+      "name": "request_logs_status_created_at_index",
+      "columns": [
+        {
+          "name": "status"
+        },
+        {
+          "name": "created_at"
+        }
+      ],
+      "using": "btree"
     }
   ],
   "subsets": {

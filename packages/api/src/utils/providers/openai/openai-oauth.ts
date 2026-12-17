@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 
 import { z } from "zod";
 
+import { providerFetch } from "../common/http-client";
 import { type JsonValue } from "../common/provider-types";
 import {
   OPENAI_AUTHORIZE_URL,
@@ -120,7 +121,7 @@ export async function exchangeOpenAICode(
   codeVerifier: string,
   redirectUri: string,
 ): Promise<OpenAIExchangedCredentials> {
-  const response = await fetch(OPENAI_TOKEN_URL, {
+  const response = await providerFetch(OPENAI_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -130,6 +131,7 @@ export async function exchangeOpenAICode(
       client_id: OPENAI_CLIENT_ID,
       code_verifier: codeVerifier,
     }),
+    signal: AbortSignal.timeout(15_000),
   });
 
   if (!response.ok) {

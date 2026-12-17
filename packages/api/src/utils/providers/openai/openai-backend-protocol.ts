@@ -1,7 +1,5 @@
 import os from "node:os";
 
-import { z } from "zod";
-
 import { type ImageGenerationMetadata } from "../../../application/qgrid/qgrid.types";
 import { type OpenAIEffort } from "../common/effort";
 import {
@@ -44,8 +42,19 @@ function codexPlatform(): CodexUserAgentPlatform {
   };
 }
 
+let cachedDefaultUserAgent: string | undefined;
+
 /** Matches the platform/terminal suffix emitted by the pinned Rust Codex CLI. */
-export function codexCliUserAgent(platform: CodexUserAgentPlatform = codexPlatform()): string {
+export function codexCliUserAgent(platform?: CodexUserAgentPlatform): string {
+  if (platform === undefined) {
+    if (cachedDefaultUserAgent === undefined) {
+      const resolved = codexPlatform();
+      cachedDefaultUserAgent = `codex_cli_rs/${CODEX_CLI_VERSION} (${resolved.osType} ${resolved.osVersion}; ${resolved.architecture}) ${resolved.terminal}`;
+    }
+
+    return cachedDefaultUserAgent;
+  }
+
   return `codex_cli_rs/${CODEX_CLI_VERSION} (${platform.osType} ${platform.osVersion}; ${platform.architecture}) ${platform.terminal}`;
 }
 
@@ -236,7 +245,14 @@ export function isOpenAIUnauthorizedError(error: Error): boolean {
   return error instanceof OpenAIProtocolError && error.status === 401;
 }
 
-const tokenCount = z.coerce.number().catch(0);
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+function toTokenCount(value: JsonValue | undefined): number {
+  if (value === undefined || value === null || value === "") return 0;
+  const n = Number(value);
+
+  return Number.isFinite(n) ? n : 0;
+}
 
 function jsonObjectOrEmpty(value: JsonValue | undefined): JsonObject {
   return isJsonObject(value) ? value : {};
@@ -247,11 +263,11 @@ function usageFrom(value: JsonObject): OpenAIUsage {
   const outputDetails = jsonObjectOrEmpty(value.output_tokens_details);
 
   return {
-    inputTokens: tokenCount.parse(value.input_tokens ?? 0),
-    cachedInputTokens: tokenCount.parse(inputDetails.cached_tokens ?? 0),
-    outputTokens: tokenCount.parse(value.output_tokens ?? 0),
-    reasoningTokens: tokenCount.parse(outputDetails.reasoning_tokens ?? 0),
-    totalTokens: tokenCount.parse(value.total_tokens ?? 0),
+    inputTokens: toTokenCount(value.input_tokens),
+    cachedInputTokens: toTokenCount(inputDetails.cached_tokens),
+    outputTokens: toTokenCount(value.output_tokens),
+    reasoningTokens: toTokenCount(outputDetails.reasoning_tokens),
+    totalTokens: toTokenCount(value.total_tokens),
   };
 }
 
@@ -262,8 +278,7 @@ export function imageMimeType(
   // Inspect only the header, without decoding a potentially large image twice.
   const header = Buffer.from(base64.slice(0, 24), "base64");
 
-  if (header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
-    return "image/png";
+  if (header.subarray(0, 8).equals(PNG_SIGNATURE)) return "image/png";
 
   if (header[0] === 255 && header[1] === 216 && header[2] === 255) return "image/jpeg";
 

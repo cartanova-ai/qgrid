@@ -15,6 +15,8 @@ import {
   type QgridInputPart,
 } from "./index.types";
 
+const DEFAULT_LOG_TIMEOUT_MS = 5_000;
+
 const createRunOutputSchema = z.object({ requestLogId: z.number() });
 const appendStepOutputSchema = z.object({ stepId: z.number() });
 const finishRunOutputSchema = z.object({ ok: z.boolean() });
@@ -25,12 +27,19 @@ export async function createRun(
   body: CreateRunInput,
   signal?: AbortSignal,
 ): Promise<{ requestLogId: number }> {
+  const requestSignal = signal ?? AbortSignal.timeout(DEFAULT_LOG_TIMEOUT_MS);
+
   const res = await fetch(`${serverUrl}/api/qgrid/createRun`, {
-    signal,
+    signal: requestSignal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input: body }),
   });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`qgrid createRun ${res.status}${text ? `: ${text}` : ""}`);
+  }
 
   return createRunOutputSchema.parse(await res.json());
 }
@@ -38,12 +47,21 @@ export async function createRun(
 export async function appendStep(
   serverUrl: string,
   body: AppendStepInput,
+  signal?: AbortSignal,
 ): Promise<{ stepId: number }> {
+  const requestSignal = signal ?? AbortSignal.timeout(DEFAULT_LOG_TIMEOUT_MS);
+
   const res = await fetch(`${serverUrl}/api/qgrid/appendStep`, {
+    signal: requestSignal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input: body }),
   });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`qgrid appendStep ${res.status}${text ? `: ${text}` : ""}`);
+  }
 
   return appendStepOutputSchema.parse(await res.json());
 }
@@ -53,12 +71,19 @@ export async function finishRun(
   body: FinishRunInput,
   signal?: AbortSignal,
 ): Promise<{ ok: boolean }> {
+  const requestSignal = signal ?? AbortSignal.timeout(DEFAULT_LOG_TIMEOUT_MS);
+
   const res = await fetch(`${serverUrl}/api/qgrid/finishRun`, {
-    signal,
+    signal: requestSignal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input: body }),
   });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`qgrid finishRun ${res.status}${text ? `: ${text}` : ""}`);
+  }
 
   return finishRunOutputSchema.parse(await res.json());
 }
@@ -163,6 +188,7 @@ export async function* parseSSE(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let scanOffset = 0;
   let eventType = "";
 
   const cancel = () => {
@@ -178,12 +204,23 @@ export async function* parseSSE(
       const { done, value } = await reader.read();
 
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      const decoded = decoder.decode(value, { stream: true });
 
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
+      if (decoded.length === 0) continue;
+      buffer += decoded;
 
-      for (const line of lines) {
+      let newlineIdx = buffer.indexOf("\n", scanOffset);
+
+      if (newlineIdx === -1) {
+        scanOffset = buffer.length;
+        continue;
+      }
+
+      let lineStart = 0;
+
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(lineStart, newlineIdx);
+
         if (line.startsWith("event: ")) {
           eventType = line.slice(7).trim();
         } else if (line.startsWith("data: ")) {
@@ -194,7 +231,13 @@ export async function* parseSSE(
 
           eventType = "";
         }
+
+        lineStart = newlineIdx + 1;
+        newlineIdx = buffer.indexOf("\n", lineStart);
       }
+
+      buffer = lineStart === buffer.length ? "" : buffer.slice(lineStart);
+      scanOffset = buffer.length;
     }
   } finally {
     signal?.removeEventListener("abort", cancel);
@@ -410,7 +453,10 @@ function imageUrl(part: LanguageModelV3FilePart): string | undefined {
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  }
+
   const chunkSize = 0x8000;
   let binary = "";
 

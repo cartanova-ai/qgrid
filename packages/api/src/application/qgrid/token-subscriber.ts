@@ -59,6 +59,7 @@ export class TokenSubscriber {
   lastReconcileAt: Date | null = null;
   operationChain: Promise<void> = Promise.resolve();
   tokenChangeHandler: (() => void) | null = null;
+  onGrokReconciled: (() => void) | null = null;
 
   constructor(
     public connConfig: ClientConfig,
@@ -357,7 +358,14 @@ export class TokenSubscriber {
     logger.info(`NOTIFY ${payload.op} id=${payload.id} (${row.name}) active=${row.active}`);
     const isKeepaliveTarget = row.active && row.provider === "anthropic";
 
-    if (wasKeepaliveTarget !== isKeepaliveTarget) this.notifyTokensChanged();
+    const keepaliveFlagChanged =
+      isKeepaliveTarget &&
+      previousRow !== undefined &&
+      previousRow.keepalive_enabled !== row.keepalive_enabled;
+
+    if (wasKeepaliveTarget !== isKeepaliveTarget || keepaliveFlagChanged) {
+      this.notifyTokensChanged();
+    }
   }
 
   async reconcile(): Promise<void> {
@@ -365,10 +373,10 @@ export class TokenSubscriber {
   }
 
   async reconcileNow(): Promise<void> {
-    const previousAnthropicIds = this.tokenChangeHandler
-      ? new Set(
+    const previousAnthropicKeepalive = this.tokenChangeHandler
+      ? new Map(
           [...this.dispatcher.tokens.values()].flatMap((row) =>
-            row.active && row.provider === "anthropic" ? [row.id] : [],
+            row.active && row.provider === "anthropic" ? [[row.id, row.keepalive_enabled]] : [],
           ),
         )
       : null;
@@ -377,88 +385,118 @@ export class TokenSubscriber {
     const rows = await TokenModel.findActive("A");
     this.dispatcher.replaceCache(rows);
 
-    const anthropicRows = rows.flatMap((r) => {
-      const credentials = r.provider === "anthropic" ? anthropicCredentialsOf(r) : undefined;
+    const anthropicRows: Array<{
+      id: number;
+      name: string;
+      credentials: AnthropicCredentials;
+      quotaThreshold: number | null;
+      weight: number;
+    }> = [];
 
-      return credentials === undefined
-        ? []
-        : [
-            {
-              id: r.id,
-              name: r.name,
-              credentials,
-              quotaThreshold: r.quota_threshold,
-              weight: r.weight,
-            },
-          ];
-    });
+    const anthropicKeepalive = new Map<number, boolean | undefined>();
+
+    const openaiRows: Array<{
+      id: number;
+      name: string;
+      credentials: OpenAICredentials;
+      quotaThreshold: number | null;
+      weight: number;
+    }> = [];
+
+    const antigravityRows: Array<{
+      id: number;
+      name: string;
+      credentials: AntigravityCredentials;
+      quotaThreshold: number | null;
+      weight: number;
+    }> = [];
+
+    const grokRows: Array<{
+      id: number;
+      name: string;
+      credentials: TokenSubsetA["credentials"];
+      quotaThreshold: number | null;
+      weight: number;
+    }> = [];
+
+    for (const r of rows) {
+      if (r.provider === "anthropic") {
+        const credentials = anthropicCredentialsOf(r);
+
+        if (credentials !== undefined) {
+          anthropicRows.push({
+            id: r.id,
+            name: r.name,
+            credentials,
+            quotaThreshold: r.quota_threshold,
+            weight: r.weight,
+          });
+          anthropicKeepalive.set(r.id, r.keepalive_enabled);
+        }
+      } else if (r.provider === "openai") {
+        const credentials = openAICredentialsOf(r);
+
+        if (credentials !== undefined) {
+          openaiRows.push({
+            id: r.id,
+            name: r.name,
+            credentials,
+            quotaThreshold: r.quota_threshold,
+            weight: r.weight,
+          });
+        }
+      } else if (r.provider === "antigravity") {
+        const credentials = antigravityCredentialsOf(r);
+
+        if (credentials !== undefined) {
+          antigravityRows.push({
+            id: r.id,
+            name: r.name,
+            credentials,
+            quotaThreshold: r.quota_threshold,
+            weight: r.weight,
+          });
+        }
+      } else if (r.provider === "grok") {
+        grokRows.push({
+          id: r.id,
+          name: r.name,
+          credentials: r.credentials,
+          quotaThreshold: r.quota_threshold,
+          weight: r.weight,
+        });
+      }
+    }
 
     this.dispatcher.anthropicDispatcher?.replaceTokens(anthropicRows);
-
-    const openaiRows = rows.flatMap((r) => {
-      const credentials = r.provider === "openai" ? openAICredentialsOf(r) : undefined;
-
-      return credentials === undefined
-        ? []
-        : [
-            {
-              id: r.id,
-              name: r.name,
-              credentials,
-              quotaThreshold: r.quota_threshold,
-              weight: r.weight,
-            },
-          ];
-    });
 
     await this.dispatcher.openaiDispatcher
       ?.replaceTokens(openaiRows)
       .catch((e) =>
         logger.warn(`openai reconcile failed: ${e instanceof Error ? e.message : String(e)}`),
       );
-    this.dispatcher.antigravityDispatcher?.replaceTokens(
-      rows.flatMap((r) => {
-        const credentials = r.provider === "antigravity" ? antigravityCredentialsOf(r) : undefined;
-
-        return credentials
-          ? [
-              {
-                id: r.id,
-                name: r.name,
-                credentials,
-                quotaThreshold: r.quota_threshold,
-                weight: r.weight,
-              },
-            ]
-          : [];
-      }),
-    );
+    this.dispatcher.antigravityDispatcher?.replaceTokens(antigravityRows);
     const grokDispatcher = this.dispatcher.grokDispatcher;
 
     if (grokDispatcher) {
-      const grokRows = rows
-        .filter((r) => r.provider === "grok")
-        .map((r) => ({
-          id: r.id,
-          name: r.name,
-          credentials: r.credentials,
-          quotaThreshold: r.quota_threshold,
-          weight: r.weight,
-        }));
-
-      await Promise.resolve()
-        .then(() => grokDispatcher.replaceTokens(grokRows))
-        .catch((e) =>
-          logger.warn(`grok reconcile failed: ${e instanceof Error ? e.message : String(e)}`),
-        );
+      try {
+        await Promise.resolve().then(() => grokDispatcher.replaceTokens(grokRows));
+        this.onGrokReconciled?.();
+      } catch (e) {
+        logger.warn(`grok reconcile failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
 
     this.lastReconcileAt = new Date();
 
     if (
-      previousAnthropicIds &&
-      (previousAnthropicIds.size !== anthropicRows.length ||
-        anthropicRows.some((row) => !previousAnthropicIds.has(row.id)))
+      previousAnthropicKeepalive &&
+      (previousAnthropicKeepalive.size !== anthropicRows.length ||
+        anthropicRows.some(
+          (row) =>
+            !previousAnthropicKeepalive.has(row.id) ||
+            previousAnthropicKeepalive.get(row.id) !== anthropicKeepalive.get(row.id),
+        ))
     ) {
       this.notifyTokensChanged();
     }

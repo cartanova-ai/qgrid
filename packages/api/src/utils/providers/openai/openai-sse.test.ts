@@ -49,4 +49,26 @@ describe("OpenAI SSE parser", () => {
       collect(normalizeOpenAISSE(chunks('data: {"type":"response.created"}\n\n'))),
     ).rejects.toThrow("closed before a terminal event");
   });
+
+  it("keeps concurrent SSE parsers isolated across interleaved yields", async () => {
+    const streamA = parseOpenAISSE(
+      chunks('data: {"stream":"A","n":1}\n\ndata: {"stream":"A","n":2}\n\n'),
+    );
+    const streamB = parseOpenAISSE(
+      chunks(
+        'data: {"stream":"B","padding":"xxxxxxxxxxxxxxxxxxxxxxxxxxxx","n":1}\n\ndata: {"stream":"B","n":2}\n\n',
+      ),
+    );
+
+    expect((await streamA.next()).value).toEqual({ stream: "A", n: 1 });
+    expect((await streamB.next()).value).toEqual({
+      stream: "B",
+      padding: "xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      n: 1,
+    });
+    expect((await streamA.next()).value).toEqual({ stream: "A", n: 2 });
+    expect((await streamB.next()).value).toEqual({ stream: "B", n: 2 });
+    expect((await streamA.next()).done).toBe(true);
+    expect((await streamB.next()).done).toBe(true);
+  });
 });

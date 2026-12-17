@@ -457,29 +457,53 @@ function SttPanel() {
   // comparison in the history.
   const [audio, setAudio] = useState<{ blob: Blob; url: string; clip: number }>();
   const [recording, setRecording] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [audioError, setAudioError] = useState<string>();
   const [history, setHistory] = useState<SttItem[]>([]);
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const clipUrls = useRef<string[]>([]);
+  const submittingRef = useRef(false);
+  const nextClip = useRef(0);
+  const liveUrls = useRef(new Set<string>());
+  const currentAudioUrl = useRef<string | undefined>(undefined);
+  const historyUrlCounts = useRef(new Map<string, number>());
+  const inFlightUrls = useRef(new Map<string, number>());
+  const unmountedRef = useRef(false);
   const nextKey = useRef(0);
   const transcribe = QgridService.useTranscribeMutation();
   const openai = isOpenAI(model);
 
-  // History rows keep playing their clips, so blob URLs are freed only when the page unmounts,
-  // together with the microphone if a recording is still running.
+  const revokeIfUnused = (url: string) => {
+    if (currentAudioUrl.current === url) return;
+
+    if ((inFlightUrls.current.get(url) ?? 0) > 0) return;
+
+    if ((historyUrlCounts.current.get(url) ?? 0) > 0) return;
+
+    if (liveUrls.current.delete(url)) {
+      URL.revokeObjectURL(url);
+    }
+  };
+
   useEffect(
     () => () => {
+      unmountedRef.current = true;
       recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
-      clipUrls.current.forEach((url) => URL.revokeObjectURL(url));
+      liveUrls.current.forEach((url) => URL.revokeObjectURL(url));
+      liveUrls.current.clear();
     },
     [],
   );
 
   const takeAudio = (blob: Blob) => {
+    if (unmountedRef.current) return;
     const url = URL.createObjectURL(blob);
+    const prevUrl = currentAudioUrl.current;
+    liveUrls.current.add(url);
+    currentAudioUrl.current = url;
+    nextClip.current += 1;
+    setAudio({ blob, url, clip: nextClip.current });
 
-    clipUrls.current.push(url);
-    setAudio({ blob, url, clip: clipUrls.current.length });
+    if (prevUrl) revokeIfUnused(prevUrl);
   };
 
   const toggleRecording = async () => {
@@ -494,6 +518,13 @@ function SttPanel() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+
+        return;
+      }
+
       const recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];
 
@@ -512,55 +543,81 @@ function SttPanel() {
   };
 
   const submit = async () => {
-    if (!audio) return;
+    if (!audio || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
     setAudioError(undefined);
-    // Grok STT takes the recording or file as is; OpenAI realtime accepts only PCM, so only it gets
-    // the decode to 24 kHz WAV (several times larger than mp3 or webm).
-    const originalType = audio.blob.type.split(";")[0];
-    let clip: { audio: string; mediaType: string };
+    const submittedClip = audio.clip;
+    const submittedUrl = audio.url;
+    inFlightUrls.current.set(submittedUrl, (inFlightUrls.current.get(submittedUrl) ?? 0) + 1);
+
+    const releaseInFlightUrl = () => {
+      const remaining = (inFlightUrls.current.get(submittedUrl) ?? 1) - 1;
+
+      if (remaining <= 0) inFlightUrls.current.delete(submittedUrl);
+      else inFlightUrls.current.set(submittedUrl, remaining);
+
+      revokeIfUnused(submittedUrl);
+    };
 
     try {
-      clip =
-        !openai && originalType.startsWith("audio/")
-          ? {
-              audio: bytesToBase64(new Uint8Array(await audio.blob.arrayBuffer())),
-              mediaType: originalType,
-            }
-          : { audio: await audioToWavBase64(audio.blob), mediaType: "audio/wav" };
-    } catch (error) {
-      setAudioError(
-        `could not decode audio: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      // Grok STT takes the recording or file as is; OpenAI realtime accepts only PCM, so only it gets
+      // the decode to 24 kHz WAV (several times larger than mp3 or webm).
+      const originalType = audio.blob.type.split(";")[0];
+      let clip: { audio: string; mediaType: string };
 
-      return;
+      try {
+        clip =
+          !openai && originalType.startsWith("audio/")
+            ? {
+                audio: bytesToBase64(new Uint8Array(await audio.blob.arrayBuffer())),
+                mediaType: originalType,
+              }
+            : { audio: await audioToWavBase64(audio.blob), mediaType: "audio/wav" };
+      } catch (error) {
+        setAudioError(
+          `could not decode audio: ${error instanceof Error ? error.message : String(error)}`,
+        );
+
+        return;
+      }
+
+      const params: TranscribeInput = { model, ...clip, projectName: PROJECT_NAME };
+
+      if (openai && prompt.trim()) params.prompt = prompt.trim();
+      const startedAt = performance.now();
+
+      try {
+        const out = await transcribe.mutateAsync({ params });
+
+        if (unmountedRef.current) return;
+
+        const item: SttItem = {
+          key: nextKey.current++,
+          clip: submittedClip,
+          clipUrl: submittedUrl,
+          model,
+          prompt: params.prompt,
+          text: out.text,
+          elapsedMs: performance.now() - startedAt,
+          durationSec: out.durationSec,
+          requestLogId: out.requestLogId,
+          words: out.words,
+        };
+
+        historyUrlCounts.current.set(
+          submittedUrl,
+          (historyUrlCounts.current.get(submittedUrl) ?? 0) + 1,
+        );
+        setHistory((items) => [item, ...items]);
+      } catch {
+        // Error state is rendered via transcribe.isError / transcribe.error.
+      }
+    } finally {
+      releaseInFlightUrl();
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    const params: TranscribeInput = { model, ...clip, projectName: PROJECT_NAME };
-
-    if (openai && prompt.trim()) params.prompt = prompt.trim();
-    const startedAt = performance.now();
-
-    transcribe.mutate(
-      { params },
-      {
-        onSuccess: (out) => {
-          const item: SttItem = {
-            key: nextKey.current++,
-            clip: audio.clip,
-            clipUrl: audio.url,
-            model,
-            prompt: params.prompt,
-            text: out.text,
-            elapsedMs: performance.now() - startedAt,
-            durationSec: out.durationSec,
-            requestLogId: out.requestLogId,
-            words: out.words,
-          };
-
-          setHistory((items) => [item, ...items]);
-        },
-      },
-    );
   };
 
   const sttCode = sttExample({
@@ -629,10 +686,12 @@ function SttPanel() {
           <button
             type="button"
             onClick={submit}
-            disabled={!audio || recording || transcribe.isPending}
+            disabled={!audio || recording || submitting || transcribe.isPending}
             className={BUTTON}
           >
-            {transcribe.isPending && <LoaderIcon className="size-3.5 animate-spin" />}
+            {(submitting || transcribe.isPending) && (
+              <LoaderIcon className="size-3.5 animate-spin" />
+            )}
             Transcribe
           </button>
           {transcribe.isError && (
@@ -654,7 +713,15 @@ function SttPanel() {
                 .filter(Boolean)
                 .join(" · ")}
               requestLogId={item.requestLogId}
-              onRemove={() => setHistory((items) => items.filter((i) => i.key !== item.key))}
+              onRemove={() => {
+                const remaining = (historyUrlCounts.current.get(item.clipUrl) ?? 1) - 1;
+
+                if (remaining <= 0) historyUrlCounts.current.delete(item.clipUrl);
+                else historyUrlCounts.current.set(item.clipUrl, remaining);
+
+                setHistory((items) => items.filter((i) => i.key !== item.key));
+                revokeIfUnused(item.clipUrl);
+              }}
             >
               {item.words && item.words.length > 0 ? (
                 <TimedPlayer src={item.clipUrl} words={item.words} />
@@ -693,6 +760,23 @@ const PREVIEW_INSTRUCTIONS =
 
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 
+function LiveElapsedClock() {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const startedAt = Date.now();
+
+    const timer = setInterval(
+      () => setElapsedSec(Math.floor((Date.now() - startedAt) / 1000)),
+      1000,
+    );
+
+    return () => clearInterval(timer);
+  }, []);
+
+  return <>{clock(elapsedSec)}</>;
+}
+
 /** Ends the session at once; a peer that only disconnects keeps it (and its billed time) ~30 s. */
 function endLiveSession({ pc, channel, mic }: LiveSession) {
   if (channel.readyState === "open") channel.send(JSON.stringify({ type: "session.close" }));
@@ -723,37 +807,35 @@ function LivePanel() {
   const [turns, setTurns] = useState<LiveTurn[]>([]);
   const [requestLogId, setRequestLogId] = useState<number>();
   const [previewing, setPreviewing] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
   const session = useRef<LiveSession | null>(null);
+  const previewCleanupRef = useRef<(() => void) | null>(null);
+  const unmountedRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const liveCall = QgridService.useLiveCallMutation();
 
   useEffect(
     () => () => {
-      if (session.current) endLiveSession(session.current);
+      unmountedRef.current = true;
+      previewCleanupRef.current?.();
+      previewCleanupRef.current = null;
+
+      if (session.current) {
+        endLiveSession(session.current);
+        session.current = null;
+      }
     },
     [],
   );
 
-  useEffect(() => {
-    if (status !== "live") return;
-    const startedAt = Date.now();
-
-    const timer = setInterval(
-      () => setElapsedSec(Math.floor((Date.now() - startedAt) / 1000)),
-      1000,
-    );
-
-    return () => clearInterval(timer);
-  }, [status]);
-
   const stop = () => {
     if (session.current) endLiveSession(session.current);
     session.current = null;
-    setStatus("idle");
+
+    if (!unmountedRef.current) setStatus("idle");
   };
 
   const onEvent = (raw: string) => {
+    if (unmountedRef.current) return;
     let json: z.infer<typeof LiveEvent> | undefined;
 
     try {
@@ -787,6 +869,7 @@ function LivePanel() {
 
   // One greeting in the selected voice: an unlogged session without the microphone, closed after the reply.
   const preview = async () => {
+    previewCleanupRef.current?.();
     setPreviewing(true);
     setError(undefined);
     const pc = new RTCPeerConnection();
@@ -801,26 +884,41 @@ function LivePanel() {
     void silence.resume();
     const mic = output.stream;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let finished = false;
 
     const finish = () => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
+      timer = undefined;
+
+      if (previewCleanupRef.current === finish) previewCleanupRef.current = null;
       endLiveSession({ pc, channel, mic });
       void silence.close();
-      setPreviewing(false);
+
+      if (!unmountedRef.current) setPreviewing(false);
     };
+
+    previewCleanupRef.current = finish;
 
     mic.getTracks().forEach((track) => pc.addTrack(track));
     pc.addEventListener("track", (event) => {
+      if (finished || unmountedRef.current) return;
       const audio = new Audio();
       audio.srcObject = new MediaStream([event.track]);
       void audio.play();
     });
     channel.addEventListener("message", (event) => {
+      if (finished || unmountedRef.current) return;
+
       try {
         const { type, turn } = LiveEvent.parse(JSON.parse(String(event.data)));
 
         // The transcript ends slightly before the audio does.
-        if (type === "turn.done" && turn?.role === "assistant") timer = setTimeout(finish, 1500);
+        if (type === "turn.done" && turn?.role === "assistant") {
+          clearTimeout(timer);
+          timer = setTimeout(finish, 1500);
+        }
       } catch {
         // Not an event this preview needs.
       }
@@ -828,7 +926,20 @@ function LivePanel() {
 
     try {
       const offer = await pc.createOffer();
+
+      if (unmountedRef.current || finished) {
+        finish();
+
+        return;
+      }
+
       await pc.setLocalDescription(offer);
+
+      if (unmountedRef.current || finished) {
+        finish();
+
+        return;
+      }
 
       const out = await liveCall.mutateAsync({
         params: {
@@ -840,11 +951,25 @@ function LivePanel() {
         },
       });
 
+      if (unmountedRef.current || finished) {
+        finish();
+
+        return;
+      }
+
       await pc.setRemoteDescription({ type: "answer", sdp: out.sdp });
-      timer = setTimeout(finish, 20_000);
+
+      if (unmountedRef.current || finished) {
+        finish();
+
+        return;
+      }
+
+      if (timer === undefined) timer = setTimeout(finish, 20_000);
     } catch (e) {
       finish();
-      setError(e instanceof Error ? e.message : String(e));
+
+      if (!unmountedRef.current) setError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -865,13 +990,24 @@ function LivePanel() {
     setError(undefined);
     setTurns([]);
     setRequestLogId(undefined);
-    setElapsedSec(0);
     setStatus("connecting");
     let mic: MediaStream | undefined;
     let pc: RTCPeerConnection | undefined;
 
+    const abortStartup = () => {
+      mic?.getTracks().forEach((track) => track.stop());
+      pc?.close();
+    };
+
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+      if (unmountedRef.current) {
+        abortStartup();
+
+        return;
+      }
+
       const peer = new RTCPeerConnection();
       pc = peer;
       mic.getTracks().forEach((track) => peer.addTrack(track));
@@ -882,7 +1018,20 @@ function LivePanel() {
       const channel = peer.createDataChannel("oai-events");
       channel.addEventListener("message", (event) => onEvent(String(event.data)));
       const offer = await peer.createOffer();
+
+      if (unmountedRef.current) {
+        abortStartup();
+
+        return;
+      }
+
       await peer.setLocalDescription(offer);
+
+      if (unmountedRef.current) {
+        abortStartup();
+
+        return;
+      }
 
       const params: LiveCallInput = {
         sdp: offer.sdp ?? "",
@@ -897,15 +1046,31 @@ function LivePanel() {
 
       if (!logged) params.logger = false;
       const out = await liveCall.mutateAsync({ params });
+
+      if (unmountedRef.current) {
+        abortStartup();
+
+        return;
+      }
+
       await peer.setRemoteDescription({ type: "answer", sdp: out.sdp });
+
+      if (unmountedRef.current) {
+        endLiveSession({ pc: peer, channel, mic });
+
+        return;
+      }
+
       session.current = { pc: peer, channel, mic };
       setRequestLogId(out.requestLogId);
       setStatus("live");
     } catch (e) {
-      mic?.getTracks().forEach((track) => track.stop());
-      pc?.close();
-      setError(e instanceof Error ? e.message : String(e));
-      setStatus("idle");
+      abortStartup();
+
+      if (!unmountedRef.current) {
+        setError(e instanceof Error ? e.message : String(e));
+        setStatus("idle");
+      }
     }
   };
 
@@ -1042,7 +1207,7 @@ function LivePanel() {
           )}
           {status === "live" && (
             <span className="tabular-nums text-[12px] text-sand-500">
-              {clock(elapsedSec)} · openai/gpt-live-1 · speak any time (ends by itself after 2 h)
+              <LiveElapsedClock /> · openai/gpt-live-1 · speak any time (ends by itself after 2 h)
             </span>
           )}
           {requestLogId !== undefined && (

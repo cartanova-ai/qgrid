@@ -1,7 +1,6 @@
 import {
   type Experimental_RealtimeModelV4 as RealtimeModelV4,
   type Experimental_RealtimeModelV4ClientEvent as RealtimeClientEvent,
-  type Experimental_RealtimeModelV4ServerEvent as RealtimeServerEvent,
   type Experimental_RealtimeModelV4SessionConfig as RealtimeSessionConfig,
   UnsupportedFunctionalityError,
 } from "@ai-sdk/provider";
@@ -83,34 +82,13 @@ const liveCallOutputSchema = z.object({
   requestLogId: z.number().optional(),
 });
 
-const usageSchema = z.object({ audio_duration_ms: z.number() });
+function isString(value: unknown): value is string {
+  return Object.prototype.toString.call(value) === "[object String]";
+}
 
-const sessionStartedSchema = z.object({ session: z.object({ id: z.string() }) });
-
-const sessionClosedSchema = z.object({
-  reason: z.string().optional(),
-  usage: usageSchema.optional(),
-});
-
-const usageUpdatedSchema = z.object({ usage: usageSchema });
-
-// One spoken word or phrase, with the session time it was said at.
-const transcriptAddedSchema = z.object({
-  item: z.object({ text: z.string() }),
-  start_ms: z.number(),
-  end_ms: z.number(),
-});
-
-const delegationCreatedSchema = z.object({
-  item: z.object({ id: z.string() }),
-  offset_ms: z.number().optional(),
-});
-
-const errorSchema = z.object({
-  error: z.object({ message: z.string(), code: z.string().nullish() }),
-});
-
-const envelopeSchema = z.object({ type: z.string() });
+function isFiniteNumber(value: unknown): value is number {
+  return Number.isFinite(value);
+}
 
 type LiveEventParser = ReturnType<NonNullable<RealtimeModelV4["createServerEventParser"]>>;
 
@@ -132,86 +110,174 @@ function createLiveEventParser(): LiveEventParser {
   let usageMs = 0;
 
   return (raw) => {
-    const type = envelopeSchema.safeParse(raw).data?.type;
-    const custom = (): RealtimeServerEvent => ({ type: "custom", rawType: type ?? "unknown", raw });
+    if (!(raw instanceof Object) || Array.isArray(raw) || !("type" in raw) || !isString(raw.type)) {
+      return { type: "custom", rawType: "unknown", raw };
+    }
+
+    const type = raw.type;
 
     switch (type) {
       case "session.started": {
-        const event = sessionStartedSchema.safeParse(raw);
-
         // No delegationMode: the AI SDK runtime rejects "provider" (ai 7.0.148), and "client" would
         // tell the app to answer delegations that qgrid already answers on the server.
-        return event.success
-          ? { type: "session-started", sessionId: event.data.session.id, raw }
-          : custom();
+        if (
+          "session" in raw &&
+          raw.session instanceof Object &&
+          !Array.isArray(raw.session) &&
+          "id" in raw.session &&
+          isString(raw.session.id)
+        ) {
+          return { type: "session-started", sessionId: raw.session.id, raw };
+        }
+
+        return { type: "custom", rawType: type, raw };
       }
 
       case "session.usage.updated": {
-        const event = usageUpdatedSchema.safeParse(raw);
+        if (
+          "usage" in raw &&
+          raw.usage instanceof Object &&
+          !Array.isArray(raw.usage) &&
+          "audio_duration_ms" in raw.usage &&
+          isFiniteNumber(raw.usage.audio_duration_ms)
+        ) {
+          usageMs = raw.usage.audio_duration_ms;
 
-        if (!event.success) return custom();
-        usageMs = event.data.usage.audio_duration_ms;
+          return { type: "session-usage", usage: { seconds: usageMs / 1000 }, raw };
+        }
 
-        return { type: "session-usage", usage: { seconds: usageMs / 1000 }, raw };
+        return { type: "custom", rawType: type, raw };
       }
 
       case "session.closed": {
-        const event = sessionClosedSchema.safeParse(raw);
-        const ms = (event.success ? event.data.usage?.audio_duration_ms : undefined) ?? usageMs;
+        let ms = usageMs;
+        let reason = "closed";
+        const hasReason = "reason" in raw && raw.reason !== undefined;
+        const hasUsage = "usage" in raw && raw.usage !== undefined;
+
+        const validReason = !hasReason || isString(raw.reason);
+
+        const validUsage =
+          !hasUsage ||
+          (raw.usage instanceof Object &&
+            !Array.isArray(raw.usage) &&
+            "audio_duration_ms" in raw.usage &&
+            isFiniteNumber(raw.usage.audio_duration_ms));
+
+        if (validReason && validUsage) {
+          if (hasReason && isString(raw.reason)) reason = raw.reason;
+
+          if (
+            hasUsage &&
+            raw.usage instanceof Object &&
+            !Array.isArray(raw.usage) &&
+            "audio_duration_ms" in raw.usage &&
+            isFiniteNumber(raw.usage.audio_duration_ms)
+          ) {
+            ms = raw.usage.audio_duration_ms;
+          }
+        }
 
         return {
           type: "session-closed",
           usage: { seconds: ms / 1000 },
-          reason: (event.success ? event.data.reason : undefined) ?? "closed",
+          reason,
           raw,
         };
       }
 
       case "input_transcript.added":
       case "output_transcript.added": {
-        const event = transcriptAddedSchema.safeParse(raw);
+        if (
+          "item" in raw &&
+          raw.item instanceof Object &&
+          !Array.isArray(raw.item) &&
+          "text" in raw.item &&
+          isString(raw.item.text) &&
+          "start_ms" in raw &&
+          isFiniteNumber(raw.start_ms) &&
+          "end_ms" in raw &&
+          isFiniteNumber(raw.end_ms)
+        ) {
+          return {
+            type: "transcript-fragment",
+            speaker: type === "input_transcript.added" ? "user" : "assistant",
+            delta: raw.item.text,
+            startMs: raw.start_ms,
+            endMs: raw.end_ms,
+            raw,
+          };
+        }
 
-        return event.success
-          ? {
-              type: "transcript-fragment",
-              speaker: type === "input_transcript.added" ? "user" : "assistant",
-              delta: event.data.item.text,
-              startMs: event.data.start_ms,
-              endMs: event.data.end_ms,
-              raw,
-            }
-          : custom();
+        return { type: "custom", rawType: type, raw };
       }
 
       case "delegation.created": {
-        const event = delegationCreatedSchema.safeParse(raw);
+        if (
+          "item" in raw &&
+          raw.item instanceof Object &&
+          !Array.isArray(raw.item) &&
+          "id" in raw.item &&
+          isString(raw.item.id)
+        ) {
+          const hasOffset = "offset_ms" in raw && raw.offset_ms !== undefined;
 
-        return event.success
-          ? {
+          if (!hasOffset) {
+            return {
               type: "delegation-created",
-              delegationId: event.data.item.id,
+              delegationId: raw.item.id,
               target: "provider",
-              offsetMs: event.data.offset_ms,
+              offsetMs: undefined,
               raw,
-            }
-          : custom();
+            };
+          }
+
+          if (isFiniteNumber(raw.offset_ms)) {
+            return {
+              type: "delegation-created",
+              delegationId: raw.item.id,
+              target: "provider",
+              offsetMs: raw.offset_ms,
+              raw,
+            };
+          }
+        }
+
+        return { type: "custom", rawType: type, raw };
       }
 
       case "error": {
-        const event = errorSchema.safeParse(raw);
-
-        return event.success
-          ? {
+        if (
+          "error" in raw &&
+          raw.error instanceof Object &&
+          !Array.isArray(raw.error) &&
+          "message" in raw.error &&
+          isString(raw.error.message)
+        ) {
+          if (!("code" in raw.error) || raw.error.code === undefined || raw.error.code === null) {
+            return {
               type: "error",
-              message: event.data.error.message,
-              code: event.data.error.code ?? undefined,
+              message: raw.error.message,
+              code: undefined,
               raw,
-            }
-          : { type: "error", message: "Invalid GPT-Live error event.", raw };
+            };
+          }
+
+          if (isString(raw.error.code)) {
+            return {
+              type: "error",
+              message: raw.error.message,
+              code: raw.error.code,
+              raw,
+            };
+          }
+        }
+
+        return { type: "error", message: "Invalid GPT-Live error event.", raw };
       }
 
       default:
-        return custom();
+        return { type: "custom", rawType: type, raw };
     }
   };
 }

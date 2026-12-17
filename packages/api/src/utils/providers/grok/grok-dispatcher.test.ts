@@ -484,6 +484,107 @@ describe("GrokDispatcher selection", () => {
     expect(reservation.token.id).toBe(1);
     reservation.release();
   });
+
+  it("cancels prefetch immediately when caller aborts during lookup", async () => {
+    const controller = new AbortController();
+    const dispatcher = new GrokDispatcher({
+      refresher: {
+        ensureFresh: async (token) => token.credentials,
+        refreshAfterUnauthorized: async () => ({ status: "reauth_required", reason: "dead" }),
+      },
+      fetch: () => new Promise<Response>(() => undefined),
+    });
+    dispatcher.onTokenAdded(1, "t1", credentialsFor(1), null, 1);
+
+    const pending = dispatcher.selectToken("chat", { signal: controller.signal });
+    const reason = new Error("client gone");
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+  });
+
+  it("caches non-video /user for 5 min while still refreshing /billing and /settings every 60 s", async () => {
+    const h = createHarness();
+    h.add(1);
+    h.users.set(1, { userId: guid(1, 1), codingDataRetentionOptOut: false });
+    const first = await h.dispatcher.selectToken("chat");
+    first.release();
+    h.events.length = 0;
+
+    h.clock.now += 61_000;
+    const second = await h.dispatcher.selectToken("chat");
+    second.release();
+    expect(h.events.map((e) => e.split(" ")[0]).sort()).toEqual(["/billing", "/settings"]);
+    h.events.length = 0;
+
+    h.clock.now += 240_000;
+    const third = await h.dispatcher.selectToken("chat");
+    third.release();
+    expect(h.events.map((e) => e.split(" ")[0]).sort()).toEqual(["/billing", "/settings", "/user?"]);
+  });
+
+  it("calls refresher.forget on token removal and validates historyItems cleanly", () => {
+    const forget = vi.fn();
+    const h = createHarness();
+    h.refresher.forget = forget;
+    h.add(1);
+    h.dispatcher.onTokenRemoved(1);
+    expect(forget).toHaveBeenCalledWith(1);
+
+    const built = h.dispatcher.buildChatBody(
+      request({
+        coldHistory: [
+          { role: "user", content: "hi" },
+          {
+            type: "message",
+            role: "user",
+            content: [
+              { type: "input_text", text: "look" },
+              { type: "input_image", image_url: "data:image/png;base64,AA==" },
+            ],
+          },
+          { type: "function_call", call_id: "c1", name: "fn", arguments: "{}" },
+          { type: "function_call_output", call_id: "c1", output: "ok" },
+          {
+            type: "reasoning",
+            id: "r1",
+            summary: [{ type: "summary_text", text: "thought" }],
+            encrypted_content: "enc",
+          },
+        ],
+      }),
+    );
+    expect(built.turnIdx).toBe(3);
+    expect(built.body.input).toHaveLength(6);
+
+    expect(() =>
+      h.dispatcher.buildChatBody(request({ coldHistory: [{ type: "unknown_kind" }] })),
+    ).toThrow(GrokInvalidRequestError);
+    expect(() =>
+      h.dispatcher.buildChatBody(
+        request({ coldHistory: [{ type: "message", role: "user", content: [{ type: "input_image", image_url: "" }] }] }),
+      ),
+    ).toThrow(GrokInvalidRequestError);
+  });
+
+  it("pre-encodes the chat body once and reuses the bytes across failover attempts", async () => {
+    const h = createHarness();
+    h.add(1);
+    h.add(2);
+    h.chat.set(1, [{ kind: "http", status: 503 }]);
+    const encodedRefs: unknown[] = [];
+    const client = h.dispatcher.client;
+    const origStream = client.stream.bind(client);
+    vi.spyOn(client, "stream").mockImplementation((reqArgs) => {
+      encodedRefs.push(reqArgs.encodedBody?.bytes);
+      return origStream(reqArgs);
+    });
+
+    const result = await h.dispatcher.generate(request({ preferredTokenId: 1 }));
+    expect(result.tokenName).toBe("t2");
+    expect(encodedRefs).toHaveLength(2);
+    expect(encodedRefs[0]).toBeInstanceOf(Uint8Array);
+    expect(encodedRefs[0]).toBe(encodedRefs[1]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -600,16 +701,26 @@ describe("GrokDispatcher chat", () => {
     expect(h.dispatcher.isEligible(h.dispatcher.tokens.get(1)!, "chat")).toBe(true);
   });
 
-  it("caps Retry-After at 120 s and reports GrokRateLimitedError after one wait", async () => {
+  it("caps Retry-After at 120 s and fails immediately when cooldown exceeds the wait cap", async () => {
     const h = createHarness();
     h.add(1);
     h.chat.set(1, [{ kind: "http", status: 429, headers: { "retry-after": "600" } }]);
     const startedAt = h.clock.now;
     const error = await h.dispatcher.generate(request()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(GrokRateLimitedError);
-    // 120 s cooldown, one 30 s in-place wait -> 90 s left.
-    expect((error as GrokRateLimitedError).retryAfterSec).toBe(90);
-    expect(h.clock.now - startedAt).toBe(30_000);
+    expect((error as GrokRateLimitedError).retryAfterSec).toBe(120);
+    expect(h.clock.now - startedAt).toBe(0);
+  });
+
+  it("waits once and retries when the soonest cooldown fits within the 30 s cap", async () => {
+    const h = createHarness();
+    h.add(1);
+    h.chat.set(1, [{ kind: "http", status: 429, headers: { "retry-after": "15" } }]);
+    const startedAt = h.clock.now;
+    const result = await h.dispatcher.generate(request());
+    expect(result.text).toBe("pong");
+    expect(h.clock.now - startedAt).toBe(15_000);
+    expect(h.chatCalls()).toEqual([1, 1]);
   });
 
   it("clears an exhaustion block after fresh billing falls below 100%", async () => {
@@ -1478,5 +1589,24 @@ describe("GrokDispatcher refresh recovery", () => {
     // 401 send, during the refresh, B's rejected selection, the retry send.
     expect(observed).toEqual([1, 1, 1, 1]);
     expect(token.inFlight).toBe(0);
+  });
+
+  it("rejects immediately on an already-aborted signal without leaking unhandledRejection", async () => {
+    const h = createHarness();
+    h.add(1);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const controller = new AbortController();
+      controller.abort(new DOMException("client gone", "AbortError"));
+      await expect(
+        h.dispatcher.selectToken("image", { signal: controller.signal }),
+      ).rejects.toThrow("client gone");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

@@ -50,9 +50,12 @@ export class CommitPolicy {
   private speechSamples = 0;
   private quietRun = 0;
   private readonly options: CommitPolicyOptions;
+  private readonly silenceSqPerSample: number;
 
   constructor(options: Partial<CommitPolicyOptions> = {}) {
     this.options = { ...DEFAULT_COMMIT_POLICY, ...options };
+    const scaled = this.options.silenceRms * 32768;
+    this.silenceSqPerSample = scaled * scaled;
   }
 
   get hasSpeech(): boolean {
@@ -62,8 +65,12 @@ export class CommitPolicy {
   push(samples: Int16Array): CommitDecision {
     let sq = 0;
 
-    for (const v of samples) sq += (v / 32768) ** 2;
-    const quiet = Math.sqrt(sq / Math.max(1, samples.length)) < this.options.silenceRms;
+    for (let i = 0; i < samples.length; i += 1) {
+      const v = samples[i]!;
+      sq += v * v;
+    }
+
+    const quiet = sq < this.silenceSqPerSample * Math.max(1, samples.length);
     this.segmentSamples += samples.length;
     this.quietRun = quiet ? this.quietRun + samples.length : 0;
 
@@ -312,6 +319,7 @@ export class TranscribeStreamSession {
         }
 
         this.bySegment.delete(segment.index);
+        this.itemToSegment.delete(event.itemId);
 
         if (this.stopped && this.outstanding() === 0) this.finished?.();
 

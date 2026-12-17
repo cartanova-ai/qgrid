@@ -65,6 +65,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { StringDecoder } = require("node:string_decoder");
 
 const DEFAULT_QGRID_URL = ${serializedBaseUrl};
 const HEARTBEAT_INTERVAL_MS = 60_000;
@@ -335,62 +336,128 @@ function collectMessageIds(files) {
   return ids;
 }
 
-function scanSessionUsage(projectDir, sessionId, baselineIds, startedAtMs) {
+function createUsageScanner() {
+  return {
+    files: new Map(),
+    byMessageId: new Map(),
+  };
+}
+
+function ingestUsageLine(line, sessionId, baselineIds, startedAtMs, byMessageId) {
+  if (!line || !line.includes('"usage"')) return;
+  let obj;
+  try {
+    obj = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (!obj || obj.type !== "assistant" || !obj.message || !obj.message.usage) return;
+  const msg = obj.message;
+  const msgId = msg.id || obj.uuid;
+  if (!msgId || baselineIds.has(msgId)) return;
+
+  if (!sessionId && obj.timestamp) {
+    const tsMs = Date.parse(obj.timestamp);
+    if (!Number.isNaN(tsMs) && tsMs < startedAtMs - 1000) return;
+  }
+
+  const usage = msg.usage;
+  const model = typeof msg.model === "string" && msg.model ? msg.model : "claude-sonnet-5-5";
+  const outputTokens = Number(usage.output_tokens || 0);
+  const prev = byMessageId.get(msgId);
+  if (prev && prev.outputTokens > outputTokens) return;
+
+  const cacheCreationDetail = usage.cache_creation || {};
+  byMessageId.set(msgId, {
+    model,
+    inputTokens: Math.max(0, Math.round(Number(usage.input_tokens || 0))),
+    outputTokens: Math.max(0, Math.round(outputTokens)),
+    cacheReadTokens: Math.max(0, Math.round(Number(usage.cache_read_input_tokens || 0))),
+    cacheCreationTokens: Math.max(0, Math.round(Number(usage.cache_creation_input_tokens || 0))),
+    cacheCreation5mTokens: Math.max(
+      0,
+      Math.round(Number(cacheCreationDetail.ephemeral_5m_input_tokens || 0)),
+    ),
+    cacheCreation1hTokens: Math.max(
+      0,
+      Math.round(Number(cacheCreationDetail.ephemeral_1h_input_tokens || 0)),
+    ),
+  });
+}
+
+function readAppendedText(file, state) {
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  if (stat.size < state.offset) {
+    state.offset = 0;
+    state.remainder = "";
+    state.decoder = new StringDecoder("utf8");
+  }
+  const delta = stat.size - state.offset;
+  if (delta <= 0) return "";
+  const buf = Buffer.allocUnsafe(delta);
+  let fd;
+  let bytesRead = 0;
+  try {
+    fd = fs.openSync(file, "r");
+    while (bytesRead < delta) {
+      const n = fs.readSync(fd, buf, bytesRead, delta - bytesRead, state.offset + bytesRead);
+      if (n <= 0) break;
+      bytesRead += n;
+    }
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+  state.offset += bytesRead;
+  return state.decoder.write(buf.subarray(0, bytesRead));
+}
+
+function scanSessionUsage(projectDir, sessionId, baselineIds, startedAtMs, scanner, flush) {
   const files = listTargetJsonlFiles(projectDir, sessionId, sessionId ? null : startedAtMs);
-  const byMessageId = new Map();
 
   for (const file of files) {
-    let raw;
-    try {
-      raw = fs.readFileSync(file, "utf8");
-    } catch {
-      continue;
+    let state = scanner.files.get(file);
+    if (!state) {
+      state = { offset: 0, remainder: "", decoder: new StringDecoder("utf8") };
+      scanner.files.set(file, state);
     }
-    for (const line of raw.split("\\n")) {
-      if (!line || !line.includes('"usage"')) continue;
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
+
+    const chunk = readAppendedText(file, state);
+    if (chunk === null) continue;
+
+    if (chunk.length > 0) {
+      const combined = state.remainder + chunk;
+      const lines = combined.split("\\n");
+      state.remainder = lines.pop() || "";
+      for (const line of lines) {
+        ingestUsageLine(line, sessionId, baselineIds, startedAtMs, scanner.byMessageId);
       }
-      if (!obj || obj.type !== "assistant" || !obj.message || !obj.message.usage) continue;
-      const msg = obj.message;
-      const msgId = msg.id || obj.uuid;
-      if (!msgId || baselineIds.has(msgId)) continue;
+    }
 
-      if (!sessionId && obj.timestamp) {
-        const tsMs = Date.parse(obj.timestamp);
-        if (!Number.isNaN(tsMs) && tsMs < startedAtMs - 1000) continue;
+    if (flush) {
+      const tail = state.remainder + state.decoder.end();
+      if (tail) {
+        for (const line of tail.split("\\n")) {
+          ingestUsageLine(line, sessionId, baselineIds, startedAtMs, scanner.byMessageId);
+        }
       }
-
-      const usage = msg.usage;
-      const model = typeof msg.model === "string" && msg.model ? msg.model : "claude-sonnet-5-5";
-      const outputTokens = Number(usage.output_tokens || 0);
-      const prev = byMessageId.get(msgId);
-      if (prev && prev.outputTokens > outputTokens) continue;
-
-      const cacheCreationDetail = usage.cache_creation || {};
-      byMessageId.set(msgId, {
-        model,
-        inputTokens: Math.max(0, Math.round(Number(usage.input_tokens || 0))),
-        outputTokens: Math.max(0, Math.round(outputTokens)),
-        cacheReadTokens: Math.max(0, Math.round(Number(usage.cache_read_input_tokens || 0))),
-        cacheCreationTokens: Math.max(0, Math.round(Number(usage.cache_creation_input_tokens || 0))),
-        cacheCreation5mTokens: Math.max(
-          0,
-          Math.round(Number(cacheCreationDetail.ephemeral_5m_input_tokens || 0)),
-        ),
-        cacheCreation1hTokens: Math.max(
-          0,
-          Math.round(Number(cacheCreationDetail.ephemeral_1h_input_tokens || 0)),
-        ),
-      });
+      state.remainder = "";
+      state.decoder = new StringDecoder("utf8");
     }
   }
 
   const byModel = new Map();
-  for (const entry of byMessageId.values()) {
+  for (const entry of scanner.byMessageId.values()) {
     const agg = byModel.get(entry.model);
     if (agg) {
       agg.inputTokens += entry.inputTokens;
@@ -518,6 +585,7 @@ async function main() {
   process.on("SIGTERM", () => forwardTermination("SIGTERM"));
   process.on("SIGHUP", () => forwardTermination("SIGHUP"));
 
+  const usageScanner = createUsageScanner();
   let reporting = false;
   const heartbeat = setInterval(async () => {
     if (reporting) return;
@@ -528,6 +596,8 @@ async function main() {
         sessionPlan.sessionId,
         baselineIds,
         startedAtMs,
+        usageScanner,
+        false,
       );
       await postJson(cleanBaseUrl, headers, "/api/tokenLease/report", {
         input: {
@@ -567,6 +637,8 @@ async function main() {
       sessionPlan.sessionId,
       baselineIds,
       startedAtMs,
+      usageScanner,
+      true,
     );
     const finished = await postJson(cleanBaseUrl, headers, "/api/tokenLease/finish", {
       input: {

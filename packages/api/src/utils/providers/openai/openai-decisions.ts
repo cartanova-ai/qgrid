@@ -11,6 +11,8 @@ import {
   OpenAIDecisionRequest,
   OpenAIDecisionResult,
 } from "../../../application/qgrid/qgrid.types";
+import { providerFetch } from "../common/http-client";
+import { jsonString } from "../common/provider-types";
 import { OpenAIProtocolError, retryAfterMsFromHeader } from "./openai-backend-protocol";
 import { type OpenAIDirectCredentials } from "./openai-direct-client";
 
@@ -31,9 +33,10 @@ export async function createOpenAIDecision(
   credentials: OpenAIDirectCredentials,
   input: OpenAIDecisionRequest,
   signal?: AbortSignal,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = providerFetch,
+  options?: { prevalidated?: boolean },
 ): Promise<OpenAIDecisionResult> {
-  const request = OpenAIDecisionRequest.parse(input);
+  const request = options?.prevalidated ? input : OpenAIDecisionRequest.parse(input);
   const timeout = AbortSignal.timeout(DECISIONS_TIMEOUT_MS);
   const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
@@ -79,11 +82,12 @@ export async function createOpenAIDecision(
   }
 
   // Refusals carry the question name too, so every question must map to exactly one answer.
-  const answered = parsed.data.answers.map((answer) => answer.name);
+  const answered = new Set(parsed.data.answers.map((answer) => answer.name));
 
   if (
-    answered.length !== request.questions.length ||
-    request.questions.some((question) => !answered.includes(question.name))
+    parsed.data.answers.length !== request.questions.length ||
+    answered.size !== request.questions.length ||
+    request.questions.some((question) => !answered.has(question.name))
   ) {
     throw new OpenAIProtocolError(
       "OpenAI Decisions must return exactly one answer per question",
@@ -98,13 +102,11 @@ export async function createOpenAIDecision(
 
 const jsonObject = z.record(z.string(), z.json());
 const jsonObjects = z.array(jsonObject).min(1);
-const plainText = z.string();
+const jsonInputData = z.union([jsonObject, jsonObjects]);
 
 /** Text content stays as is; JSON content is serialized for OpenAI's text fields. */
 function contentText(content: z.infer<ReturnType<typeof z.json>>): string {
-  const text = plainText.safeParse(content);
-
-  return text.success ? text.data : JSON.stringify(content);
+  return jsonString(content) ?? JSON.stringify(content);
 }
 
 function stateParts(state: DecideInput["state"]) {
@@ -114,7 +116,7 @@ function stateParts(state: DecideInput["state"]) {
     if (part.type === "image") return { type: "input_image" as const, image_url: part.url };
 
     // input_json takes an object or a nonempty array of objects; other JSON goes as text.
-    const data = jsonObject.or(jsonObjects).safeParse(part.value);
+    const data = jsonInputData.safeParse(part.value);
 
     return data.success
       ? { type: "input_json" as const, data: data.data }
@@ -127,7 +129,10 @@ function stateParts(state: DecideInput["state"]) {
  * "" so `OpenAIDecisionRequest` rejects them with 400 instead of OpenAI's error.
  */
 function openaiQuestion(name: string, question: DecisionQuestion): OpenAIDecisionQuestion {
-  const instructions = question.instructions == null ? "" : contentText(question.instructions);
+  const instructions =
+    question.instructions === null || question.instructions === undefined
+      ? ""
+      : contentText(question.instructions);
 
   switch (question.type) {
     case "choice":
@@ -136,7 +141,9 @@ function openaiQuestion(name: string, question: DecisionQuestion): OpenAIDecisio
         name,
         instructions,
         choices: Object.entries(question.criteria).map(([value, description]) =>
-          description == null ? { value } : { value, description: contentText(description) },
+          description === null || description === undefined
+            ? { value }
+            : { value, description: contentText(description) },
         ),
       };
     case "score":
@@ -145,7 +152,7 @@ function openaiQuestion(name: string, question: DecisionQuestion): OpenAIDecisio
         name,
         instructions,
         levels: question.criteria.map((description, index) =>
-          description == null
+          description === null || description === undefined
             ? { label: String(index) }
             : { label: String(index), description: contentText(description) },
         ),
@@ -153,10 +160,10 @@ function openaiQuestion(name: string, question: DecisionQuestion): OpenAIDecisio
     case "boolean": {
       const parts = [
         instructions || undefined,
-        question.criteria?.true == null
+        question.criteria?.true === null || question.criteria?.true === undefined
           ? undefined
           : `Criteria for true:\n${contentText(question.criteria.true)}`,
-        question.criteria?.false == null
+        question.criteria?.false === null || question.criteria?.false === undefined
           ? undefined
           : `Criteria for false:\n${contentText(question.criteria.false)}`,
       ].filter((part) => part !== undefined);

@@ -37,7 +37,14 @@ interface ComplexityState {
   schemas: number;
 }
 
-export function parseAndValidateCallerSchemas(input: CallerSchemasInput): JsonValue | undefined {
+export interface ValidatedCallerSchemas {
+  outputSchema: JsonValue | undefined;
+  serializedToolSchemas: string[];
+}
+
+export function parseAndValidateCallerSchemasDetailed(
+  input: CallerSchemasInput,
+): ValidatedCallerSchemas {
   const state: ComplexityState = {
     utf8Bytes: 0,
     nodes: 0,
@@ -67,6 +74,8 @@ export function parseAndValidateCallerSchemas(input: CallerSchemasInput): JsonVa
     outputSchema = parsed;
   }
 
+  const serializedToolSchemas: string[] = [];
+
   for (const [index, tool] of (input.tools ?? []).entries()) {
     addToolMetadataUtf8Bytes(tool, index, state);
 
@@ -79,13 +88,19 @@ export function parseAndValidateCallerSchemas(input: CallerSchemasInput): JsonVa
       throw new CallerSchemaValidationError(`${path} must be JSON-serializable`);
     }
 
+    serializedToolSchemas.push(serialized.data);
+
     // buildToolCallSchema embeds this serialization inside another JSON string. Charge the
     // escaped outer-string representation before that composed description is materialized.
     addUtf8Bytes(jsonStringContentUtf8ByteUpperBound(serialized.data), path, state);
     state.schemas += 1;
   }
 
-  return outputSchema;
+  return { outputSchema, serializedToolSchemas };
+}
+
+export function parseAndValidateCallerSchemas(input: CallerSchemasInput): JsonValue | undefined {
+  return parseAndValidateCallerSchemasDetailed(input).outputSchema;
 }
 
 export function serializeAndValidateDispatchSchema(

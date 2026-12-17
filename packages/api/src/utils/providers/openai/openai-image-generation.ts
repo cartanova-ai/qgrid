@@ -144,8 +144,35 @@ interface PngDimensions {
   height: number;
 }
 
-function inspectGeneratedPng(base64: string, requireTransparency: boolean): PngDimensions {
-  if (base64.length > Math.ceil(MAX_PNG_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+const standaloneImageResponseSchema = z.object({
+  data: z
+    .array(z.object({ b64_json: z.string().min(1), revised_prompt: z.string().nullish() }))
+    .min(1)
+    .max(16),
+  quality: z.string().optional(),
+  model: z.string().optional(),
+  background: z.string().optional(),
+  usage: ImageGenerationMetadata.shape.usage,
+});
+
+function parsePngAsync(bytes: Buffer): Promise<PNG> {
+  return new Promise((resolve, reject) => {
+    new PNG().parse(bytes, (error, data) => {
+      if (error || !data) reject(error ?? new Error("invalid PNG"));
+      else resolve(data);
+    });
+  });
+}
+
+async function inspectGeneratedPng(
+  base64: string,
+  requireTransparency: boolean,
+): Promise<PngDimensions> {
+  if (
+    base64.length % 4 !== 0 ||
+    base64.length > Math.ceil(MAX_PNG_BYTES / 3) * 4 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)
+  ) {
     throw new OpenAIProtocolError("Invalid or oversized generated PNG");
   }
 
@@ -169,7 +196,7 @@ function inspectGeneratedPng(base64: string, requireTransparency: boolean): PngD
   let image: PNG;
 
   try {
-    image = PNG.sync.read(bytes);
+    image = await parsePngAsync(bytes);
   } catch {
     throw new OpenAIProtocolError("Image generation returned an invalid PNG");
   }
@@ -218,51 +245,44 @@ export async function readStandaloneImageResponse(
     reader.releaseLock();
   }
 
-  const schema = z.object({
-    data: z
-      .array(z.object({ b64_json: z.string().min(1), revised_prompt: z.string().nullish() }))
-      .min(1)
-      .max(16),
-    quality: z.string().optional(),
-    model: z.string().optional(),
-    background: z.string().optional(),
-    usage: ImageGenerationMetadata.shape.usage,
-  });
-
-  let parsed: z.infer<typeof schema>;
+  let parsed: z.infer<typeof standaloneImageResponseSchema>;
 
   try {
-    parsed = schema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    parsed = standaloneImageResponseSchema.parse(
+      JSON.parse(Buffer.concat(chunks).toString("utf8")),
+    );
   } catch {
     throw new OpenAIProtocolError("Invalid standalone image response");
   }
 
   const background = parsed.background ?? (requireTransparency ? "transparent" : undefined);
 
-  return parsed.data.map((item, index) => {
-    const dimensions = inspectGeneratedPng(item.b64_json, requireTransparency);
+  return Promise.all(
+    parsed.data.map(async (item, index) => {
+      const dimensions = await inspectGeneratedPng(item.b64_json, requireTransparency);
 
-    const generation: ImageGenerationMetadata = {
-      route: "codex-images",
-      model: parsed.model ?? "gpt-image-2",
-      size: `${dimensions.width}x${dimensions.height}`,
-    };
+      const generation: ImageGenerationMetadata = {
+        route: "codex-images",
+        model: parsed.model ?? "gpt-image-2",
+        size: `${dimensions.width}x${dimensions.height}`,
+      };
 
-    if (background) generation.background = background;
+      if (background) generation.background = background;
 
-    if (parsed.quality) generation.quality = parsed.quality;
+      if (parsed.quality) generation.quality = parsed.quality;
 
-    if (index === 0 && parsed.usage) generation.usage = parsed.usage;
+      if (index === 0 && parsed.usage) generation.usage = parsed.usage;
 
-    const event: OpenAINormalizedEvent = {
-      type: "image",
-      base64: item.b64_json,
-      mimeType: "image/png",
-      generation,
-    };
+      const event: OpenAINormalizedEvent = {
+        type: "image",
+        base64: item.b64_json,
+        mimeType: "image/png",
+        generation,
+      };
 
-    if (item.revised_prompt) event.revisedPrompt = item.revised_prompt;
+      if (item.revised_prompt) event.revisedPrompt = item.revised_prompt;
 
-    return event;
-  });
+      return event;
+    }),
+  );
 }

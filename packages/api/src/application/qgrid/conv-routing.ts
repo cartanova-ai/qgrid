@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 /**
  * conv-routing — 대화 연속성(cache affinity) 좌표 검증/구성.
@@ -7,19 +7,26 @@ import { createHash } from "node:crypto";
  * Direct provider(OpenAI, Grok)의 epoch=-1 좌표는 system/model hash와 opaque affinity를 검증한 뒤
  * token 선택과 prompt-cache 힌트로만 사용한다.
  */
-import { z } from "zod";
-
 import {
   type ReuseThreadCoord,
   type SessionPinHint,
 } from "../../utils/providers/common/provider-dispatcher";
 import {
-  jsonValueSchema,
   type JsonValue,
   type ProviderId,
   type UserInput,
 } from "../../utils/providers/common/provider-types";
 import { type QgridThreadCoord, type QueryInput, type QgridToolResultInput } from "./qgrid.types";
+
+function parseHistoryJson(rawHistory: string): Array<JsonValue> {
+  const parsed: JsonValue = JSON.parse(rawHistory);
+
+  if (!Array.isArray(parsed)) {
+    throw new TypeError("history must be a JSON array");
+  }
+
+  return parsed;
+}
 
 export function systemHash(system?: string, modelNamespace?: string): string {
   return createHash("sha256")
@@ -55,6 +62,8 @@ export interface ConvDecision {
 // HTTPS direct transport 로 prompt_cache_key affinity 를 쓰는 provider.
 export type DirectProviderId = Extract<ProviderId, "openai" | "grok">;
 
+const OPAQUE_AFFINITY_KEY_RE = /^[0-9a-f]{64}$/;
+
 export interface ConvRoutingOptions {
   directProvider?: DirectProviderId;
   // 보통 `<provider>/<model>`. 같은 system 이라도 provider/model 이 다르면 좌표를 공유하지 않는다.
@@ -68,31 +77,41 @@ export function decideConvRouting(
 ): ConvDecision {
   const directProvider = options.directProvider;
 
-  const sysHash = systemHash(
-    input.system,
+  const modelNamespace =
     directProvider === undefined
       ? undefined
-      : (options.modelNamespace ?? input.model ?? directProvider),
-  );
+      : (options.modelNamespace ?? input.model ?? directProvider);
 
-  const history: Array<JsonValue> | undefined = input.history
-    ? z.array(jsonValueSchema).parse(JSON.parse(input.history))
-    : undefined;
-
+  const sysHash = systemHash(input.system, modelNamespace);
+  const history = input.history ? parseHistoryJson(input.history) : undefined;
   const coord = input.runContext?.threadCoord;
+  const isToolLoop = Boolean(input.tools?.length) || Boolean(input.toolResults?.length);
 
-  // 재사용 자격: 좌표 존재 + system 동일. sessionKey 격리 + systemHash 로 대화 동일성이
-  // 보장되고, 공통 prefix 는 백엔드가 prompt_cache_key 고정으로 알아서 캐시한다.
-  const directCoordEligible =
-    directProvider !== undefined &&
-    coord?.epoch === -1 &&
-    coord.systemHash === sysHash &&
-    input.cacheAffinityKey !== undefined &&
-    coord.threadId === input.cacheAffinityKey;
+  let cacheKey: string | undefined;
+  let directCoordEligible = false;
 
-  // affinity 를 요청하지 않은 one-shot 요청에 임의 키를 붙이면 transport 가 그 소켓을
-  // affinity 소켓으로 오인해 재사용되지 않을 연결을 계속 붙들어 둔다 → 키를 비워 둔다.
-  const cacheKey = directProvider === undefined ? undefined : input.cacheAffinityKey;
+  if (directProvider !== undefined) {
+    if (input.cacheAffinityKey !== undefined) {
+      cacheKey = input.cacheAffinityKey;
+      directCoordEligible =
+        coord?.epoch === -1 &&
+        coord.systemHash === sysHash &&
+        coord.threadId === input.cacheAffinityKey;
+    } else if (isToolLoop) {
+      if (
+        coord?.epoch === -1 &&
+        coord.systemHash === sysHash &&
+        OPAQUE_AFFINITY_KEY_RE.test(coord.threadId)
+      ) {
+        cacheKey = coord.threadId;
+        directCoordEligible = true;
+      } else if (input.tools?.length) {
+        cacheKey = createHash("sha256")
+          .update(`${modelNamespace}\0toolrun\0${randomUUID()}`)
+          .digest("hex");
+      }
+    }
+  }
 
   return {
     // tool follow-up도 실행 user 줄에 결과를 사용해 계속 답하라는 안내를 담는다.
@@ -100,7 +119,7 @@ export function decideConvRouting(
     coldHistory: history,
     systemHash: sysHash,
     promptCacheKey: cacheKey,
-    preferredTokenId: directCoordEligible ? coord.workerId : undefined,
+    preferredTokenId: directCoordEligible && coord ? coord.workerId : undefined,
   };
 }
 

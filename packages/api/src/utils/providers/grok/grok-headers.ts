@@ -31,8 +31,13 @@ export function grokPlatform(
   return { os, arch: arch === "arm64" ? "aarch64" : "x86_64" };
 }
 
+const DEFAULT_PLATFORM: GrokPlatform = grokPlatform(process.platform, process.arch);
+const DEFAULT_SHELL_USER_AGENT = `grok-shell/${GROK_BUILD_VERSION} (${DEFAULT_PLATFORM.os}; ${DEFAULT_PLATFORM.arch})`;
+
 /** `grok-shell/<ver> (<os>; <arch>)` (grok-build 1.0.45 xai-grok-sampler/src/client.rs:457-463). */
-export function grokShellUserAgent(platform: GrokPlatform = grokPlatform()): string {
+export function grokShellUserAgent(platform?: GrokPlatform): string {
+  if (!platform) return DEFAULT_SHELL_USER_AGENT;
+
   return `grok-shell/${GROK_BUILD_VERSION} (${platform.os}; ${platform.arch})`;
 }
 
@@ -42,13 +47,19 @@ export function grokMediaUserAgent(): string {
 }
 
 const TRACEPARENT_PATTERN = /^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-01$/;
+const ZERO_TRACE_ID = "00000000000000000000000000000000";
+const ZERO_PARENT_ID = "0000000000000000";
 
 /** W3C trace context `00-<trace-id>-<parent-id>-01` with non-zero random ids. */
 export function generateTraceparent(): string {
   for (;;) {
-    const traceparent = `00-${randomBytes(16).toString("hex")}-${randomBytes(8).toString("hex")}-01`;
+    const hex = randomBytes(24).toString("hex");
+    const traceId = hex.slice(0, 32);
+    const parentId = hex.slice(32);
 
-    if (TRACEPARENT_PATTERN.test(traceparent)) return traceparent;
+    if (traceId !== ZERO_TRACE_ID && parentId !== ZERO_PARENT_ID) {
+      return `00-${traceId}-${parentId}-01`;
+    }
   }
 }
 
@@ -90,54 +101,53 @@ export interface GrokChatHeaderOptions {
 }
 
 /** Headers for `POST {proxy}/responses`, in the order of the 1.0.60 golden capture. */
-export function buildGrokChatHeaders(options: GrokChatHeaderOptions): Record<string, string> {
+export function buildGrokChatHeaders(options: GrokChatHeaderOptions) {
   const traceparent = options.traceparent ?? generateTraceparent();
 
-  if (!TRACEPARENT_PATTERN.test(traceparent))
+  if (options.traceparent !== undefined && !TRACEPARENT_PATTERN.test(traceparent))
     throw new TypeError("traceparent must be a W3C 00-<32hex>-<16hex>-01 value");
 
-  // A Map keeps insertion order, which is the wire order of the golden capture.
-  const headers = new Map(
-    Object.entries({
-      "content-type": "application/json",
-      "user-agent": grokShellUserAgent(options.platform),
-      "x-grok-client-mode": GROK_CLIENT_MODE,
-      "x-xai-token-auth": "xai-grok-cli",
-      "x-authenticateresponse": "authenticate-response",
-      "x-compactions-remaining": nonNegativeInteger(
-        "compactionsRemaining",
-        options.compactionsRemaining ?? GROK_COMPACTIONS_REMAINING_DEFAULT,
-      ),
-      "x-compaction-at": String(GROK_COMPACTION_AT),
-      "x-grok-client-version": GROK_BUILD_VERSION,
-      "x-grok-user-id": requiredValue("userId", options.userId),
-      "x-grok-conv-group-id": requiredValue("convGroupId", options.convGroupId),
-      "x-grok-client-identifier": GROK_CLIENT_IDENTIFIER,
-      authorization: bearerValue(options.bearer),
-      traceparent,
-      "x-grok-conv-id": requiredValue("convId", options.convId),
-      "x-grok-req-id": requiredValue("reqId", options.reqId),
-      "x-grok-model-override": requiredValue("model", options.model),
-      "x-grok-session-id": requiredValue("sessionId", options.sessionId),
-      "x-grok-agent-id": requiredValue("agentId", options.agentId),
-      "x-grok-turn-idx": nonNegativeInteger("turnIdx", options.turnIdx),
-    }),
+  const headers: Record<string, string> = {};
+
+  headers["content-type"] = "application/json";
+  headers["user-agent"] = grokShellUserAgent(options.platform);
+  headers["x-grok-client-mode"] = GROK_CLIENT_MODE;
+  headers["x-xai-token-auth"] = "xai-grok-cli";
+  headers["x-authenticateresponse"] = "authenticate-response";
+  headers["x-compactions-remaining"] = nonNegativeInteger(
+    "compactionsRemaining",
+    options.compactionsRemaining ?? GROK_COMPACTIONS_REMAINING_DEFAULT,
   );
+  headers["x-compaction-at"] = String(GROK_COMPACTION_AT);
+  headers["x-grok-client-version"] = GROK_BUILD_VERSION;
+  headers["x-grok-user-id"] = requiredValue("userId", options.userId);
+  headers["x-grok-conv-group-id"] = requiredValue("convGroupId", options.convGroupId);
+  headers["x-grok-client-identifier"] = GROK_CLIENT_IDENTIFIER;
+  headers.authorization = bearerValue(options.bearer);
+  headers.traceparent = traceparent;
+  headers["x-grok-conv-id"] = requiredValue("convId", options.convId);
+  headers["x-grok-req-id"] = requiredValue("reqId", options.reqId);
+  headers["x-grok-model-override"] = requiredValue("model", options.model);
+  headers["x-grok-session-id"] = requiredValue("sessionId", options.sessionId);
+  headers["x-grok-agent-id"] = requiredValue("agentId", options.agentId);
+  headers["x-grok-turn-idx"] = nonNegativeInteger("turnIdx", options.turnIdx);
 
   // Not present in the capture; grok-build 1.0.45 client.rs:560-605 sends it with the turn
   // index group on retries only.
-  if (options.transientRetry !== undefined)
-    headers.set(
-      "x-grok-transient-retry",
-      nonNegativeInteger("transientRetry", options.transientRetry),
+  if (options.transientRetry !== undefined) {
+    headers["x-grok-transient-retry"] = nonNegativeInteger(
+      "transientRetry",
+      options.transientRetry,
     );
-  headers.set("accept", "text/event-stream");
-  headers.set("x-grok-doom-loop-check", String(GROK_DOOM_LOOP_CHECK));
-  headers.set("x-grok-exact-repetition-check", String(GROK_EXACT_REPETITION_CHECK));
+  }
 
-  if (options.zstd) headers.set("content-encoding", "zstd");
+  headers.accept = "text/event-stream";
+  headers["x-grok-doom-loop-check"] = String(GROK_DOOM_LOOP_CHECK);
+  headers["x-grok-exact-repetition-check"] = String(GROK_EXACT_REPETITION_CHECK);
 
-  return Object.fromEntries(headers);
+  if (options.zstd) headers["content-encoding"] = "zstd";
+
+  return headers;
 }
 
 export interface GrokProxyGetHeaderOptions {
@@ -151,23 +161,21 @@ export interface GrokProxyGetHeaderOptions {
  * Headers for proxy GETs (`/settings`, `/models`, `/billing`, `/user`). Order follows the
  * 1.0.60 capture of `GET /settings`.
  */
-export function buildGrokProxyGetHeaders(
-  options: GrokProxyGetHeaderOptions,
-): Record<string, string> {
-  const headers = new Map([
-    ["authorization", bearerValue(options.bearer)],
-    ["x-xai-token-auth", "xai-grok-cli"],
-    ["x-userid", requiredValue("userId", options.userId)],
-    ["x-grok-client-version", GROK_BUILD_VERSION],
-  ]);
+export function buildGrokProxyGetHeaders(options: GrokProxyGetHeaderOptions) {
+  const headers: Record<string, string> = {};
 
-  if (options.email !== undefined) headers.set("x-email", requiredValue("email", options.email));
-  headers.set("x-grok-client-identifier", GROK_CLIENT_IDENTIFIER);
-  headers.set("x-grok-client-mode", GROK_CLIENT_MODE);
-  headers.set("accept", "*/*");
-  headers.set("user-agent", grokShellUserAgent(options.platform));
+  headers.authorization = bearerValue(options.bearer);
+  headers["x-xai-token-auth"] = "xai-grok-cli";
+  headers["x-userid"] = requiredValue("userId", options.userId);
+  headers["x-grok-client-version"] = GROK_BUILD_VERSION;
 
-  return Object.fromEntries(headers);
+  if (options.email !== undefined) headers["x-email"] = requiredValue("email", options.email);
+  headers["x-grok-client-identifier"] = GROK_CLIENT_IDENTIFIER;
+  headers["x-grok-client-mode"] = GROK_CLIENT_MODE;
+  headers.accept = "*/*";
+  headers["user-agent"] = grokShellUserAgent(options.platform);
+
+  return headers;
 }
 
 /**

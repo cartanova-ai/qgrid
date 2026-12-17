@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-import { type JsonValue } from "../common/provider-types";
+import { providerFetch } from "../common/http-client";
+import { isJsonObject, type JsonValue, jsonString } from "../common/provider-types";
 import {
   classifyGrokHttpError,
   GrokProtocolError,
@@ -172,6 +173,14 @@ function connectFailure(cause: unknown): GrokHttpError {
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
+function bufferToUint8Array(buf: Buffer): Uint8Array<ArrayBuffer> {
+  if (buf.buffer instanceof ArrayBuffer) {
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+
+  return new Uint8Array(buf);
+}
+
 function sniffImageMediaType(bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
 
@@ -179,9 +188,19 @@ function sniffImageMediaType(bytes: Uint8Array): string | undefined {
     return "image/png";
 
   if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
-  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
 
-  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
 
   return undefined;
 }
@@ -209,11 +228,14 @@ function assertImagesAllowed(response: GrokImageResponse): void {
 }
 
 /** Decodes a validated image response. `mime_type` wins; otherwise the bytes are sniffed. */
-export function decodeGrokImages(response: GrokImageResponse): GrokDecodedImages {
-  assertImagesAllowed(response);
+export function decodeGrokImages(
+  response: GrokImageResponse,
+  options?: { validated?: boolean },
+): GrokDecodedImages {
+  if (!options?.validated) assertImagesAllowed(response);
 
   const images = response.data.map((image): GrokDecodedImage => {
-    const bytes = new Uint8Array(Buffer.from(image.b64_json, "base64"));
+    const bytes = bufferToUint8Array(Buffer.from(image.b64_json, "base64"));
 
     const mediaType = image.mime_type?.startsWith("image/")
       ? image.mime_type
@@ -238,13 +260,6 @@ export function decodeGrokImages(response: GrokImageResponse): GrokDecodedImages
   return result;
 }
 
-// Fields @ai-sdk/xai reads that grok-types' GrokVideoStatus leaves loose
-// (xai-video-model.ts:782-812): `respect_moderation` nests under `video`.
-const VideoStatusExtras = z.looseObject({
-  video: z.looseObject({ respect_moderation: z.boolean().nullish() }).nullish(),
-  error: z.looseObject({ code: z.string().nullish(), message: z.string().nullish() }).nullish(),
-});
-
 export interface GrokVideoSummary {
   status: "pending" | "done" | "failed";
   url?: string;
@@ -258,9 +273,7 @@ export interface GrokVideoSummary {
  * `expired` and a `done` without a URL are failures (xai-video-model.ts:643-705).
  */
 export function summarizeGrokVideoStatus(status: GrokVideoStatus): GrokVideoSummary {
-  const extras = VideoStatusExtras.parse(status);
-
-  if (extras.video?.respect_moderation === false) throw new GrokContentPolicyError("video");
+  if (status.video?.respect_moderation === false) throw new GrokContentPolicyError("video");
   const ticks = status.usage?.cost_in_usd_ticks;
 
   const base: Omit<GrokVideoSummary, "status"> = { mimeType: "video/mp4" };
@@ -271,7 +284,7 @@ export function summarizeGrokVideoStatus(status: GrokVideoStatus): GrokVideoSumm
     return { ...base, status: "failed", error: "Video generation request expired." };
 
   if (status.status === "failed") {
-    const error = extras.error?.message ?? extras.error?.code ?? "Video generation failed.";
+    const error = status.error?.message ?? status.error?.code ?? "Video generation failed.";
 
     return { ...base, status: "failed", error };
   }
@@ -316,7 +329,7 @@ export class GrokMediaClient implements GrokMediaPort {
   readonly timeouts: GrokMediaTimeouts;
 
   constructor(options: GrokMediaClientOptions = {}) {
-    this.fetchImpl = options.fetch ?? fetch;
+    this.fetchImpl = options.fetch ?? providerFetch;
     this.baseUrl = (options.baseUrl ?? GROK_PUBLIC_API_URL).replace(/\/+$/, "");
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...options.timeouts };
   }
@@ -386,8 +399,7 @@ export class GrokMediaClient implements GrokMediaPort {
 
     const status = parseVideoStatus(response.status, text);
 
-    if (VideoStatusExtras.parse(status).video?.respect_moderation === false)
-      throw new GrokContentPolicyError("video");
+    if (status.video?.respect_moderation === false) throw new GrokContentPolicyError("video");
 
     return status;
   }
@@ -440,14 +452,13 @@ export class GrokMediaClient implements GrokMediaPort {
       call.totalMs,
     );
 
-    let readTimer: ReturnType<typeof setTimeout> | undefined;
+    const readTimer = setTimeout(
+      () => fire(new GrokMediaTimeoutError("read", call.readMs)),
+      call.readMs,
+    );
 
     const armRead = () => {
-      clearTimeout(readTimer);
-      readTimer = setTimeout(
-        () => fire(new GrokMediaTimeoutError("read", call.readMs)),
-        call.readMs,
-      );
+      readTimer.refresh();
     };
 
     const onAbort = () => controller.abort(signal?.reason);
@@ -617,13 +628,6 @@ function parseJson<T>(schema: z.ZodType<T>, text: string, what: string): T {
   return parsed.data;
 }
 
-const JsonObject = z.record(z.string(), z.unknown());
-
-const LooseVideoStatus = z.looseObject({
-  status: z.string().nullish(),
-  video: z.looseObject({ url: z.string().nullish() }).nullish(),
-});
-
 /**
  * 202 means pending, possibly with an empty or partial body (xai-video-model.ts:876-894;
  * grok-build video_gen/mod.rs:442 accepts it too). A 200 without `status` but with a video URL
@@ -632,7 +636,7 @@ const LooseVideoStatus = z.looseObject({
 function parseVideoStatus(httpStatus: number, text: string): GrokVideoStatus {
   if (httpStatus === 202) {
     if (!text.trim()) return { status: "pending" };
-    let json: unknown;
+    let json: JsonValue;
 
     try {
       json = JSON.parse(text);
@@ -640,27 +644,32 @@ function parseVideoStatus(httpStatus: number, text: string): GrokVideoStatus {
       return { status: "pending" };
     }
 
-    const object = JsonObject.safeParse(json);
-    const loose = LooseVideoStatus.safeParse(json);
+    if (!isJsonObject(json)) return { status: "pending" };
 
-    if (!object.success || !loose.success) return { status: "pending" };
+    const rawStatus = json.status;
 
-    const parsed = GrokVideoStatus.safeParse({
-      ...object.data,
-      status: loose.data.status ?? "pending",
-    });
+    const candidate =
+      rawStatus === undefined || rawStatus === null ? { ...json, status: "pending" } : json;
+
+    const parsed = GrokVideoStatus.safeParse(candidate);
 
     return parsed.success ? parsed.data : { status: "pending" };
   }
 
   const json = parseJsonText(text, "video status");
-  const object = JsonObject.safeParse(json);
-  const loose = LooseVideoStatus.safeParse(json);
 
-  if (!object.success || !loose.success)
+  if (!isJsonObject(json))
     throw new GrokProtocolError("Grok video status response has an unexpected shape");
-  const status = loose.data.status ?? (loose.data.video?.url ? "done" : "pending");
-  const parsed = GrokVideoStatus.safeParse({ ...object.data, status });
+
+  const rawStatus = json.status;
+  const video = isJsonObject(json.video) ? json.video : undefined;
+
+  const candidate =
+    rawStatus === undefined || rawStatus === null
+      ? { ...json, status: jsonString(video?.url) ? "done" : "pending" }
+      : json;
+
+  const parsed = GrokVideoStatus.safeParse(candidate);
 
   if (!parsed.success)
     throw new GrokProtocolError("Grok video status response has an unexpected shape");
@@ -681,23 +690,27 @@ async function readBody(
   let text = "";
   let total = 0;
 
-  for (;;) {
-    const { done, value } = await reader.read();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
 
-    if (done) break;
-    onChunk();
-    total += value.byteLength;
+      if (done) break;
+      onChunk();
+      total += value.byteLength;
 
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
 
-      if (truncate)
-        return text + decoder.decode(value.subarray(0, maxBytes - (total - value.byteLength)));
-      throw new BodyLimitError(`Grok media response exceeded ${maxBytes} bytes`);
+        if (truncate)
+          return text + decoder.decode(value.subarray(0, maxBytes - (total - value.byteLength)));
+        throw new BodyLimitError(`Grok media response exceeded ${maxBytes} bytes`);
+      }
+
+      text += decoder.decode(value, { stream: true });
     }
 
-    text += decoder.decode(value, { stream: true });
+    return text + decoder.decode();
+  } finally {
+    reader.releaseLock();
   }
-
-  return text + decoder.decode();
 }

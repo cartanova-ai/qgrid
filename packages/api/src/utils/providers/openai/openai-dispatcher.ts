@@ -3,6 +3,7 @@ import {
   type OpenAIDecisionResult,
 } from "../../../application/qgrid/qgrid.types";
 import { type OpenAICredentials } from "../../../application/token/token.types";
+import { providerFetch } from "../common/http-client";
 import {
   type GenerateRequest,
   type GenerateResult,
@@ -49,14 +50,15 @@ export class OpenAIDispatcher implements ProviderDispatcher {
     transportKind: OpenAITransportKind = resolveOpenAITransportKind(),
     dependencies: OpenAIDispatcherDependencies = {},
   ) {
-    const fetchImpl = dependencies.fetch ?? fetch;
+    const fetchImpl = dependencies.fetch ?? providerFetch;
     this.voiceClient = dependencies.voiceClient ?? new OpenAIVoiceClient({ fetch: fetchImpl });
     this.pool = new OpenAITokenPool(fetchImpl);
 
     this.responses = new OpenAIResponsesRuntime(
       this.pool,
       transportKind,
-      dependencies.clientFactory ?? ((options) => new OpenAIDirectClient(options)),
+      dependencies.clientFactory ??
+        ((options) => new OpenAIDirectClient({ fetch: fetchImpl, ...options })),
     );
   }
 
@@ -192,14 +194,16 @@ export class OpenAIDispatcher implements ProviderDispatcher {
   // ---- Native Decisions ----------------------------------------------------
 
   async decide(
-    request: OpenAIDecisionRequest & MediaTokenSelection & { signal?: AbortSignal },
+    request: OpenAIDecisionRequest &
+      MediaTokenSelection & { signal?: AbortSignal; prevalidated?: boolean },
   ): Promise<MediaDispatchResult<OpenAIDecisionResult>> {
-    const { preferredTokenId, requirePreferredToken, signal, ...decision } = request;
+    const { preferredTokenId, requirePreferredToken, signal, prevalidated, ...decision } = request;
 
     return this.pool.runWithToken(
       { preferredTokenId, requirePreferredToken },
       signal,
-      (credentials) => createOpenAIDecision(credentials, decision, signal, this.pool.fetchImpl),
+      (credentials) =>
+        createOpenAIDecision(credentials, decision, signal, this.pool.fetchImpl, { prevalidated }),
       { refreshQuota: false },
     );
   }

@@ -218,6 +218,8 @@ class TokenModelClass extends BaseModelClass<
     const { qb } = this.getSubsetQueries(subset);
     qb.where("tokens.active", true);
     qb.where("tokens.provider", provider);
+    qb.orderBy("tokens.ord", "asc");
+    qb.orderBy("tokens.id", "asc");
 
     const result = await this.executeSubsetQuery({
       subset,
@@ -473,14 +475,81 @@ class TokenModelClass extends BaseModelClass<
       .update({ active: false });
   }
 
+  /**
+   * Persist refreshed credentials only when the row still exists and (if supplied) still holds
+   * `expectedCredentials`, preventing an out-of-order refresh from overwriting newer tokens.
+   */
+  async updateCredentialsIfUnchanged(
+    id: number,
+    nextCredentials: TokenCredentials,
+    expectedCredentials?: TokenCredentials,
+  ): Promise<boolean> {
+    const wdb = this.getPuri("w");
+
+    return wdb.transaction(async (trx) => {
+      const token = await trx
+        .from("tokens")
+        .select({ credentials: "credentials" })
+        .where("id", id)
+        .forUpdate()
+        .first();
+
+      if (!token) return false;
+
+      if (
+        expectedCredentials !== undefined &&
+        !isDeepStrictEqual(token.credentials, expectedCredentials)
+      ) {
+        return false;
+      }
+
+      await trx.knex.raw(
+        "UPDATE tokens SET credentials = ?::jsonb, reauth_required = false WHERE id = ?",
+        [JSON.stringify(nextCredentials), id],
+      );
+
+      return true;
+    });
+  }
+
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async reorder(ids: number[]): Promise<{ done: boolean }> {
+    if (ids.length === 0) return { done: true };
+
+    const deduped = new Map<number, number>();
+
+    for (let i = 0; i < ids.length; i++) {
+      deduped.set(ids[i]!, i);
+    }
+
+    const entries = [...deduped.entries()];
+    const BATCH_SIZE = 10_000;
     const wdb = this.getPuri("w");
-    await wdb.transaction(async (trx) => {
-      for (let i = 0; i < ids.length; i++) {
-        await trx.table("tokens").where("id", ids[i]!).update({ ord: i });
+
+    const runBatches = async (knex: typeof wdb.knex) => {
+      for (let offset = 0; offset < entries.length; offset += BATCH_SIZE) {
+        const batch = entries.slice(offset, offset + BATCH_SIZE);
+        const placeholders = batch.map(() => "(?::int, ?::int)").join(", ");
+        const bindings: number[] = [];
+
+        for (const [id, ord] of batch) {
+          bindings.push(id, ord);
+        }
+
+        await knex.raw(
+          `UPDATE tokens AS t SET ord = v.ord FROM (VALUES ${placeholders}) AS v(id, ord) WHERE t.id = v.id`,
+          bindings,
+        );
       }
-    });
+    };
+
+    if (entries.length <= BATCH_SIZE) {
+      await runBatches(wdb.knex);
+    } else {
+      await wdb.transaction(async (trx) => {
+        await runBatches(trx.knex);
+      });
+    }
 
     return { done: true };
   }

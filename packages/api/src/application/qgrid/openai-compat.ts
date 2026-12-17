@@ -120,8 +120,6 @@ function sendError(reply: FastifyReply, status: number, message: string) {
   return reply.status(status).send({ error: { message, type, code: null } });
 }
 
-// ponytail: calls QgridFrame.query outside Sonamu's HTTP context, so a client disconnect does not
-// abort the provider call and 429 Retry-After headers are not set. Fix when adding streaming.
 export async function chatCompletionsHandler(request: FastifyRequest, reply: FastifyReply) {
   const parsed = ChatCompletionRequest.safeParse(request.body);
 
@@ -142,8 +140,22 @@ export async function chatCompletionsHandler(request: FastifyRequest, reply: Fas
     throw e;
   }
 
+  const abortController = new AbortController();
+  const abort = () => abortController.abort();
+
+  const abortOnIncompleteResponseClose = () => {
+    if (!reply.raw.writableEnded) abort();
+  };
+
+  request.raw.once("aborted", abort);
+  reply.raw.once("close", abortOnIncompleteResponseClose);
+
+  if (request.raw.aborted || (reply.raw.destroyed && !reply.raw.writableEnded)) {
+    abort();
+  }
+
   try {
-    const result = await QgridFrame.query(input);
+    const result = await QgridFrame.executeQuery(input, abortController.signal);
 
     return reply.send(toChatCompletion(result, input.model ?? ""));
   } catch (e) {
@@ -151,5 +163,8 @@ export async function chatCompletionsHandler(request: FastifyRequest, reply: Fas
     getLogger(["qgrid", "openai-compat"]).error(`${error}`);
 
     return sendError(reply, errorStatusCode(error), error.message);
+  } finally {
+    request.raw.removeListener("aborted", abort);
+    reply.raw.removeListener("close", abortOnIncompleteResponseClose);
   }
 }

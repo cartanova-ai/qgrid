@@ -3,11 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type RequestLogSubsetP } from "@/services/sonamu.generated";
 
-import { RequestLogTable } from "./RequestLogTable";
+import { buildAggregateRefreshSignature, RequestLogTable } from "./RequestLogTable";
 
 const hooks = vi.hoisted(() => ({
   useRequestLogs: vi.fn(),
   useTotalCost: vi.fn(),
+  useTokens: vi.fn(),
+  useQuery: vi.fn(),
+}));
+
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: hooks.useQuery,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -18,13 +24,27 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/services/services.generated", () => {
   const empty = { data: undefined, refresh: vi.fn() };
   return {
-    TokenService: { useTokens: () => empty },
+    TokenService: { useTokens: hooks.useTokens },
     QgridService: {
       useProjectNames: () => empty,
       useModelNames: () => empty,
       useTotalCost: hooks.useTotalCost,
+      totalCostQueryOptions: (params: Record<string, unknown>) => ({
+        queryKey: ["Qgrid", "totalCost", params],
+        queryFn: vi.fn(),
+        __kind: "totalCost",
+        __params: params,
+      }),
     },
-    RequestLogService: { useRequestLogs: hooks.useRequestLogs },
+    RequestLogService: {
+      useRequestLogs: hooks.useRequestLogs,
+      getRequestLogsQueryOptions: (subset: string, params: Record<string, unknown>) => ({
+        queryKey: ["RequestLog", "getRequestLogs", subset, params],
+        queryFn: vi.fn(),
+        __kind: params.queryMode === "count" ? "count" : "list",
+        __params: params,
+      }),
+    },
   };
 });
 
@@ -61,7 +81,19 @@ const row: RequestLogSubsetP = {
 
 type Query = { data?: unknown; isLoading?: boolean; isError?: boolean };
 
-function mockQueries({ list, count }: { list: Query; count: Query }) {
+function mockQueries({ list, count, cost }: { list: Query; count: Query; cost?: Query }) {
+  hooks.useQuery.mockImplementation(
+    (options: { __kind?: string; __params?: { queryMode?: string } }) => ({
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+      ...(options.__kind === "totalCost"
+        ? (cost ?? { data: undefined })
+        : options.__params?.queryMode === "count"
+          ? count
+          : list),
+    }),
+  );
   hooks.useRequestLogs.mockImplementation((_subset: string, params: { queryMode?: string }) => ({
     isLoading: false,
     isError: false,
@@ -79,6 +111,10 @@ function render() {
 
 describe("RequestLogTable", () => {
   beforeEach(() => {
+    hooks.useQuery.mockReset();
+    hooks.useRequestLogs.mockReset();
+    hooks.useTokens.mockReset();
+    hooks.useTokens.mockReturnValue({ data: undefined, refresh: vi.fn() });
     hooks.useTotalCost.mockReturnValue({ data: undefined, isError: false, refresh: vi.fn() });
   });
 
@@ -91,10 +127,49 @@ describe("RequestLogTable", () => {
       />,
     );
 
-    const [[, listParams], [, countParams]] = hooks.useRequestLogs.mock.calls.slice(-2);
-    expect(listParams).toMatchObject({ queryMode: "list", page: 2, orderBy: "cost_usd-desc", project_name: "deti" });
-    expect(countParams).toMatchObject({ queryMode: "count", project_name: "deti" });
-    expect(countParams).not.toHaveProperty("orderBy");
+    const queryCalls = hooks.useQuery.mock.calls.map(([opts]) => opts as {
+      __kind?: string;
+      __params?: Record<string, unknown>;
+      refetchInterval?:
+        | number
+        | false
+        | ((query: { state: { data?: { rows: RequestLogSubsetP[] } } }) => number | false);
+    });
+    const listOptions = queryCalls.find((call) => call.__kind === "list");
+    const countOptions = queryCalls.find((call) => call.__kind === "count");
+    const costOptions = queryCalls.find((call) => call.__kind === "totalCost");
+    expect(listOptions?.__params).toMatchObject({
+      queryMode: "list",
+      page: 2,
+      orderBy: "cost_usd-desc",
+      project_name: "deti",
+    });
+    expect(countOptions?.__params).toMatchObject({ queryMode: "count", project_name: "deti" });
+    expect(countOptions?.__params).not.toHaveProperty("orderBy");
+    expect(countOptions?.refetchInterval).toBe(false);
+    expect(costOptions?.refetchInterval).toBe(false);
+    expect(hooks.useTokens).toHaveBeenCalledWith("A", { num: 0, queryMode: "list" });
+
+    const listRefetchInterval =
+      typeof listOptions?.refetchInterval === "function" ? listOptions.refetchInterval : undefined;
+    expect(
+      listRefetchInterval?.({ state: { data: { rows: [{ ...row, status: "running" }] } } }),
+    ).toBe(3000);
+    expect(listRefetchInterval?.({ state: { data: { rows: [row] } } })).toBe(false);
+
+    hooks.useQuery.mockClear();
+    mockQueries({
+      list: { data: { rows: [{ ...row, status: "running" }] } },
+      count: { data: { total: 120 } },
+    });
+    renderToStaticMarkup(
+      <RequestLogTable search={{ page: 1 }} onSearchChange={() => undefined} />,
+    );
+    const runningCalls = hooks.useQuery.mock.calls.map(
+      ([opts]) => opts as { __kind?: string; refetchInterval?: number | false },
+    );
+    expect(runningCalls.find((call) => call.__kind === "count")?.refetchInterval).toBe(10_000);
+    expect(runningCalls.find((call) => call.__kind === "totalCost")?.refetchInterval).toBe(10_000);
   });
 
   it("shows rows while the count is pending or failed, without pagination", () => {
@@ -125,5 +200,20 @@ describe("RequestLogTable", () => {
     expect(html).toContain("voice/stt");
     expect(html).toContain("voice/tts");
     expect(html).toContain(">text<");
+  });
+
+  it("changes aggregate refresh signature on running swaps, completions, arrivals, and cost updates", () => {
+    const runningA: RequestLogSubsetP = { ...row, id: 10, status: "running", cost_usd: 10 };
+    const runningB: RequestLogSubsetP = { ...row, id: 11, status: "running", cost_usd: 10 };
+    const sigA = buildAggregateRefreshSignature([runningA, row]);
+
+    expect(buildAggregateRefreshSignature([{ ...runningA }, row])).toBe(sigA);
+    expect(
+      buildAggregateRefreshSignature([runningB, { ...runningA, status: "succeeded" as const }]),
+    ).not.toBe(sigA);
+    expect(buildAggregateRefreshSignature([{ ...runningA, cost_usd: 25 }, row])).not.toBe(sigA);
+    expect(
+      buildAggregateRefreshSignature([{ ...runningA, status: "succeeded" as const }, row]),
+    ).not.toBe(sigA);
   });
 });

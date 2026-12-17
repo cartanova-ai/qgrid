@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { providerFetch } from "../common/http-client";
 import { classifyGrokHttpError, readGrokResponseHeaders } from "./grok-backend-protocol";
 import { GROK_PUBLIC_API_URL, GROK_STT_DEFAULT_MODEL } from "./grok-constants";
 import { GrokHttpError, grokHttpErrorFromResponse } from "./grok-direct-client";
@@ -146,6 +147,41 @@ const MP3_DECODER_DELAY_SEC = 1105 / 24_000;
 
 const roundMs = (seconds: number) => Math.round(seconds * 1000) / 1000;
 
+function toUint8ArrayView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  return new Uint8Array(bytes);
+}
+
+async function readAudioBytes(response: Response): Promise<Uint8Array<ArrayBuffer>> {
+  if (!response.body) return new Uint8Array(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+
+      if (done) break;
+
+      if (value.byteLength === 0) continue;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (chunks.length === 0) return new Uint8Array(0);
+
+  if (chunks.length === 1) return toUint8ArrayView(chunks[0]!);
+
+  return toUint8ArrayView(Buffer.concat(chunks, total));
+}
+
 async function readTimestampsBody(
   response: Response,
   format: string,
@@ -159,7 +195,7 @@ async function readTimestampsBody(
     throw invalidBodyError(response, "invalid timestamped TTS response", error);
   }
 
-  const audio = new Uint8Array(Buffer.from(parsed.audio, "base64"));
+  const audio = toUint8ArrayView(Buffer.from(parsed.audio, "base64"));
 
   if (audio.byteLength === 0) throw invalidBodyError(response, "empty audio body");
 
@@ -209,7 +245,7 @@ export class GrokVoiceClient implements GrokVoicePort {
   private readonly platform: GrokPlatform | undefined;
 
   constructor(options: GrokVoiceClientOptions = {}) {
-    this.fetchImpl = options.fetch ?? fetch;
+    this.fetchImpl = options.fetch ?? providerFetch;
     this.baseUrl = options.baseUrl ?? GROK_PUBLIC_API_URL;
     this.timeoutMs = options.timeoutMs ?? GROK_VOICE_TIMEOUT_MS;
     this.platform = options.platform;
@@ -228,7 +264,7 @@ export class GrokVoiceClient implements GrokVoicePort {
     const filename = `audio.${audioExtension(request.mediaType)}`;
     form.append(
       "file",
-      new File([new Uint8Array(request.audio)], filename, { type: request.mediaType }),
+      new File([toUint8ArrayView(request.audio)], filename, { type: request.mediaType }),
       filename,
     );
     // fetch sets the multipart content-type with its boundary.
@@ -286,7 +322,7 @@ export class GrokVoiceClient implements GrokVoicePort {
       let audio: Uint8Array;
 
       try {
-        audio = new Uint8Array(await response.arrayBuffer());
+        audio = await readAudioBytes(response);
       } catch (error) {
         throw invalidBodyError(response, "failed to read audio body", error);
       }
@@ -313,41 +349,53 @@ export class GrokVoiceClient implements GrokVoicePort {
     readBody: (response: Response) => Promise<T>,
   ): Promise<T> {
     if (callerSignal?.aborted) throw abortReason(callerSignal);
-    const timeout = AbortSignal.timeout(this.timeoutMs);
-    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+    const controller = new AbortController();
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new DOMException(`timed out after ${this.timeoutMs} ms`, "TimeoutError"));
+    }, this.timeoutMs);
+
+    const onAbort = () => controller.abort(callerSignal?.reason);
+    callerSignal?.addEventListener("abort", onAbort, { once: true });
 
     const interrupted = (cause: unknown): Error | undefined => {
       if (callerSignal?.aborted) return abortReason(callerSignal);
 
-      if (timeout.aborted)
-        return transportError(`timed out after ${this.timeoutMs} ms`, true, cause);
+      if (timedOut) return transportError(`timed out after ${this.timeoutMs} ms`, true, cause);
 
       return undefined;
     };
 
-    let response: Response;
-
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method: "POST",
-        headers,
-        body,
-        signal,
-      });
-    } catch (error) {
-      const stop = interrupted(error);
+      let response: Response;
 
-      if (stop) throw stop;
-      const message = error instanceof Error ? error.message : String(error);
-      throw transportError(message, !isConnectFailure(error), error);
-    }
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+          method: "POST",
+          headers,
+          body,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        const stop = interrupted(error);
 
-    try {
-      if (!response.ok) throw await grokHttpErrorFromResponse(response);
+        if (stop) throw stop;
+        const message = error instanceof Error ? error.message : String(error);
+        throw transportError(message, !isConnectFailure(error), error);
+      }
 
-      return await readBody(response);
-    } catch (error) {
-      throw interrupted(error) ?? error;
+      try {
+        if (!response.ok) throw await grokHttpErrorFromResponse(response);
+
+        return await readBody(response);
+      } catch (error) {
+        throw interrupted(error) ?? error;
+      }
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onAbort);
     }
   }
 }

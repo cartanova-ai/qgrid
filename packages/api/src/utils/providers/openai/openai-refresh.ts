@@ -12,6 +12,7 @@ import { z } from "zod";
 import { deactivateAuthDeadToken } from "../../../application/qgrid/token-death";
 import { TokenModel } from "../../../application/token/token.model";
 import { OpenAICredentials } from "../../../application/token/token.types";
+import { providerFetch } from "../common/http-client";
 
 const logger = getLogger(["qgrid", "openai-refresh"]);
 
@@ -73,12 +74,14 @@ export async function handleChatgptAuthTokensRefresh(tokenId: number): Promise<R
     return readCurrentCreds(tokenId);
   }
 
-  lastRefreshTime.set(tokenId, Date.now());
   const promise = doRefresh(tokenId);
   inflightRefresh.set(tokenId, promise);
 
   try {
-    return await promise;
+    const result = await promise;
+    lastRefreshTime.set(tokenId, Date.now());
+
+    return result;
   } finally {
     inflightRefresh.delete(tokenId);
   }
@@ -112,7 +115,7 @@ async function doRefresh(tokenId: number): Promise<RefreshResult> {
 
   logger.info(`refreshing token ${token.name} (id=${tokenId})`);
 
-  const resp = await fetch(OPENAI_TOKEN_URL, {
+  const resp = await providerFetch(OPENAI_TOKEN_URL, {
     method: "POST",
     // 토큰 엔드포인트는 OAuth 표준 form 인코딩 계약을 강제한다. JSON 으로 보내면
     // access token 만료 후의 모든 refresh 가 거부되어 토큰이 통째로 죽는다.
@@ -122,6 +125,7 @@ async function doRefresh(tokenId: number): Promise<RefreshResult> {
       client_id: OPENAI_CLIENT_ID,
       refresh_token: creds.refreshToken,
     }),
+    signal: AbortSignal.timeout(15_000),
   });
 
   if (!resp.ok) {

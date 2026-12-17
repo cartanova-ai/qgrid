@@ -149,6 +149,58 @@ describe("decideConvRouting", () => {
     expect(decision.preferredTokenId).toBeUndefined();
   });
 
+  it("direct OpenAI/Grok 멀티스텝 tool 루프는 sessionKey 가 없어도 run-scoped cache key 와 토큰 어피니티를 유지한다", () => {
+    const tools = [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }];
+    const step0 = decideConvRouting(input({ model: "openai/gpt-6-luna", system: "same", tools }), {
+      directProvider: "openai",
+      modelNamespace: "openai/gpt-6-luna",
+    });
+
+    expect(step0.promptCacheKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(step0.preferredTokenId).toBeUndefined();
+
+    const issued = issueConvContext({ workerId: 12, threadId: "upstream", epoch: 0 }, step0, 12);
+    const step1 = decideConvRouting(
+      input({
+        model: "openai/gpt-6-luna",
+        system: "same",
+        tools,
+        toolResults: [{ toolCallId: "c1", output: "ok" }],
+        runContext: { threadCoord: issued },
+      }),
+      { directProvider: "openai", modelNamespace: "openai/gpt-6-luna" },
+    );
+
+    expect(step1.promptCacheKey).toBe(step0.promptCacheKey);
+    expect(step1.preferredTokenId).toBe(12);
+  });
+
+  it("direct tool 루프는 64자리 hex 형식이 아닌 threadId 를 채택하지 않는다", () => {
+    const model = "openai/gpt-6-luna";
+    const tools = [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }];
+    const decision = decideConvRouting(
+      input({
+        model,
+        system: "same",
+        tools,
+        toolResults: [{ toolCallId: "c1", output: "ok" }],
+        runContext: {
+          threadCoord: {
+            workerId: 12,
+            threadId: "legacy",
+            epoch: -1,
+            systemHash: systemHash("same", model),
+          },
+        },
+      }),
+      { directProvider: "openai", modelNamespace: model },
+    );
+
+    expect(decision.promptCacheKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(decision.promptCacheKey).not.toBe("legacy");
+    expect(decision.preferredTokenId).toBeUndefined();
+  });
+
   it("direct Grok 도 epoch=-1 좌표를 같은 규칙으로 검증하고 재발급한다", () => {
     const cacheAffinityKey = "c".repeat(64);
     const model = "grok/grok-4.7";

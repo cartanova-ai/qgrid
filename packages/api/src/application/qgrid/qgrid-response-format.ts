@@ -176,17 +176,54 @@ export function extractInputImagesForToolArgs(args: QueryInput): LoggedInputImag
 function parseDataUrl(
   value: string,
 ): { mediaType: string; data: string; isBase64: boolean } | null {
-  const match = /^data:([^;,]+)((?:;[^,]*)*),(.*)$/is.exec(value);
+  if (value.length < 6 || value.slice(0, 5).toLowerCase() !== "data:") return null;
+  const comma = value.indexOf(",", 5);
 
-  if (!match) return null;
-  const params = match[2]!.toLowerCase().split(";").filter(Boolean);
+  if (comma === -1) return null;
+  const meta = value.slice(5, comma);
+  const semi = meta.indexOf(";");
+  const mediaType = semi === -1 ? meta : meta.slice(0, semi);
 
-  return { mediaType: match[1]!, data: match[3]!, isBase64: params.includes("base64") };
+  if (mediaType.length === 0) return null;
+
+  let isBase64 = false;
+
+  if (semi !== -1) {
+    for (const part of meta.slice(semi + 1).split(";")) {
+      if (part.toLowerCase() === "base64") {
+        isBase64 = true;
+        break;
+      }
+    }
+  }
+
+  return { mediaType, data: value.slice(comma + 1), isBase64 };
 }
 
 function base64ByteSize(value: string): number {
-  const normalized = /\s/.test(value) ? value.replace(/\s/g, "") : value;
-  const padding = normalized.endsWith("==") ? 2 : normalized.endsWith("=") ? 1 : 0;
+  if (!/\s/.test(value)) {
+    const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
 
-  return Math.max(Math.floor((normalized.length * 3) / 4) - padding, 0);
+    return Math.max(Math.floor((value.length * 3) / 4) - padding, 0);
+  }
+
+  let effectiveLength = 0;
+  let last = 0;
+  let secondLast = 0;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+
+    if (code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09 || code === 0x0c) {
+      continue;
+    }
+
+    secondLast = last;
+    last = code;
+    effectiveLength += 1;
+  }
+
+  const padding = last === 0x3d ? (secondLast === 0x3d ? 2 : 1) : 0;
+
+  return Math.max(Math.floor((effectiveLength * 3) / 4) - padding, 0);
 }

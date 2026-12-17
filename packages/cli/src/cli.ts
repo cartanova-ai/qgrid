@@ -1,22 +1,26 @@
 #!/usr/bin/env node
-import { execFileSync, execSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { Command } from "commander";
 import { z } from "zod";
 
-import { installSpeechAligner, warnMissingSpeechAligner } from "./aligner";
 import { applyQgridDatabaseEnv } from "./database-env";
 import { pnpmGlobalBinDir, runSelfUpdate, SELF_UPDATE_CHECK_TIMEOUT_MS } from "./self-update";
 
-const cliPackageSchema = z.object({ version: z.string() });
+const REGISTRY_VERSION_TIMEOUT_MS = 5_000;
+const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 
-function readCliPackage(): z.infer<typeof cliPackageSchema> {
+const packageVersionSchema = z.object({ version: z.string().trim().min(1) });
+
+function readCliPackage(): z.infer<typeof packageVersionSchema> {
   const packageJsonPath = join(import.meta.dirname, "..", "package.json");
 
   try {
-    return cliPackageSchema.parse(JSON.parse(readFileSync(packageJsonPath, "utf-8")));
+    return packageVersionSchema.parse(JSON.parse(readFileSync(packageJsonPath, "utf-8")));
   } catch (error) {
     throw new Error(`qgrid CLI cannot read its version from ${packageJsonPath}`, { cause: error });
   }
@@ -54,12 +58,287 @@ function commandVersion(command: string, env: NodeJS.ProcessEnv = process.env): 
   }
 }
 
-function packageLatestVersion(packageName: string): string {
-  return execFileSync("npm", ["view", packageName, "version"], {
-    encoding: "utf-8",
-    stdio: "pipe",
-    timeout: SELF_UPDATE_CHECK_TIMEOUT_MS,
-  }).trim();
+function commandVersionAsync(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      ["--version"],
+      {
+        encoding: "utf-8",
+        env,
+        timeout: SELF_UPDATE_CHECK_TIMEOUT_MS,
+      },
+      (error, stdout) => {
+        if (error) {
+          resolve(null);
+
+          return;
+        }
+
+        const trimmed = stdout.trim();
+        resolve(trimmed.length > 0 ? trimmed : null);
+      },
+    );
+  });
+}
+
+function readNpmConfigEnv(env: NodeJS.ProcessEnv, targetKey: string): string | undefined {
+  const lowerTarget = `npm_config_${targetKey.toLowerCase()}`;
+
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === lowerTarget && value && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+
+  return undefined;
+}
+
+function expandNpmrcEnv(value: string, env: NodeJS.ProcessEnv): string {
+  return value.replace(/\$\{([^}]+)\}/g, (match, name: string) => {
+    const resolved = env[name];
+
+    return resolved !== undefined ? resolved : match;
+  });
+}
+
+function parseNpmrc(content: string, env: NodeJS.ProcessEnv): Map<string, string> {
+  const entries = new Map<string, string>();
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const eq = line.indexOf("=");
+
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const value = expandNpmrcEnv(line.slice(eq + 1).trim(), env);
+
+    if (key && value) entries.set(key, value);
+  }
+
+  return entries;
+}
+
+function registryHostKey(registryUrl: string): string | null {
+  try {
+    const parsed = new URL(registryUrl);
+    const pathname = parsed.pathname.endsWith("/") ? parsed.pathname : `${parsed.pathname}/`;
+
+    return `//${parsed.host}${pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+const AUTH_SUFFIXES = [":_authtoken", ":_auth", ":_password", ":username"] as const;
+const GLOBAL_AUTH_KEYS = new Set(["_authtoken", "_auth", "_password", "username"]);
+
+function hasRegistryAuth(
+  entries: ReadonlyMap<string, string>,
+  env: NodeJS.ProcessEnv,
+  registryUrl: string,
+): boolean {
+  const hostPrefix = registryHostKey(registryUrl)?.toLowerCase() ?? null;
+
+  for (const [envKey, envValue] of Object.entries(env)) {
+    if (!envValue || !envValue.trim()) continue;
+    const lowerEnv = envKey.toLowerCase();
+
+    if (!lowerEnv.startsWith("npm_config_")) continue;
+    const configKey = lowerEnv.slice("npm_config_".length);
+
+    if (GLOBAL_AUTH_KEYS.has(configKey)) return true;
+
+    if (hostPrefix && configKey.startsWith("//")) {
+      for (const suffix of AUTH_SUFFIXES) {
+        if (!configKey.endsWith(suffix)) continue;
+        const prefix = configKey.slice(0, -suffix.length);
+        const normalized = prefix.endsWith("/") ? prefix : `${prefix}/`;
+
+        if (hostPrefix.startsWith(normalized)) return true;
+      }
+    }
+  }
+
+  for (const key of entries.keys()) {
+    const lower = key.toLowerCase();
+
+    if (GLOBAL_AUTH_KEYS.has(lower)) return true;
+
+    if (!hostPrefix || !lower.startsWith("//")) continue;
+
+    for (const suffix of AUTH_SUFFIXES) {
+      if (!lower.endsWith(suffix)) continue;
+      const prefix = lower.slice(0, -suffix.length);
+      const normalized = prefix.endsWith("/") ? prefix : `${prefix}/`;
+
+      if (hostPrefix.startsWith(normalized)) return true;
+    }
+  }
+
+  return false;
+}
+
+export interface ResolvedPackageRegistry {
+  registry: string;
+  hasAuth: boolean;
+}
+
+export function resolvePackageRegistry(
+  packageName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { cwd?: string; homeDir?: string } = {},
+): ResolvedPackageRegistry {
+  const scope = packageName.startsWith("@") ? packageName.split("/", 1)[0] : undefined;
+  const scopedKey = scope ? `${scope}:registry` : undefined;
+  const cwd = options.cwd ?? process.cwd();
+  const home = options.homeDir ?? homedir();
+  const userConfig = readNpmConfigEnv(env, "userconfig");
+
+  const rcPaths = [userConfig ?? join(home, ".npmrc"), join(cwd, ".npmrc")];
+
+  const mergedRc = new Map<string, string>();
+
+  for (const rcPath of new Set(rcPaths)) {
+    if (!existsSync(rcPath)) continue;
+
+    try {
+      for (const [k, v] of parseNpmrc(readFileSync(rcPath, "utf-8"), env)) {
+        mergedRc.set(k, v);
+      }
+    } catch {}
+  }
+
+  const registry =
+    (scopedKey ? readNpmConfigEnv(env, scopedKey) : undefined) ??
+    (scopedKey ? mergedRc.get(scopedKey) : undefined) ??
+    readNpmConfigEnv(env, "registry") ??
+    mergedRc.get("registry") ??
+    DEFAULT_NPM_REGISTRY;
+
+  return { registry, hasAuth: hasRegistryAuth(mergedRc, env, registry) };
+}
+
+function npmViewLatestVersion(
+  packageName: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "npm",
+      ["view", packageName, "version"],
+      {
+        encoding: "utf-8",
+        env,
+        timeout: REGISTRY_VERSION_TIMEOUT_MS,
+      },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+
+          return;
+        }
+
+        const version = stdout.trim();
+
+        if (!version) {
+          reject(new Error(`empty version returned by npm view ${packageName}`));
+
+          return;
+        }
+
+        resolve(version);
+      },
+    );
+  });
+}
+
+export async function fetchLatestPackageVersion(
+  packageName: string,
+  registryBase?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  let effectiveRegistry = registryBase;
+
+  if (effectiveRegistry === undefined) {
+    const resolved = resolvePackageRegistry(packageName);
+
+    if (resolved.hasAuth) return npmViewLatestVersion(packageName);
+    effectiveRegistry = resolved.registry;
+  }
+
+  const base = effectiveRegistry.endsWith("/") ? effectiveRegistry.slice(0, -1) : effectiveRegistry;
+
+  const response = await fetchImpl(`${base}/${packageName}/latest`, {
+    headers: { Accept: "application/vnd.npm.install-v1+json, application/json" },
+    signal: AbortSignal.timeout(REGISTRY_VERSION_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} from npm registry`);
+  }
+
+  return packageVersionSchema.parse(await response.json()).version;
+}
+
+const DEFAULT_PORT_PROBE_HOSTS = ["localhost", "127.0.0.1", "::1", "0.0.0.0", "::"] as const;
+
+function probePortOnHost(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE") {
+        resolve(true);
+
+        return;
+      }
+
+      if (error.code === "EADDRNOTAVAIL" || error.code === "EAFNOSUPPORT") {
+        resolve(false);
+
+        return;
+      }
+
+      reject(error);
+    });
+
+    server.once("listening", () => {
+      server.close(() => resolve(false));
+    });
+
+    server.listen(port, host);
+  });
+}
+
+export async function isPortInUse(port: number, host?: string): Promise<boolean> {
+  const hosts = !host || host === "localhost" ? DEFAULT_PORT_PROBE_HOSTS : [host];
+
+  for (const probeHost of hosts) {
+    if (await probePortOnHost(port, probeHost)) return true;
+  }
+
+  return false;
+}
+
+function lookupPortPid(port: string): string | null {
+  try {
+    const pid = execFileSync("lsof", ["-ti", `:${port}`], {
+      encoding: "utf-8",
+      stdio: "pipe",
+      timeout: 2_000,
+    }).trim();
+
+    return pid.length > 0 ? pid : null;
+  } catch {
+    return null;
+  }
 }
 
 function commandPath(command: string): string {
@@ -74,14 +353,31 @@ function commandPath(command: string): string {
   }
 }
 
+function warnMissingDependency(dep: (typeof RUNTIME_CLI_DEPENDENCIES)[number]): void {
+  console.warn(`Warning: ${dep.command} CLI not found. ${dep.missingReason}`);
+  console.warn(`Install ${dep.label}: ${dep.installGuide}`);
+}
+
 /** 런타임 CLI는 사용하는 쪽이 설치·업데이트를 관리한다. qgrid는 없을 때 경고만 한다. */
 export function warnMissingRuntimeCliDependencies(): void {
   for (const dep of RUNTIME_CLI_DEPENDENCIES) {
     if (commandVersion(dep.command)) continue;
 
-    console.warn(`Warning: ${dep.command} CLI not found. ${dep.missingReason}`);
-    console.warn(`Install ${dep.label}: ${dep.installGuide}`);
+    warnMissingDependency(dep);
   }
+}
+
+export async function findMissingRuntimeCliDependenciesAsync(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Array<(typeof RUNTIME_CLI_DEPENDENCIES)[number]>> {
+  const results = await Promise.all(
+    RUNTIME_CLI_DEPENDENCIES.map(async (dep) => ({
+      dep,
+      version: await commandVersionAsync(dep.command, env),
+    })),
+  );
+
+  return results.filter((entry) => !entry.version).map((entry) => entry.dep);
 }
 
 function normalizePort(value: string): string {
@@ -111,6 +407,7 @@ program
   .action(async (opts) => {
     if (opts.installAligner) {
       try {
+        const { installSpeechAligner } = await import("./aligner");
         await installSpeechAligner();
         process.exit(0);
       } catch (e) {
@@ -122,19 +419,29 @@ program
     const serverPort = normalizePort(opts.port ?? "44900");
 
     try {
-      const pid = execSync(`lsof -ti :${serverPort}`, { encoding: "utf-8" }).trim();
+      const inUse = await isPortInUse(Number(serverPort), process.env.HOST);
 
-      if (pid) {
-        console.error(`Error: Port ${serverPort} is already in use (PID ${pid}).`);
+      if (inUse) {
+        const pid = lookupPortPid(serverPort);
+        const suffix = pid ? ` (PID ${pid})` : "";
+        console.error(`Error: Port ${serverPort} is already in use${suffix}.`);
         console.error(`Stop that process or choose a port explicitly with --port.`);
         process.exit(1);
       }
-    } catch {
-      // 포트 미사용 — 정상
-    }
+    } catch {}
 
-    // check latest version and self-update
-    if (!opts.skipUpdate) {
+    const missingDepsPromise = findMissingRuntimeCliDependenciesAsync(process.env);
+
+    const latestVersionPromise = opts.skipUpdate
+      ? null
+      : fetchLatestPackageVersion("@cartanova/qgrid-cli").then(
+          (version) => ({ ok: true as const, version }),
+          (cause: unknown) => ({ ok: false as const, cause }),
+        );
+
+    if (latestVersionPromise) {
+      const latestResult = await latestVersionPromise;
+
       const outcome = runSelfUpdate(
         {
           packageName: "@cartanova/qgrid-cli",
@@ -144,7 +451,11 @@ program
           userAgent: process.env.npm_config_user_agent,
         },
         {
-          latestVersion: packageLatestVersion,
+          latestVersion: () => {
+            if (!latestResult.ok) throw latestResult.cause;
+
+            return latestResult.version;
+          },
           commandPath,
           commandVersion,
           pnpmGlobalBinDir,
@@ -158,7 +469,13 @@ program
       if (outcome.kind === "exit") process.exit(outcome.exitCode);
     }
 
-    warnMissingRuntimeCliDependencies();
+    const missingDeps = await missingDepsPromise;
+
+    for (const dep of missingDeps) {
+      warnMissingDependency(dep);
+    }
+
+    const { warnMissingSpeechAligner } = await import("./aligner");
     warnMissingSpeechAligner();
 
     // --db가 최우선이며, Qgrid의 공개 DB 환경변수로 정규화한 뒤 Sonamu 내부 env로 복사한다.

@@ -25,6 +25,7 @@ import {
   AppendStepInput,
   FinishRunInput,
   TokenStats,
+  TotalCostByTokenResponse,
   AntigravityRegisterResult,
   AntigravityAccountCreated,
   AntigravityLoginStart,
@@ -1126,6 +1127,27 @@ export namespace QgridService {
     useRefreshable(
       useQuery({
         ...totalCostQueryOptions(params),
+        ...options,
+      }),
+    );
+
+  export async function totalCostByToken(): Promise<TotalCostByTokenResponse> {
+    return fetch({
+      method: "GET",
+      url: `/api/qgrid/totalCostByToken`,
+    });
+  }
+
+  export const totalCostByTokenQueryOptions = () =>
+    queryOptions({
+      queryKey: ["Qgrid", "totalCostByToken"],
+      queryFn: () => totalCostByToken(),
+    });
+
+  export const useTotalCostByToken = (options?: { enabled?: boolean }) =>
+    useRefreshable(
+      useQuery({
+        ...totalCostByTokenQueryOptions(),
         ...options,
       }),
     );

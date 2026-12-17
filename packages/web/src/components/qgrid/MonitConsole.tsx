@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { clsx } from "clsx";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import RefreshIcon from "~icons/lucide/refresh-cw";
 
 import { cacheHitRate } from "@/lib/cost";
@@ -228,34 +228,18 @@ function QuotaGauge({
   );
 }
 
-export function MonitConsole({
-  search,
-  onSearchChange,
+const EMPTY_SAMPLES: readonly number[] = [];
+
+function MonitVitalsHeader({
+  vitals,
+  inFlightSamples,
 }: {
-  search: MonitSearch;
-  onSearchChange: (next: MonitSearch) => void;
+  vitals: MonitLogChunk["vitals"] | undefined;
+  inFlightSamples: readonly number[];
 }) {
-  const [mirror] = useState(() => new MonitLogMirror());
-  const [clock, setClock] = useState(() => Date.now());
-
-  const query = useQuery({
-    // 안정된 queryKey — 커서를 key 에 실으면 커서가 바뀔 때마다 즉시 refetch 되어
-    // 1초 간격이 붕괴한다. 커서는 미러가 들고 있다.
-    queryKey: ["Monit", "monitLogs"],
-    queryFn: () => mirror.poll(),
-    refetchInterval: POLL_INTERVAL_MS,
-    retry: false,
-    // 스냅샷은 미러가 새로 만들므로 4,000줄을 매 폴마다 깊게 비교할 필요가 없다.
-    structuralSharing: false,
-  });
-
   // 프로세스 정적 정보 — 폴링 없이 1회. 라이브 카운트는 로그 폴링에 편승해 도착한다.
   const infoQuery = useQuery({ ...MonitService.monitInfoQueryOptions(), staleTime: Infinity });
   const info = infoQuery.data;
-  const snapshot = query.data;
-  const items = snapshot?.items ?? NO_ITEMS;
-  const vitals = snapshot?.vitals;
-  const processStartedAt = snapshot?.processStartedAt;
 
   // 최근 1시간 집계 — request_logs 를 타므로 로그 폴링(1초)과 분리해 30초 주기.
   const statsQuery = useQuery({
@@ -266,112 +250,8 @@ export function MonitConsole({
 
   const stats = statsQuery.data;
 
-  // stale 판정용 저해상도 시계 — 1초 폴링이라 2초 tick 이면 충분하다.
-  useEffect(() => {
-    const timer = window.setInterval(() => setClock(Date.now()), 2_000);
-
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const isStale =
-    items.length > 0 &&
-    (query.isRefetchError ||
-      (query.dataUpdatedAt > 0 && clock - query.dataUpdatedAt > STALE_AFTER_MS));
-
-  const visible = useMemo(() => {
-    return items.filter((item) => {
-      if (item.kind !== "log") return true;
-
-      switch (search.level) {
-        case "warn":
-          return (LEVEL_RANK.get(item.entry.level) ?? 2) >= 3;
-        case "error":
-          return (LEVEL_RANK.get(item.entry.level) ?? 2) >= 4;
-        default:
-          return true;
-      }
-    });
-  }, [items, search.level]);
-
-  const parentRef = useRef<HTMLDivElement>(null);
-  const [atEnd, setAtEnd] = useState(true);
-  // 스크롤 이벤트마다 아래 layout effect 를 다시 돌리지 않도록 추적 여부를 ref 로도 둔다.
-  const followRef = useRef(true);
-
-  const handleScroll = () => {
-    const element = parentRef.current;
-
-    if (!element) return;
-
-    const following =
-      element.scrollHeight - element.scrollTop - element.clientHeight <= SCROLL_END_THRESHOLD_PX;
-
-    followRef.current = following;
-    setAtEnd(following);
-  };
-
-  const scrollToEnd = () => {
-    const element = parentRef.current;
-
-    if (element) element.scrollTop = element.scrollHeight;
-  };
-
-  // 라이브 출력을 따라가는 중이면 새 줄이 그려진 직후 바닥에 고정한다.
-  useLayoutEffect(() => {
-    const element = parentRef.current;
-
-    if (element && followRef.current && visible.length > 0) {
-      element.scrollTop = element.scrollHeight;
-    }
-  }, [visible]);
-
-  const hasFirstData = query.dataUpdatedAt > 0;
-  const firstLoadFailed = !hasFirstData && query.isError;
-
   return (
-    <section className="panel overflow-hidden">
-      <header className="panel-header flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 sm:px-5">
-        <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-sand-800">Server logs</h2>
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sand-700">
-          <span
-            className={clsx(
-              "size-1.5 rounded-full",
-              isStale || firstLoadFailed
-                ? "bg-danger-400"
-                : "bg-sienna-500 motion-safe:animate-pulse",
-            )}
-          />
-          {firstLoadFailed ? "Disconnected" : isStale ? "Stale" : hasFirstData ? "Live" : "…"}
-        </span>
-        {processStartedAt !== undefined && (
-          <span className="text-[11px] text-sand-500">
-            ephemeral · resets on restart · since {formatTime(processStartedAt)}
-          </span>
-        )}
-
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <div className="segmented-control inline-flex" role="tablist" aria-label="Log filter">
-            {(
-              [
-                { value: "all", label: "All" },
-                { value: "warn", label: "Warn+" },
-                { value: "error", label: "Err+" },
-              ] as const
-            ).map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                data-active={search.level === option.value}
-                onClick={() => onSearchChange({ ...search, level: option.value })}
-                className="rounded-[6px] px-2.5 py-1 text-[11px] font-medium text-sand-500 transition-colors hover:text-sand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sienna-300 data-[active=true]:text-sand-900"
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </header>
-
+    <>
       {info && (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-sand-100 bg-sand-50/60 px-4 py-2 text-[11px] text-sand-600 sm:px-5">
           <span>
@@ -392,7 +272,7 @@ export function MonitConsole({
               <span className="inline-flex items-center gap-1.5">
                 openai in-flight{" "}
                 <span className="font-mono text-sand-800">{vitals.openaiInFlight}</span>
-                <Sparkline values={snapshot?.inFlightSamples ?? []} />
+                <Sparkline values={inFlightSamples} />
               </span>
               {vitals.anthropicTokenCount > 0 && (
                 <span>
@@ -482,72 +362,247 @@ export function MonitConsole({
             )}
           </div>
         )}
+    </>
+  );
+}
 
-      <div className="relative">
-        <div
-          ref={parentRef}
-          onScroll={handleScroll}
-          role="log"
-          aria-label="Server process logs"
-          tabIndex={0}
-          className="main-scroll h-[calc(100vh-232px)] min-h-[320px] overflow-y-auto bg-sand-900 px-4 py-3 font-mono text-[12px] leading-[1.6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sienna-400"
-        >
-          {firstLoadFailed ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-sand-400">
-              <p className="text-[12px]">
-                Could not reach the qgrid server — is it running?
-                {query.error instanceof Error && (
-                  <span className="block text-center text-[11px] text-sand-500">
-                    {query.error.message}
-                  </span>
-                )}
-              </p>
-              <button
-                type="button"
-                onClick={() => void query.refetch()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-sand-600 px-2.5 py-1.5 text-[11px] font-medium text-sand-300 transition-colors hover:bg-sand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sienna-400"
+const MonitLogViewport = memo(function MonitLogViewport({
+  items,
+  level,
+  hasFirstData,
+  firstLoadFailed,
+  processStartedAt,
+  errorMessage,
+  onRetry,
+}: {
+  items: readonly LineItem[];
+  level: MonitSearch["level"];
+  hasFirstData: boolean;
+  firstLoadFailed: boolean;
+  processStartedAt: number | undefined;
+  errorMessage: string | undefined;
+  onRetry: () => void;
+}) {
+  const visible = useMemo(() => {
+    if (level === "all") return items;
+
+    return items.filter((item) => {
+      if (item.kind !== "log") return true;
+
+      switch (level) {
+        case "warn":
+          return (LEVEL_RANK.get(item.entry.level) ?? 2) >= 3;
+        case "error":
+          return (LEVEL_RANK.get(item.entry.level) ?? 2) >= 4;
+        default:
+          return true;
+      }
+    });
+  }, [items, level]);
+
+  const parentRef = useRef<HTMLDivElement>(null);
+  const [atEnd, setAtEnd] = useState(true);
+  const followRef = useRef(true);
+
+  const handleScroll = () => {
+    const element = parentRef.current;
+
+    if (!element) return;
+
+    const following =
+      element.scrollHeight - element.scrollTop - element.clientHeight <= SCROLL_END_THRESHOLD_PX;
+
+    followRef.current = following;
+    setAtEnd(following);
+  };
+
+  const scrollToEnd = () => {
+    const element = parentRef.current;
+
+    if (element) element.scrollTop = element.scrollHeight;
+  };
+
+  useLayoutEffect(() => {
+    const element = parentRef.current;
+
+    if (element && followRef.current && visible.length > 0) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [visible]);
+
+  return (
+    <div className="relative">
+      <div
+        ref={parentRef}
+        onScroll={handleScroll}
+        role="log"
+        aria-label="Server process logs"
+        tabIndex={0}
+        className="main-scroll h-[calc(100vh-232px)] min-h-[320px] overflow-y-auto bg-sand-900 px-4 py-3 font-mono text-[12px] leading-[1.6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sienna-400"
+      >
+        {firstLoadFailed ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-sand-400">
+            <p className="text-[12px]">
+              Could not reach the qgrid server — is it running?
+              {errorMessage && (
+                <span className="block text-center text-[11px] text-sand-500">{errorMessage}</span>
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sand-600 px-2.5 py-1.5 text-[11px] font-medium text-sand-300 transition-colors hover:bg-sand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sienna-400"
+            >
+              <RefreshIcon className="size-3" />
+              Retry now
+            </button>
+          </div>
+        ) : !hasFirstData ? (
+          <div className="flex h-full items-center justify-center text-[12px] text-sand-500">
+            Connecting to server logs…
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-[12px] text-sand-500">
+            {items.length === 0
+              ? `No log lines yet — waiting for activity since ${
+                  processStartedAt !== undefined ? formatTime(processStartedAt) : "startup"
+                }.`
+              : "No lines match the current filters."}
+          </div>
+        ) : (
+          <div className="w-full">
+            {visible.map((item) => (
+              <div
+                key={item.key}
+                className="[content-visibility:auto] [contain-intrinsic-size:auto_20px]"
               >
-                <RefreshIcon className="size-3" />
-                Retry now
-              </button>
-            </div>
-          ) : !hasFirstData ? (
-            <div className="flex h-full items-center justify-center text-[12px] text-sand-500">
-              Connecting to server logs…
-            </div>
-          ) : visible.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-[12px] text-sand-500">
-              {items.length === 0
-                ? `No log lines yet — waiting for activity since ${
-                    processStartedAt !== undefined ? formatTime(processStartedAt) : "startup"
-                  }.`
-                : "No lines match the current filters."}
-            </div>
-          ) : (
-            // 미러는 MIRROR_CAP 줄로 제한된다. 화면 밖 줄은 content-visibility 로 렌더링을 건너뛴다.
-            <div className="w-full">
-              {visible.map((item) => (
-                <div
-                  key={item.key}
-                  className="[content-visibility:auto] [contain-intrinsic-size:auto_20px]"
-                >
-                  <LogLine item={item} />
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {hasFirstData && !firstLoadFailed && !atEnd && (
-          <button
-            type="button"
-            onClick={scrollToEnd}
-            className="absolute bottom-4 right-5 inline-flex items-center gap-1.5 rounded-full border border-sand-600 bg-sand-800/90 px-3 py-1.5 text-[11px] font-medium text-sand-200 shadow-lg backdrop-blur transition-colors hover:bg-sand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sienna-400"
-          >
-            ↓ Jump to live
-          </button>
+                <LogLine item={item} />
+              </div>
+            ))}
+          </div>
         )}
       </div>
+
+      {hasFirstData && !firstLoadFailed && !atEnd && (
+        <button
+          type="button"
+          onClick={scrollToEnd}
+          className="absolute bottom-4 right-5 inline-flex items-center gap-1.5 rounded-full border border-sand-600 bg-sand-800/90 px-3 py-1.5 text-[11px] font-medium text-sand-200 shadow-lg backdrop-blur transition-colors hover:bg-sand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sienna-400"
+        >
+          ↓ Jump to live
+        </button>
+      )}
+    </div>
+  );
+});
+
+export function MonitConsole({
+  search,
+  onSearchChange,
+}: {
+  search: MonitSearch;
+  onSearchChange: (next: MonitSearch) => void;
+}) {
+  const [mirror] = useState(() => new MonitLogMirror());
+  const [staleAt, setStaleAt] = useState(0);
+
+  const query = useQuery({
+    queryKey: ["Monit", "monitLogs"],
+    queryFn: () => mirror.poll(),
+    refetchInterval: POLL_INTERVAL_MS,
+    retry: false,
+    structuralSharing: false,
+  });
+
+  const snapshot = query.data;
+  const items = snapshot?.items ?? NO_ITEMS;
+  const vitals = snapshot?.vitals;
+  const processStartedAt = snapshot?.processStartedAt;
+  const lastUpdated = query.dataUpdatedAt;
+
+  useEffect(() => {
+    if (lastUpdated <= 0) return;
+
+    const remaining = Math.max(0, lastUpdated + STALE_AFTER_MS - Date.now());
+    const timer = window.setTimeout(() => setStaleAt(lastUpdated), remaining);
+
+    return () => window.clearTimeout(timer);
+  }, [lastUpdated]);
+
+  const isStale =
+    items.length > 0 && (query.isRefetchError || (lastUpdated > 0 && staleAt === lastUpdated));
+
+  const refetchRef = useRef(query.refetch);
+  useEffect(() => {
+    refetchRef.current = query.refetch;
+  }, [query.refetch]);
+
+  const handleRetry = useCallback(() => {
+    void refetchRef.current();
+  }, []);
+
+  const hasFirstData = lastUpdated > 0;
+  const firstLoadFailed = !hasFirstData && query.isError;
+  const errorMessage = query.error instanceof Error ? query.error.message : undefined;
+
+  return (
+    <section className="panel overflow-hidden">
+      <header className="panel-header flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 sm:px-5">
+        <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-sand-800">Server logs</h2>
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sand-700">
+          <span
+            className={clsx(
+              "size-1.5 rounded-full",
+              isStale || firstLoadFailed
+                ? "bg-danger-400"
+                : "bg-sienna-500 motion-safe:animate-pulse",
+            )}
+          />
+          {firstLoadFailed ? "Disconnected" : isStale ? "Stale" : hasFirstData ? "Live" : "…"}
+        </span>
+        {processStartedAt !== undefined && (
+          <span className="text-[11px] text-sand-500">
+            ephemeral · resets on restart · since {formatTime(processStartedAt)}
+          </span>
+        )}
+
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="segmented-control inline-flex" role="tablist" aria-label="Log filter">
+            {(
+              [
+                { value: "all", label: "All" },
+                { value: "warn", label: "Warn+" },
+                { value: "error", label: "Err+" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                data-active={search.level === option.value}
+                onClick={() => onSearchChange({ ...search, level: option.value })}
+                className="rounded-[6px] px-2.5 py-1 text-[11px] font-medium text-sand-500 transition-colors hover:text-sand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sienna-300 data-[active=true]:text-sand-900"
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      <MonitVitalsHeader
+        vitals={vitals}
+        inFlightSamples={snapshot?.inFlightSamples ?? EMPTY_SAMPLES}
+      />
+
+      <MonitLogViewport
+        items={items}
+        level={search.level}
+        hasFirstData={hasFirstData}
+        firstLoadFailed={firstLoadFailed}
+        processStartedAt={processStartedAt}
+        errorMessage={errorMessage}
+        onRetry={handleRetry}
+      />
     </section>
   );
 }

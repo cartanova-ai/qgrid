@@ -258,10 +258,17 @@ export const GrokVideoStatus = z.looseObject({
     .looseObject({
       url: z.string().nullish(),
       duration: z.number().nullish(),
+      respect_moderation: z.boolean().nullish(),
       file_output: z.looseObject({ public_url: z.string().nullish() }).nullish(),
     })
     .nullish(),
   usage: ticksUsage.nullish(),
+  error: z
+    .looseObject({
+      code: z.string().nullish(),
+      message: z.string().nullish(),
+    })
+    .nullish(),
 });
 
 export type GrokVideoStatus = z.infer<typeof GrokVideoStatus>;
@@ -323,6 +330,8 @@ export interface GrokRefresher {
   ensureFresh(token: GrokTokenRef, signal?: AbortSignal): Promise<GrokCredentials>;
   /** Forced refresh after a 401; never reuses the rejected access token. */
   refreshAfterUnauthorized(token: GrokTokenRef, signal?: AbortSignal): Promise<GrokRefreshResult>;
+  /** Drops cached per-token state when a token leaves the pool. */
+  forget?(tokenId: number): void;
 }
 
 export interface GrokImageGenerateRequest {

@@ -353,4 +353,42 @@ describe("GrokVoiceClient.speak", () => {
     expect(error.message).toContain("timed out");
     expect(fake.calls).toHaveLength(1);
   });
+
+  it("enforces total timeout even when chunks keep trickling in", async () => {
+    const fake = fakeFetch(({ init }) => {
+      let interval: ReturnType<typeof setInterval> | undefined;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let count = 0;
+          interval = setInterval(() => {
+            count += 1;
+            if (init.signal?.aborted) {
+              clearInterval(interval);
+              return;
+            }
+            controller.enqueue(mp3);
+            if (count >= 10) {
+              clearInterval(interval);
+              controller.close();
+            }
+          }, 15);
+          init.signal?.addEventListener(
+            "abort",
+            () => {
+              clearInterval(interval);
+              controller.error(init.signal?.reason);
+            },
+            { once: true },
+          );
+        },
+        cancel() {
+          clearInterval(interval);
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "content-type": "audio/mpeg" } });
+    });
+    const client = new GrokVoiceClient({ fetch: fake.impl, timeoutMs: 40 });
+    const error = await httpError(client.speak("tok", { text: "hi", voice: "ara" }));
+    expect(error.message).toContain("timed out");
+  });
 });

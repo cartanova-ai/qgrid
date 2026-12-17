@@ -1,5 +1,7 @@
 // provider 라우팅과 토큰 캐시·통계. 캐시는 TokenSubscriber가 갱신한다.
 
+import { createHash } from "node:crypto";
+
 import {
   BadRequestException,
   InternalServerErrorException,
@@ -28,7 +30,8 @@ import {
   type ProviderId,
 } from "../../utils/providers/common/provider-types";
 import {
-  parseAndValidateCallerSchemas,
+  CALLER_SCHEMA_LIMITS,
+  parseAndValidateCallerSchemasDetailed,
   serializeAndValidateDispatchSchema,
 } from "../../utils/providers/common/schema-validation";
 import { strictify } from "../../utils/providers/common/strictifier";
@@ -48,13 +51,19 @@ import {
 } from "./qgrid.types";
 import { composeSystemWithSchemaContract, isColdSpawnProvider } from "./schema-prompt";
 import { type TokenSubscriber } from "./token-subscriber";
-import { applyToolCallEmulation, isToolCallEnvelope } from "./tool-emulation";
+import {
+  applyToolCallEmulation,
+  type EnvelopeParseCache,
+  isToolCallEnvelope,
+} from "./tool-emulation";
 import { buildToolCallSchema } from "./tool-emulation-schema";
 
 export type InternalQueryInput = QueryInput & {
   preferredTokenId?: number;
   requirePreferredToken?: boolean;
   onProgress?: GenerateRequest["onProgress"];
+  /** Pre-validated strictified output schema from frame preflight, avoiding double normalization. */
+  precomputedOutputSchema?: JsonValue | null;
   /**
    * Server-side only (GPT-Live delegation): turns on the provider's hosted web search. OpenAI and
    * Grok direct models; the Claude Code runtime has no such tool.
@@ -225,7 +234,7 @@ export class QgridDispatcherClass {
     if (!isProviderId(provider)) throw directLlmApiFallbackNotImplemented(input);
     const dispatcher = this.dispatchers.get(provider);
 
-    if (!dispatcher) throw this.notReadyError(provider);
+    if (!dispatcher || this.startupState[provider] === "failed") throw this.notReadyError(provider);
 
     return { provider, dispatcher };
   }
@@ -252,7 +261,12 @@ export class QgridDispatcherClass {
 
   async query(input: InternalQueryInput, abortSignal?: AbortSignal): Promise<QueryOutput> {
     const route = parseProviderRoute(input.model);
-    const outputSchema = buildAndValidateStrictOutputSchema(input, route.provider);
+
+    const outputSchema =
+      input.precomputedOutputSchema !== undefined
+        ? (input.precomputedOutputSchema ?? undefined)
+        : buildAndValidateStrictOutputSchema(input, route.provider);
+
     const answerKind = input.jsonSchema ? ("json" as const) : ("text" as const);
     const { provider, dispatcher } = this.resolveDispatcher(input, route.provider);
 
@@ -290,8 +304,12 @@ export class QgridDispatcherClass {
       modelNamespace: `${provider}/${route.model}`,
     });
 
+    let parsedEnvelope: EnvelopeParseCache | undefined;
+
     const result = await dispatcher.generate({
-      ...buildDirectRequest(input, route.model, outputSchema, answerKind, abortSignal),
+      ...buildDirectRequest(input, route.model, outputSchema, answerKind, abortSignal, (cache) => {
+        parsedEnvelope = cache;
+      }),
       promptCacheKey: input.imageGeneration ? undefined : decision.promptCacheKey,
       preferredTokenId:
         input.preferredTokenId ?? (input.imageGeneration ? undefined : decision.preferredTokenId),
@@ -311,6 +329,7 @@ export class QgridDispatcherClass {
       threadCoord: coord,
       images: result.images,
       answerKind,
+      parsedEnvelope,
     });
   }
 
@@ -320,7 +339,12 @@ export class QgridDispatcherClass {
     abortSignal?: AbortSignal,
   ): Promise<void> {
     const route = parseProviderRoute(input.model);
-    const outputSchema = buildAndValidateStrictOutputSchema(input, route.provider);
+
+    const outputSchema =
+      input.precomputedOutputSchema !== undefined
+        ? (input.precomputedOutputSchema ?? undefined)
+        : buildAndValidateStrictOutputSchema(input, route.provider);
+
     const answerKind = input.jsonSchema ? ("json" as const) : ("text" as const);
     const { provider, dispatcher } = this.resolveDispatcher(input, route.provider);
 
@@ -386,9 +410,20 @@ export class QgridDispatcherClass {
       modelNamespace: `${provider}/${route.model}`,
     });
 
+    let parsedEnvelope: EnvelopeParseCache | undefined;
+
     await dispatcher.generateStream(
       {
-        ...buildDirectRequest(input, route.model, outputSchema, answerKind, abortSignal),
+        ...buildDirectRequest(
+          input,
+          route.model,
+          outputSchema,
+          answerKind,
+          abortSignal,
+          (cache) => {
+            parsedEnvelope = cache;
+          },
+        ),
         promptCacheKey: decision.promptCacheKey,
         preferredTokenId: input.preferredTokenId ?? decision.preferredTokenId,
         coldInput: decision.coldInput,
@@ -408,6 +443,7 @@ export class QgridDispatcherClass {
                 turnResult.threadCoord.workerId,
               ),
               answerKind,
+              parsedEnvelope,
             }),
           );
         },
@@ -424,6 +460,7 @@ function buildDirectRequest(
   outputSchema: JsonValue | undefined,
   answerKind: "json" | "text",
   abortSignal: AbortSignal | undefined,
+  onParsedEnvelope?: (cache: EnvelopeParseCache) => void,
 ): Omit<GenerateRequest, "coldInput" | "coldHistory" | "promptCacheKey" | "preferredTokenId"> {
   const request: Omit<
     GenerateRequest,
@@ -433,7 +470,7 @@ function buildDirectRequest(
     systemPrompt: input.system,
     outputSchema,
     stopAfterOutputMessage: input.tools?.length
-      ? (text, phase) => isToolCallEnvelope(text, input.tools!, answerKind, phase)
+      ? (text, phase) => isToolCallEnvelope(text, input.tools!, answerKind, phase, onParsedEnvelope)
       : undefined,
     thinking: input.thinking,
     effort: input.thinking === false ? undefined : input.effort,
@@ -481,11 +518,76 @@ function directLlmApiFallbackNotImplemented(input: QueryInput): ProcessError {
   );
 }
 
+const STRICT_SCHEMA_CACHE_MAX = 256;
+const strictSchemaCache = new Map<string, JsonValue>();
+
+function getCachedStrictSchema(key: string): JsonValue | undefined {
+  const cached = strictSchemaCache.get(key);
+
+  if (cached === undefined) return undefined;
+  strictSchemaCache.delete(key);
+  strictSchemaCache.set(key, cached);
+
+  return cached;
+}
+
+function setCachedStrictSchema(key: string, value: JsonValue): void {
+  if (strictSchemaCache.size >= STRICT_SCHEMA_CACHE_MAX) {
+    const oldest = strictSchemaCache.keys().next().value;
+
+    if (oldest !== undefined) strictSchemaCache.delete(oldest);
+  }
+
+  strictSchemaCache.set(key, value);
+}
+
+function strictSchemaCacheKey(
+  provider: string | undefined,
+  jsonSchema: string | undefined,
+  tools: QueryInput["tools"],
+  serializedToolSchemas: readonly string[],
+): string {
+  const hash = createHash("sha256");
+
+  const writeField = (value: string | undefined): void => {
+    if (value === undefined) {
+      hash.update("u;");
+
+      return;
+    }
+
+    // Hash raw UTF-16LE code units so lone surrogates (e.g. \uD800) stay distinct from \uFFFD.
+    hash.update(`s:${value.length}:`);
+    hash.update(Buffer.from(value, "utf16le"));
+    hash.update(";");
+  };
+
+  writeField(provider);
+  writeField(jsonSchema);
+
+  if (tools?.length) {
+    hash.update(`t:${tools.length};`);
+
+    for (let i = 0; i < tools.length; i += 1) {
+      const tool = tools[i]!;
+      writeField(tool.name);
+      writeField(tool.description);
+      writeField(serializedToolSchemas[i] ?? "");
+    }
+  }
+
+  return hash.digest("hex");
+}
+
 export function buildStrictOutputSchema(
   input: Pick<QueryInput, "tools" | "jsonSchema">,
   provider?: string,
 ): JsonValue | undefined {
-  const outputSchema = buildRawOutputSchema(input);
+  const validated = parseAndValidateCallerSchemasDetailed(input);
+
+  const outputSchema = input.tools?.length
+    ? buildToolCallSchema(input.tools, validated.outputSchema, validated.serializedToolSchemas)
+    : validated.outputSchema;
 
   if (!outputSchema) return undefined;
 
@@ -497,27 +599,49 @@ export function buildAndValidateStrictOutputSchema(
   input: Pick<QueryInput, "model" | "tools" | "jsonSchema">,
   provider = parseProviderRoute(input.model).provider,
 ): JsonValue | undefined {
+  if (input.jsonSchema === undefined && !input.tools?.length) return undefined;
+
+  if (
+    !isColdSpawnProvider(provider) &&
+    !input.tools?.length &&
+    input.jsonSchema !== undefined &&
+    Buffer.byteLength(input.jsonSchema, "utf8") <= CALLER_SCHEMA_LIMITS.maxUtf8Bytes
+  ) {
+    const key = strictSchemaCacheKey(provider, input.jsonSchema, undefined, []);
+    const cached = getCachedStrictSchema(key);
+
+    if (cached !== undefined) return cached;
+  }
+
+  const validated = parseAndValidateCallerSchemasDetailed(input);
+
   // 원본 스키마만 검증해 프롬프트로 전달하고, 응답 검증은 소비자에 맡긴다.
   if (isColdSpawnProvider(provider)) {
-    parseAndValidateCallerSchemas(input);
-
     return undefined;
   }
 
-  const outputSchema = buildStrictOutputSchema(input, provider);
+  const key = strictSchemaCacheKey(
+    provider,
+    input.jsonSchema,
+    input.tools,
+    validated.serializedToolSchemas,
+  );
+
+  const cached = getCachedStrictSchema(key);
+
+  if (cached !== undefined) return cached;
+
+  const rawSchema = input.tools?.length
+    ? buildToolCallSchema(input.tools, validated.outputSchema, validated.serializedToolSchemas)
+    : validated.outputSchema;
+
+  if (!rawSchema) return undefined;
+
+  const outputSchema = isJsonObject(rawSchema) ? strictify(rawSchema, { provider }) : rawSchema;
   serializeAndValidateDispatchSchema(outputSchema);
+  setCachedStrictSchema(key, outputSchema);
 
   return outputSchema;
-}
-
-function buildRawOutputSchema(
-  input: Pick<QueryInput, "tools" | "jsonSchema">,
-): JsonValue | undefined {
-  const callerOutputSchema = parseAndValidateCallerSchemas(input);
-
-  return input.tools?.length
-    ? buildToolCallSchema(input.tools, callerOutputSchema)
-    : callerOutputSchema;
 }
 
 export function completedDriverFromImageFailure(

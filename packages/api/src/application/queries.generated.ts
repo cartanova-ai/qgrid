@@ -132,6 +132,9 @@ export namespace QgridService {
   export const totalCost = (params?: RequestLogListParams): SSRQuery =>
     createSSRQuery("QgridFrame", "totalCost", [params], ["Qgrid", "totalCost"]);
 
+  export const totalCostByToken = (): SSRQuery =>
+    createSSRQuery("QgridFrame", "totalCostByToken", [], ["Qgrid", "totalCostByToken"]);
+
   export const projectNames = (): SSRQuery =>
     createSSRQuery("QgridFrame", "projectNames", [], ["Qgrid", "projectNames"]);
 

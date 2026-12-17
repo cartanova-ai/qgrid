@@ -464,3 +464,53 @@ describe("TokenModel.markReauthRequired", () => {
     }
   });
 });
+
+describe("TokenModel.updateCredentialsIfUnchanged", () => {
+  it("persists credentials only when current DB credentials match expectedCredentials", async () => {
+    const suffix = randomUUID();
+    const initial = {
+      ...baseToken.credentials,
+      accessToken: "initial-access",
+      refreshToken: "initial-refresh",
+      accountUuid: `update-if-unchanged-${suffix}`,
+    };
+    const [id] = await TokenModel.save([
+      {
+        ...baseToken,
+        name: `conditional-update-${suffix}`,
+        credentials: initial,
+        reauth_required: true,
+      },
+    ]);
+
+    try {
+      const stale = { ...initial, refreshToken: "stale-refresh" };
+      const firstNext = { ...initial, accessToken: "first-access", refreshToken: "first-refresh" };
+      const secondNext = {
+        ...initial,
+        accessToken: "second-access",
+        refreshToken: "second-refresh",
+      };
+
+      await expect(
+        TokenModel.updateCredentialsIfUnchanged(id!, firstNext, stale),
+      ).resolves.toBe(false);
+
+      await expect(
+        TokenModel.updateCredentialsIfUnchanged(id!, secondNext, initial),
+      ).resolves.toBe(true);
+
+      // Out-of-order older refresh attempting to overwrite newer rotated credentials is rejected.
+      await expect(
+        TokenModel.updateCredentialsIfUnchanged(id!, firstNext, initial),
+      ).resolves.toBe(false);
+
+      await expect(TokenModel.findById("A", id!)).resolves.toMatchObject({
+        credentials: secondNext,
+        reauth_required: false,
+      });
+    } finally {
+      await TokenModel.del([id!]);
+    }
+  });
+});

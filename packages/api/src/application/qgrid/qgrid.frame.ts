@@ -71,7 +71,7 @@ import {
   type MediaTokenSelection,
   type VoiceDispatcher,
 } from "../../utils/providers/common/provider-dispatcher";
-import { isProviderId } from "../../utils/providers/common/provider-types";
+import { isProviderId, type JsonValue } from "../../utils/providers/common/provider-types";
 import { CallerSchemaValidationError } from "../../utils/providers/common/schema-validation";
 import {
   GROK_IMAGE_DEFAULT_MODEL,
@@ -225,12 +225,94 @@ import {
   REQUEST_BODY_LIMIT_BYTES,
   StreamEvents,
   type TokenStats,
+  type TotalCostByTokenResponse,
   type UsageResponse,
 } from "./qgrid.types";
 import { deactivateAuthDeadToken, notifyTokenAdded } from "./token-death";
 import { ToolSchemaCompositionError } from "./tool-emulation-schema";
 
-const pendingStreams = new Map<string, QueryInput>();
+interface PendingStreamEntry {
+  args: InternalQueryInput;
+  precomputedOutputSchema: JsonValue | null;
+  expiry: ReturnType<typeof setTimeout>;
+  expiresAt: number;
+  estimatedBytes: number;
+}
+
+const PENDING_STREAM_TTL_MS = 30_000;
+const PENDING_STREAMS_MAX_ENTRIES = 256;
+const PENDING_STREAMS_MAX_BYTES = 128 * 1024 * 1024;
+const pendingStreams = new Map<string, PendingStreamEntry>();
+let pendingStreamsBytes = 0;
+
+function estimatePendingStreamBytes(
+  args: QueryInput,
+  precomputedOutputSchema: JsonValue | null,
+): number {
+  const argsBytes = Buffer.byteLength(JSON.stringify(args), "utf8");
+
+  if (precomputedOutputSchema === null) return argsBytes;
+
+  return argsBytes + Buffer.byteLength(JSON.stringify(precomputedOutputSchema), "utf8");
+}
+
+function deletePendingStream(streamId: string): PendingStreamEntry | undefined {
+  const entry = pendingStreams.get(streamId);
+
+  if (!entry) return undefined;
+  clearTimeout(entry.expiry);
+  pendingStreams.delete(streamId);
+  pendingStreamsBytes = Math.max(0, pendingStreamsBytes - entry.estimatedBytes);
+
+  return entry;
+}
+
+function pruneExpiredPendingStreams(now: number): void {
+  for (const [id, entry] of pendingStreams) {
+    if (entry.expiresAt > now) break;
+    deletePendingStream(id);
+  }
+}
+
+function storePendingStream(
+  streamId: string,
+  args: InternalQueryInput,
+  precomputedOutputSchema: JsonValue | null,
+): void {
+  const estimatedBytes = estimatePendingStreamBytes(args, precomputedOutputSchema);
+
+  if (estimatedBytes > PENDING_STREAMS_MAX_BYTES) {
+    throw new BadRequestException(
+      SD("error.detail")("prepared stream payload exceeds pending stream memory limit"),
+    );
+  }
+
+  const now = Date.now();
+  pruneExpiredPendingStreams(now);
+
+  if (
+    pendingStreams.size >= PENDING_STREAMS_MAX_ENTRIES ||
+    pendingStreamsBytes + estimatedBytes > PENDING_STREAMS_MAX_BYTES
+  ) {
+    throw new ServiceUnavailableException(
+      SD("error.detail")("too many prepared streams in flight; retry shortly"),
+    );
+  }
+
+  const expiry = setTimeout(() => {
+    deletePendingStream(streamId);
+  }, PENDING_STREAM_TTL_MS);
+
+  expiry.unref?.();
+  pendingStreams.set(streamId, {
+    args,
+    precomputedOutputSchema,
+    expiry,
+    expiresAt: now + PENDING_STREAM_TTL_MS,
+    estimatedBytes,
+  });
+  pendingStreamsBytes += estimatedBytes;
+}
 
 const PendingOAuth = z.object({
   codeVerifier: z.string(),
@@ -374,18 +456,11 @@ function grokTokenSnapshot(tokenId: number): GrokTokenStateSnapshot | undefined 
 export async function persistGrokCredentials(
   tokenId: number,
   next: StrictGrokCredentials,
-): Promise<void> {
+  previous?: StrictGrokCredentials,
+): Promise<boolean> {
   const credentials = StrictGrokCredentials.parse(next);
-  const row = await TokenModel.findById("A", tokenId);
-  await TokenModel.save([
-    {
-      id: row.id,
-      provider: row.provider,
-      credentials,
-      name: row.name,
-      reauth_required: false,
-    },
-  ]);
+
+  return TokenModel.updateCredentialsIfUnchanged(tokenId, credentials, previous);
 }
 
 const trustedLoopbackBase = () => `http://localhost:${process.env.PORT ?? "44900"}`;
@@ -484,11 +559,11 @@ function rejectInvalidImageQuery(args: QueryInput): void {
 
 // anthropic 은 --json-schema 를 쓰지 않으므로(SON-532) strict 변환·argv 제한 없이 원형의
 // 구문·복잡도만 검증된다 — provider 분기는 buildAndValidateStrictOutputSchema 가 소유한다.
-function rejectInvalidCallerSchemas(args: QueryInput): void {
-  if (args.jsonSchema === undefined && !args.tools?.length) return;
+function rejectInvalidCallerSchemas(args: QueryInput): JsonValue | null {
+  if (args.jsonSchema === undefined && !args.tools?.length) return null;
 
   try {
-    buildAndValidateStrictOutputSchema(args);
+    return buildAndValidateStrictOutputSchema(args) ?? null;
   } catch (error) {
     if (
       error instanceof CallerSchemaValidationError ||
@@ -507,6 +582,16 @@ function rejectInvalidCallerSchemas(args: QueryInput): void {
 
     throw error;
   }
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const buf = Buffer.from(b64, "base64");
+
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
 async function resolveTokenName(args: QueryInput): Promise<InternalQueryInput> {
@@ -539,7 +624,7 @@ interface HttpDisconnectHandle {
   dispose: () => void;
 }
 
-function createHttpDisconnectHandle(): HttpDisconnectHandle {
+function createHttpDisconnectHandle(externalSignal?: AbortSignal): HttpDisconnectHandle {
   const abortController = new AbortController();
   let requestRaw: FastifyRequest["raw"] | undefined;
   let responseRaw: FastifyReply["raw"] | undefined;
@@ -561,8 +646,13 @@ function createHttpDisconnectHandle(): HttpDisconnectHandle {
 
   requestRaw?.once("aborted", abort);
   responseRaw?.once("close", abortOnIncompleteResponseClose);
+  externalSignal?.addEventListener("abort", abort, { once: true });
 
-  if (requestRaw?.aborted || (responseRaw?.destroyed && !responseRaw.writableEnded)) {
+  if (
+    externalSignal?.aborted ||
+    requestRaw?.aborted ||
+    (responseRaw?.destroyed && !responseRaw.writableEnded)
+  ) {
     abort();
   }
 
@@ -571,6 +661,7 @@ function createHttpDisconnectHandle(): HttpDisconnectHandle {
     dispose: () => {
       requestRaw?.removeListener("aborted", abort);
       responseRaw?.removeListener("close", abortOnIncompleteResponseClose);
+      externalSignal?.removeEventListener("abort", abort);
     },
   };
 }
@@ -609,7 +700,14 @@ function grokMedia(): MediaDispatcher {
   const startVideo = dispatcher?.startVideo;
   const getVideo = dispatcher?.getVideo;
 
-  if (!dispatcher || !generateImages || !editImages || !startVideo || !getVideo) {
+  if (
+    !dispatcher ||
+    QgridDispatcher.startupState.grok === "failed" ||
+    !generateImages ||
+    !editImages ||
+    !startVideo ||
+    !getVideo
+  ) {
     throw grokNotReady();
   }
 
@@ -626,7 +724,9 @@ function grokVoice(): VoiceDispatcher {
   const transcribe = dispatcher?.transcribe;
   const speak = dispatcher?.speak;
 
-  if (!dispatcher || !transcribe || !speak) throw grokNotReady();
+  if (!dispatcher || QgridDispatcher.startupState.grok === "failed" || !transcribe || !speak) {
+    throw grokNotReady();
+  }
 
   return { transcribe: transcribe.bind(dispatcher), speak: speak.bind(dispatcher) };
 }
@@ -870,13 +970,20 @@ type ImageRefLog = { url: string } | { mediaType: string; data?: string; byteSiz
 /** Reference-image log metadata. Data URLs keep their bytes only when `withData` (images). */
 function describeImageRefs(refs: string[], withData: boolean): ImageRefLog[] {
   return refs.map((ref) => {
-    const match = /^data:([^;,]+);base64,(.*)$/.exec(ref);
+    if (!ref.startsWith("data:")) return { url: ref };
+    const comma = ref.indexOf(",");
 
-    if (!match) return { url: ref };
-    const [, mediaType = "", data = ""] = match;
-    const byteSize = Buffer.byteLength(data, "base64");
+    if (comma < 0) return { url: ref };
+    const header = ref.slice(5, comma);
+    const semi = header.indexOf(";base64");
 
-    return withData ? { mediaType, data, byteSize } : { mediaType, byteSize };
+    if (semi <= 0 || semi + 7 !== header.length) return { url: ref };
+    const mediaType = header.slice(0, semi);
+    const b64Len = ref.length - (comma + 1);
+    const padding = ref.endsWith("==") ? 2 : ref.endsWith("=") ? 1 : 0;
+    const byteSize = Math.max(0, Math.floor((b64Len * 3) / 4) - padding);
+
+    return withData ? { mediaType, data: ref.slice(comma + 1), byteSize } : { mediaType, byteSize };
   });
 }
 
@@ -889,12 +996,14 @@ function imageTagForLog(b64: string, mimeType: string, alt: string | undefined):
 type MediaLogStart = {
   kind: MediaKind;
   model: string;
-  prompt: string;
+  prompt?: string;
+  buildPrompt?: () => string;
   projectName?: string;
   /** OpenAI speech style instructions or STT prompt, shown as the run's system prompt. */
   systemPrompt?: string;
   /** The earlier conversation a live session starts from. */
   history?: HistoryItems;
+  buildHistory?: () => HistoryItems | undefined;
 };
 
 // Creating the running row is a precondition of a logged provider call, as for query.
@@ -905,13 +1014,13 @@ async function startMediaRun(
   if (loggerEnabled === false) return undefined;
 
   return RequestLogModel.createRun({
-    user_prompt: start.prompt,
+    user_prompt: start.buildPrompt ? start.buildPrompt() : (start.prompt ?? ""),
     system_prompt: start.systemPrompt,
     requested_model_name: start.model,
     project_name: start.projectName,
     is_image_generation: start.kind === "image",
     media_kind: start.kind,
-    history: start.history,
+    history: start.buildHistory ? start.buildHistory() : start.history,
   });
 }
 
@@ -1063,8 +1172,12 @@ async function finishMediaRun(
   if (requestLogId === undefined) return;
 
   try {
-    for (const step of mediaToolSteps(success.kind, success.steps, success.durationMs)) {
-      await RequestLogModel.appendStep(requestLogId, step);
+    const steps = mediaToolSteps(success.kind, success.steps, success.durationMs);
+
+    if (steps.length > 1) {
+      await RequestLogModel.appendSteps(requestLogId, steps);
+    } else if (steps.length === 1) {
+      await RequestLogModel.appendStep(requestLogId, steps[0]!);
     }
 
     await RequestLogModel.finishRun(requestLogId, mediaFinishFields(success));
@@ -1133,23 +1246,25 @@ async function runMediaEndpoint<T>(
   dispatch: (
     signal: AbortSignal,
     requestLogId: number | undefined,
-  ) => Promise<{ output: T; log: MediaRunLog }>,
+  ) => Promise<{ output: T; log?: MediaRunLog }>,
 ): Promise<T> {
   const requestLogId = await startMediaRun(start.logger, start);
   const startedAt = Date.now();
 
-  const {
-    output,
-    log: { firstOutputAt, ...log },
-  } = await dispatchMediaCall(requestLogId, (signal) => dispatch(signal, requestLogId));
+  const { output, log: rawLog } = await dispatchMediaCall(requestLogId, (signal) =>
+    dispatch(signal, requestLogId),
+  );
 
-  await finishMediaRun(requestLogId, {
-    ...log,
-    kind: start.kind,
-    model: start.model,
-    durationMs: Date.now() - startedAt,
-    ...(firstOutputAt !== undefined && { ttftMs: Math.max(0, firstOutputAt - startedAt) }),
-  });
+  if (requestLogId !== undefined && rawLog !== undefined) {
+    const { firstOutputAt, ...log } = rawLog;
+    await finishMediaRun(requestLogId, {
+      ...log,
+      kind: start.kind,
+      model: start.model,
+      durationMs: Date.now() - startedAt,
+      ...(firstOutputAt !== undefined && { ttftMs: Math.max(0, firstOutputAt - startedAt) }),
+    });
+  }
 
   return output;
 }
@@ -1158,7 +1273,23 @@ async function runMediaEndpoint<T>(
 // 먼저 닿도록 텍스트 기본값과 같은 240초로 둔다.
 const ANTIGRAVITY_IMAGE_TIMEOUT_MS = 240_000;
 
-const IMAGE_DATA_URL_PARTS = /^data:(image\/(?:png|jpeg|webp));base64,(.*)$/;
+const ANTIGRAVITY_IMAGE_DATA_URL_PREFIXES = [
+  ["data:image/png;base64,", "image/png"],
+  ["data:image/jpeg;base64,", "image/jpeg"],
+  ["data:image/webp;base64,", "image/webp"],
+] as const;
+
+function parseAntigravityImageDataUrl(
+  ref: string,
+): { mediaType: string; bytes: Uint8Array } | null {
+  for (const [prefix, mediaType] of ANTIGRAVITY_IMAGE_DATA_URL_PREFIXES) {
+    if (ref.startsWith(prefix)) {
+      return { mediaType, bytes: base64ToUint8(ref.slice(prefix.length)) };
+    }
+  }
+
+  return null;
+}
 
 /**
  * antigravity/nano-banana: 계정의 이미지 전용 agy 프로세스가 generate_image 를 한 번 부른다. agy 도구가 받는
@@ -1200,11 +1331,10 @@ async function generateAntigravityImages(
   const refs = input.referenceImages ?? [];
 
   const referenceImages = refs.map((ref) => {
-    const match = IMAGE_DATA_URL_PARTS.exec(ref);
-    const bytes = new Uint8Array(Buffer.from(match?.[2] ?? "", "base64"));
+    const parsed = parseAntigravityImageDataUrl(ref);
 
     // agy 는 파일 내용을 읽으므로 선언한 형식과 실제 바이트가 같아야 한다.
-    if (!match || sniffImageMediaType(bytes) !== match[1]) {
+    if (!parsed || sniffImageMediaType(parsed.bytes) !== parsed.mediaType) {
       throw new BadRequestException(
         SD("error.detail")(
           `${route} reference images must be PNG, JPEG, or WebP data URLs whose bytes match the declared type`,
@@ -1212,7 +1342,7 @@ async function generateAntigravityImages(
       );
     }
 
-    return { mediaType: match[1]!, bytes };
+    return parsed;
   });
 
   const dispatcher = QgridDispatcher.antigravityDispatcher;
@@ -1239,7 +1369,7 @@ async function generateAntigravityImages(
     });
 
     const { result } = dispatched;
-    const b64 = Buffer.from(result.bytes).toString("base64");
+    const b64 = uint8ToBase64(result.bytes);
     const cost = antigravityImageCost(pngDimensions(result.bytes));
     const driverCostUsd = calculateCostUsd(ANTIGRAVITY_IMAGE_DRIVER_MODEL, result.usage);
     const image: GeneratedImage = { b64, mimeType: result.mediaType };
@@ -1256,7 +1386,8 @@ async function generateAntigravityImages(
       costSource: cost.costSource,
     };
 
-    if (requestLogId !== undefined) output.requestLogId = requestLogId;
+    if (requestLogId === undefined) return { output };
+    output.requestLogId = requestLogId;
 
     const args: ImageStepArgs = {
       kind: "image",
@@ -1385,12 +1516,12 @@ async function transcribeOpenAI(input: TranscribeInput): Promise<TranscribeOutpu
     OPENAI_REALTIME_DEFAULT_TRANSCRIPTION_MODEL,
   );
 
-  const audio = new Uint8Array(Buffer.from(input.audio, "base64"));
+  const audio = base64ToUint8(input.audio);
 
   const start = {
     kind: "stt",
     model: route,
-    prompt: audioForLog(input.audio, input.mediaType, audio.byteLength),
+    buildPrompt: () => audioForLog(input.audio, input.mediaType, audio.byteLength),
     systemPrompt: input.prompt,
     projectName: input.projectName,
     logger: input.logger,
@@ -1426,13 +1557,15 @@ async function transcribeOpenAI(input: TranscribeInput): Promise<TranscribeOutpu
     // input audio. Best-effort like speech timing: without it the transcript returns with no words.
     try {
       const alignStart = performance.now();
-      const pcm = prepareRealtimeInput(audio, input.mediaType);
+      const pcm = dispatched.result.pcm ?? prepareRealtimeInput(audio, input.mediaType);
       const timestamps = await alignSpeech(pcm, OPENAI_REALTIME_SAMPLE_RATE, text);
       output.words = wordsFromCharTimestamps(timestamps);
       alignMs = Math.round(performance.now() - alignStart);
     } catch (error) {
       wordsError = error instanceof Error ? error.message : String(error);
     }
+
+    if (requestLogId === undefined) return { output };
 
     const log: MediaRunLog = {
       tokenName: output.tokenName,
@@ -1519,16 +1652,13 @@ async function speakOpenAI(input: SpeakInput): Promise<SpeakOutput> {
     const { audio, mediaType, transcript, usage, firstAudioAt } = dispatched.result;
 
     const output: SpeakOutput = {
-      audio: Buffer.from(audio).toString("base64"),
+      audio: uint8ToBase64(audio),
       mimeType: mediaType,
       tokenName: dispatched.tokenName,
     };
 
     if (requestLogId !== undefined) output.requestLogId = requestLogId;
 
-    // pcm output is always 24 kHz PCM16, so the log copy is wrapped as WAV to stay playable.
-    const wav = mediaType === "audio/wav" ? audio : wrapPcmAsWav(audio);
-    const logAudio = mediaType === "audio/wav" ? output.audio : Buffer.from(wav).toString("base64");
     let alignMs: number | undefined;
 
     if (input.withTimestamps) {
@@ -1536,7 +1666,7 @@ async function speakOpenAI(input: SpeakInput): Promise<SpeakOutput> {
       try {
         const alignStart = performance.now();
         // 44-byte WAV header (wrapPcmAsWav), then PCM16 mono at the realtime sample rate.
-        const pcm = wav.subarray(44);
+        const pcm = mediaType === "audio/wav" ? audio.subarray(44) : audio;
         output.audioTimestamps = await alignSpeech(pcm, OPENAI_REALTIME_SAMPLE_RATE, input.text);
         output.durationSec = pcm.byteLength / 2 / OPENAI_REALTIME_SAMPLE_RATE;
         output.timestampsSource = "aligned";
@@ -1546,6 +1676,10 @@ async function speakOpenAI(input: SpeakInput): Promise<SpeakOutput> {
         output.timestampsError = error instanceof Error ? error.message : String(error);
       }
     }
+
+    if (requestLogId === undefined) return { output };
+
+    const logAudio = mediaType === "audio/wav" ? output.audio : uint8ToBase64(wrapPcmAsWav(audio));
 
     const log: MediaRunLog = {
       tokenName: output.tokenName,
@@ -1599,20 +1733,35 @@ function liveTranscript(turns: readonly OpenAILiveTurn[]): string {
     .join("\n\n");
 }
 
-/** Rewrites the running row's conversation after each turn, in order, so the log fills live. */
 function liveProgressRecorder(requestLogId: number): (turns: readonly OpenAILiveTurn[]) => void {
-  let pending = Promise.resolve();
+  let latestTurns: readonly OpenAILiveTurn[] | null = null;
+  let flushing = false;
+
+  const flush = async (): Promise<void> => {
+    flushing = true;
+
+    try {
+      while (latestTurns !== null) {
+        const snapshot = latestTurns;
+        latestTurns = null;
+
+        try {
+          await RequestLogModel.recordRunProgress(requestLogId, {
+            response: liveTranscript(snapshot),
+          });
+        } catch (e) {
+          mediaLogger.warn(`live progress failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    } finally {
+      flushing = false;
+    }
+  };
 
   return (turns) => {
-    const response = liveTranscript(turns);
+    latestTurns = turns;
 
-    pending = pending.then(async () => {
-      try {
-        await RequestLogModel.recordRunProgress(requestLogId, { response });
-      } catch (e) {
-        mediaLogger.warn(`live progress failed: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    });
+    if (!flushing) void flush();
   };
 }
 
@@ -1658,6 +1807,7 @@ function liveDelegationHandler(
   history: readonly LiveHistoryItem[],
   turnsSoFar: () => readonly OpenAILiveTurn[],
   log: { requestLogId: number; costs: { delegationUsd: number } } | undefined,
+  sessionSignal: AbortSignal,
 ): (delegation: OpenAILiveDelegation) => Promise<string> {
   let callIndex = 0;
 
@@ -1667,19 +1817,22 @@ function liveDelegationHandler(
     let outcome: Pick<RequestLogStepFields, "tool_result" | "error">;
 
     try {
-      const result = await QgridDispatcher.query({
-        prompt: delegationPrompt(history, turnsSoFar(), text),
-        system: [
-          LIVE_DELEGATION_SYSTEM,
-          instructions && `The voice assistant's instructions:\n${instructions}`,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        model: options.model,
-        effort: options.effort,
-        webSearch: options.webSearch,
-        timeout: LIVE_DELEGATION_TIMEOUT_MS,
-      });
+      const result = await QgridDispatcher.query(
+        {
+          prompt: delegationPrompt(history, turnsSoFar(), text),
+          system: [
+            LIVE_DELEGATION_SYSTEM,
+            instructions && `The voice assistant's instructions:\n${instructions}`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          model: options.model,
+          effort: options.effort,
+          webSearch: options.webSearch,
+          timeout: LIVE_DELEGATION_TIMEOUT_MS,
+        },
+        sessionSignal,
+      );
 
       reply = result.text;
 
@@ -1917,15 +2070,25 @@ class QgridFrameClass extends BaseFrameClass {
 
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async query(args: QueryInput): Promise<QueryOutput> {
+    return this.executeQuery(args);
+  }
+
+  async executeQuery(args: QueryInput, externalSignal?: AbortSignal): Promise<QueryOutput> {
     rejectInvalidImageQuery(args);
-    rejectInvalidCallerSchemas(args);
+    const precomputedOutputSchema = rejectInvalidCallerSchemas(args);
     const resolvedArgs = await resolveTokenName(args);
-    const disconnect = createHttpDisconnectHandle();
+
+    const dispatchBase: InternalQueryInput = {
+      ...resolvedArgs,
+      precomputedOutputSchema,
+    };
+
+    const disconnect = createHttpDisconnectHandle(externalSignal);
 
     try {
       if (resolvedArgs.logger === false) {
         try {
-          return await QgridDispatcher.query(resolvedArgs, disconnect.signal);
+          return await QgridDispatcher.query(dispatchBase, disconnect.signal);
         } catch (e) {
           throwGrokCallerError(e);
         }
@@ -1937,7 +2100,7 @@ class QgridFrameClass extends BaseFrameClass {
       try {
         result = await QgridDispatcher.query(
           {
-            ...resolvedArgs,
+            ...dispatchBase,
             onProgress: runProgressRecorder(requestLogId, stepIndex, resolvedArgs),
           },
           disconnect.signal,
@@ -2000,22 +2163,20 @@ class QgridFrameClass extends BaseFrameClass {
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
   async prepareStream(args: QueryInput): Promise<{ streamId: string }> {
     rejectImageGenerationStream(args);
-    rejectInvalidCallerSchemas(args);
+    const precomputedOutputSchema = rejectInvalidCallerSchemas(args);
     const resolvedArgs = await resolveTokenName(args);
     const streamId = crypto.randomUUID();
-    pendingStreams.set(streamId, resolvedArgs);
-    const expiry = setTimeout(() => pendingStreams.delete(streamId), 30_000);
-    expiry.unref?.();
+    storePendingStream(streamId, resolvedArgs, precomputedOutputSchema);
 
     return { streamId };
   }
 
   @stream({ type: "sse", events: StreamEvents })
   async queryStream(streamId: string): Promise<void> {
-    const args = pendingStreams.get(streamId);
-    pendingStreams.delete(streamId);
+    const pending = deletePendingStream(streamId);
 
-    if (!args) throw new Error("invalid or expired streamId");
+    if (!pending) throw new Error("invalid or expired streamId");
+    const { args, precomputedOutputSchema } = pending;
     rejectImageGenerationStream(args);
 
     const ctx = Sonamu.getContext();
@@ -2045,14 +2206,19 @@ class QgridFrameClass extends BaseFrameClass {
       return;
     }
 
+    const dispatchBase: InternalQueryInput = {
+      ...args,
+      precomputedOutputSchema,
+    };
+
     try {
       await QgridDispatcher.queryStream(
         runInfo
           ? {
-              ...args,
+              ...dispatchBase,
               onProgress: runProgressRecorder(runInfo.requestLogId, runInfo.stepIndex, args),
             }
-          : args,
+          : dispatchBase,
         {
           onDelta: (text) => {
             if (!clientClosed && !sse.closed) sse.publish("delta", { text });
@@ -2227,6 +2393,40 @@ class QgridFrameClass extends BaseFrameClass {
     params?: RequestLogListParams,
   ): Promise<{ usd: number; unknownImageCostCount: number; unknownCostCount: number }> {
     return RequestLogModel.totalCost(params);
+  }
+
+  private totalCostByTokenCache: {
+    expiresAt: number;
+    data: Record<string, { usd: number; unknownImageCostCount: number; unknownCostCount: number }>;
+  } | null = null;
+
+  private totalCostByTokenInflight: Promise<
+    Record<string, { usd: number; unknownImageCostCount: number; unknownCostCount: number }>
+  > | null = null;
+
+  @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"] })
+  async totalCostByToken(): Promise<TotalCostByTokenResponse> {
+    const now = Date.now();
+
+    if (this.totalCostByTokenCache && this.totalCostByTokenCache.expiresAt > now) {
+      return { byToken: this.totalCostByTokenCache.data };
+    }
+
+    if (!this.totalCostByTokenInflight) {
+      const pending = RequestLogModel.totalCostByToken()
+        .then((data) => {
+          this.totalCostByTokenCache = { data, expiresAt: Date.now() + 15_000 };
+
+          return data;
+        })
+        .finally(() => {
+          if (this.totalCostByTokenInflight === pending) this.totalCostByTokenInflight = null;
+        });
+
+      this.totalCostByTokenInflight = pending;
+    }
+
+    return { byToken: await this.totalCostByTokenInflight };
   }
 
   @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"] })
@@ -2873,7 +3073,7 @@ class QgridFrameClass extends BaseFrameClass {
         ? await media.editImages({ ...request, images: refs })
         : await media.generateImages(request);
 
-      const decoded = decodeGrokImages(dispatched.result);
+      const decoded = decodeGrokImages(dispatched.result, { validated: true });
 
       const cost = grokImageCost(id, decoded.images.length, decoded.costInUsdTicks, {
         resolution: input.resolution,
@@ -2886,7 +3086,7 @@ class QgridFrameClass extends BaseFrameClass {
         tokenName: dispatched.tokenName,
         images: decoded.images.map((image) => {
           const generated: GeneratedImage = {
-            b64: Buffer.from(image.bytes).toString("base64"),
+            b64: uint8ToBase64(image.bytes),
             mimeType: image.mediaType,
           };
 
@@ -2906,7 +3106,8 @@ class QgridFrameClass extends BaseFrameClass {
         output.costSource = cost.costSource;
       }
 
-      if (requestLogId !== undefined) output.requestLogId = requestLogId;
+      if (requestLogId === undefined) return { output };
+      output.requestLogId = requestLogId;
 
       const log: MediaRunLog = {
         tokenName: output.tokenName,
@@ -3115,12 +3316,12 @@ class QgridFrameClass extends BaseFrameClass {
     const voice = grokVoice();
     const selection = await resolveGrokTokenSelection(input.tokenName);
     const { id, route } = routeModelId(input.model, GROK_STT_DEFAULT_MODEL);
-    const audio = new Uint8Array(Buffer.from(input.audio, "base64"));
+    const audio = base64ToUint8(input.audio);
 
     const start = {
       kind: "stt",
       model: route,
-      prompt: audioForLog(input.audio, input.mediaType, audio.byteLength),
+      buildPrompt: () => audioForLog(input.audio, input.mediaType, audio.byteLength),
       projectName: input.projectName,
       logger: input.logger,
     } as const;
@@ -3143,9 +3344,10 @@ class QgridFrameClass extends BaseFrameClass {
 
       if (duration !== undefined) output.durationSec = duration;
 
-      if (requestLogId !== undefined) output.requestLogId = requestLogId;
-
       if (words) output.words = words.map((w) => ({ text: w.text, start: w.start, end: w.end }));
+
+      if (requestLogId === undefined) return { output };
+      output.requestLogId = requestLogId;
 
       const log: MediaRunLog = {
         tokenName: output.tokenName,
@@ -3210,12 +3412,10 @@ class QgridFrameClass extends BaseFrameClass {
       const audioBytes = dispatched.result.audio.byteLength;
 
       const output: SpeakOutput = {
-        audio: Buffer.from(dispatched.result.audio).toString("base64"),
+        audio: uint8ToBase64(dispatched.result.audio),
         mimeType: dispatched.result.mediaType,
         tokenName: dispatched.tokenName,
       };
-
-      if (requestLogId !== undefined) output.requestLogId = requestLogId;
 
       if (dispatched.result.audioTimestamps) {
         output.audioTimestamps = dispatched.result.audioTimestamps;
@@ -3225,6 +3425,9 @@ class QgridFrameClass extends BaseFrameClass {
       if (dispatched.result.durationSec !== undefined) {
         output.durationSec = dispatched.result.durationSec;
       }
+
+      if (requestLogId === undefined) return { output };
+      output.requestLogId = requestLogId;
 
       const log: MediaRunLog = {
         tokenName: output.tokenName,
@@ -3284,18 +3487,18 @@ class QgridFrameClass extends BaseFrameClass {
     const start = {
       kind: "decision",
       model: input.model,
-      prompt:
+      buildPrompt: () =>
         input.state.length === 1 && onlyPart?.type === "text"
           ? onlyPart.text
           : maskDataUrls(JSON.stringify(input.state)),
-      systemPrompt: JSON.stringify(input.questions),
+      systemPrompt: input.logger === false ? undefined : JSON.stringify(input.questions),
       projectName: input.projectName,
       logger: input.logger,
     } as const;
 
     return runMediaEndpoint(start, async (signal, requestLogId) => {
       const dispatched = await dispatcher
-        .decide({ ...request, signal, ...selection })
+        .decide({ ...request, signal, prevalidated: true, ...selection })
         .catch((error: Error) => {
           throw decisionCallerError(error);
         });
@@ -3309,7 +3512,8 @@ class QgridFrameClass extends BaseFrameClass {
         tokenName: dispatched.tokenName,
       };
 
-      if (requestLogId !== undefined) output.requestLogId = requestLogId;
+      if (requestLogId === undefined) return { output };
+      output.requestLogId = requestLogId;
 
       const answersJson = JSON.stringify(answers);
 
@@ -3388,12 +3592,14 @@ class QgridFrameClass extends BaseFrameClass {
       prompt: "",
       systemPrompt: input.instructions,
       projectName: input.projectName,
-      history: input.history?.map(({ role, text }) => ({ type: "message", role, content: text })),
+      buildHistory: () =>
+        input.history?.map(({ role, text }) => ({ type: "message", role, content: text })),
     });
 
     const startedAt = Date.now();
     const costs = { delegationUsd: 0 };
     const progress = requestLogId === undefined ? undefined : liveProgressRecorder(requestLogId);
+    const sessionAbort = new AbortController();
     let turnsSoFar: readonly OpenAILiveTurn[] = [];
 
     const started = await dispatchMediaCall(requestLogId, (signal) =>
@@ -3412,6 +3618,7 @@ class QgridFrameClass extends BaseFrameClass {
           input.history ?? [],
           () => turnsSoFar,
           requestLogId === undefined ? undefined : { requestLogId, costs },
+          sessionAbort.signal,
         ),
         signal,
         ...selection,
@@ -3419,6 +3626,7 @@ class QgridFrameClass extends BaseFrameClass {
     );
 
     const { sdp, callId, ended } = started.result;
+    void ended.finally(() => sessionAbort.abort());
 
     if (requestLogId !== undefined) {
       const toolCallId = `live_session:${callId}`;
@@ -3480,6 +3688,14 @@ class QgridFrameClass extends BaseFrameClass {
     let run: TranscribeStreamRun | undefined;
     let startAttempted = false;
     let closed = false;
+    let closeRequested = false;
+    let rejectingAudio = false;
+
+    const closeSocket = () => {
+      if (closed || closeRequested) return;
+      closeRequested = true;
+      ws.close();
+    };
 
     // Events can still arrive from the upstream pump after the client left; never throw there.
     const publish: typeof ws.publish = (event, data) => {
@@ -3495,10 +3711,11 @@ class QgridFrameClass extends BaseFrameClass {
     };
 
     const end = async (withDone: boolean) => {
-      if (!run || run.finished) return;
-      await finishTranscribeStream(run, withDone ? (done) => publish("done", done) : undefined);
+      if (run && !run.finished) {
+        await finishTranscribeStream(run, withDone ? (done) => publish("done", done) : undefined);
+      }
 
-      if (!closed) ws.close();
+      closeSocket();
     };
 
     // Handlers run in arrival order; audio frames must reach the upstream in that order too.
@@ -3529,14 +3746,13 @@ class QgridFrameClass extends BaseFrameClass {
           });
         } catch (e) {
           publish("error", { message: e instanceof Error ? e.message : String(e), fatal: true });
-
-          if (!closed) ws.close();
+          closeSocket();
 
           return;
         }
 
-        // The client left while the upstream was opening: close it now rather than at 2 hours.
-        if (closed) {
+        // The client left or overflowed while the upstream was opening: close it now rather than at 2 hours.
+        if (closed || rejectingAudio) {
           await end(false);
 
           return;
@@ -3554,8 +3770,35 @@ class QgridFrameClass extends BaseFrameClass {
       }),
     );
 
-    ws.onMessage("audio", ({ pcm }) =>
+    const MAX_QUEUED_AUDIO_FRAMES = 50;
+    let queuedAudioFrames = 0;
+
+    ws.onMessage("audio", ({ pcm }) => {
+      if (closed || rejectingAudio || run?.finished) return;
+
+      if (queuedAudioFrames >= MAX_QUEUED_AUDIO_FRAMES) {
+        rejectingAudio = true;
+        publish("error", {
+          message: "audio stream queue overflow; upstream cannot keep up",
+          fatal: true,
+        });
+        // Run immediately instead of queueing behind a stalled upstream audio write.
+        void end(true).catch((e) => {
+          mediaLogger.error(
+            `transcribeStream overflow end failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
+
+        return;
+      }
+
+      queuedAudioFrames += 1;
+
       serial(async () => {
+        queuedAudioFrames = Math.max(0, queuedAudioFrames - 1);
+
+        if (closed || rejectingAudio) return;
+
         if (!run) throw new Error("send start before audio");
 
         if (run.finished) return;
@@ -3565,8 +3808,8 @@ class QgridFrameClass extends BaseFrameClass {
         const samples = new Int16Array(Math.floor(bytes.byteLength / 2));
         new Uint8Array(samples.buffer).set(bytes.subarray(0, samples.byteLength));
         await run.session.audio(samples, run.sampleRate);
-      }),
-    );
+      });
+    });
 
     ws.onMessage("commit", () =>
       serial(async () => {
@@ -3588,11 +3831,9 @@ class QgridFrameClass extends BaseFrameClass {
 
   @api({ httpMethod: "GET", clients: ["axios", "tanstack-query"] })
   async usage(tokenId?: number): Promise<UsageResponse> {
-    const { rows: allTokens } = await TokenModel.findMany("A");
-
     const entry = tokenId
-      ? allTokens.find((e) => e.id === tokenId)
-      : allTokens.findLast((e) => e.active && e.provider === "anthropic");
+      ? await TokenModel.findOne("A", { id: tokenId })
+      : (await TokenModel.findActiveByProvider("A", "anthropic")).at(-1);
 
     if (!entry) return { error: "NOT_FOUND" };
 
@@ -3760,15 +4001,29 @@ class QgridFrameClass extends BaseFrameClass {
     if (!this.grokRefresher) throw new Error("Grok refresher not initialized");
     const current = StrictGrokCredentials.parse(token.credentials);
 
-    const next = await this.grokRefresher.refresh(token.id, current, (creds) =>
-      persistGrokCredentials(token.id, creds),
+    const next = await this.grokRefresher.refresh(token.id, current, (creds, previous) =>
+      persistGrokCredentials(token.id, creds, previous),
     );
 
     return next.accessToken;
   }
 
   async doRefreshToken(token: RefreshableToken): Promise<string> {
-    const creds = token.credentials;
+    const callerAccessToken = getAccessToken(token.credentials);
+    const callerExpiresAt = getExpiresAt(token.credentials);
+    const latest = await TokenModel.findOne("A", { id: token.id }).catch(() => null);
+    const creds = latest?.credentials ?? token.credentials;
+    const latestAccessToken = getAccessToken(creds);
+    const latestExpiresAt = getExpiresAt(creds);
+
+    if (
+      latest &&
+      (latestAccessToken !== callerAccessToken || latestExpiresAt > callerExpiresAt) &&
+      latestExpiresAt > Date.now() + 60_000
+    ) {
+      return latestAccessToken;
+    }
+
     const rt = getRefreshToken(creds);
 
     if (!rt) throw new Error("No refresh token");
@@ -3779,7 +4034,7 @@ class QgridFrameClass extends BaseFrameClass {
       refreshed = await refreshAccessToken(rt);
     } catch (e) {
       if (e instanceof RefreshFailedError && e.isAuthDead()) {
-        await deactivateAuthDeadToken(token, `anthropic:${e.status}`);
+        await deactivateAuthDeadToken({ ...token, credentials: creds }, `anthropic:${e.status}`);
       }
 
       throw e;
@@ -3801,6 +4056,22 @@ class QgridFrameClass extends BaseFrameClass {
         reauth_required: false,
       },
     ]);
+
+    if (token.provider === "anthropic") {
+      const dispatcher = QgridDispatcher.anthropicDispatcher;
+      const pooled = dispatcher?.tokenPool.get(token.id);
+      const parsedAnthropic = updated && "organizationUuid" in updated ? updated : undefined;
+
+      if (dispatcher && pooled && parsedAnthropic) {
+        dispatcher.onTokenUpdated(
+          token.id,
+          pooled.name,
+          parsedAnthropic,
+          pooled.quotaThreshold,
+          pooled.weight,
+        );
+      }
+    }
 
     return refreshed.accessToken;
   }

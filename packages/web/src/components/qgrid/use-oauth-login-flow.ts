@@ -99,7 +99,7 @@ export function useOAuthLoginFlow() {
   const invalidateTokens = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["Token"] }),
-      queryClient.invalidateQueries({ queryKey: ["Qgrid"] }),
+      queryClient.invalidateQueries({ queryKey: ["Qgrid", "usage"] }),
     ]);
 
   const start = async (provider: Provider, name: string) => {

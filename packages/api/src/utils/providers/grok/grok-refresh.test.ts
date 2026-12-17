@@ -236,4 +236,155 @@ describe("GrokRefresher port", () => {
       await coordinator.refreshAfterUnauthorized({ tokenId: 4, credentials: fresh }),
     ).toEqual({ status: "reauth_required", reason: "invalid_grant" });
   });
+
+  it("forget(tokenId) clears cached credentials and schedule for removed tokens", async () => {
+    let seq = 0;
+    const { fetch, bodies } = tokenFetch(() =>
+      json(200, { access_token: accessToken(`new-${++seq}`), expires_in: 21_600 }),
+    );
+    const coordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async () => undefined,
+    });
+
+    await coordinator.refreshAfterUnauthorized({ tokenId: 5, credentials: credentials() });
+    expect(bodies).toHaveLength(1);
+
+    coordinator.forget(5);
+    await coordinator.refreshAfterUnauthorized({ tokenId: 5, credentials: credentials() });
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("coalesces reactivation onto an in-flight refresh and prevents superseded refresh overwrite", async () => {
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    let call = 0;
+    const { fetch, bodies } = tokenFetch(async () => {
+      call += 1;
+      if (call === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        return json(200, {
+          access_token: accessToken("first"),
+          refresh_token: "rt-first",
+          expires_in: 600,
+        });
+      }
+      await new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      return json(200, {
+        access_token: accessToken("second"),
+        refresh_token: "rt-second",
+        expires_in: 1200,
+      });
+    });
+
+    const persisted: string[] = [];
+    const coordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async (_tokenId, next) => {
+        persisted.push(next.refreshToken);
+      },
+    });
+
+    const stale = credentials({ expiresAt: new Date(NOW + 60_000).toISOString() });
+    const first = coordinator.ensureFresh({ tokenId: 8, credentials: stale });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Deactivating + reactivating with the same refresh token joins the in-flight refresh.
+    coordinator.forget(8);
+    const joined = coordinator.ensureFresh({ tokenId: 8, credentials: stale });
+    expect(bodies).toHaveLength(1);
+
+    // A re-logged-in credential with a new refresh token starts a newer refresh; finishing out of
+    // order (second -> first) must not let first overwrite second.
+    const relogged = credentials({
+      refreshToken: "rt-relogged",
+      expiresAt: new Date(NOW + 60_000).toISOString(),
+    });
+    const second = coordinator.ensureFresh({ tokenId: 8, credentials: relogged });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(bodies).toHaveLength(2);
+
+    releaseSecond?.();
+    const secondResult = await second;
+    expect(secondResult.refreshToken).toBe("rt-second");
+
+    releaseFirst?.();
+    await Promise.all([first, joined]);
+    expect(persisted).toEqual(["rt-second"]);
+  });
+
+  it("rejects when conditional persist returns false and joins newer refresh when superseded finishes first", async () => {
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    let call = 0;
+    const { fetch } = tokenFetch(async () => {
+      call += 1;
+      if (call === 1) {
+        return json(200, {
+          access_token: accessToken("stale-db"),
+          refresh_token: "rt-stale-db",
+          expires_in: 600,
+        });
+      }
+      if (call === 2) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        return json(200, {
+          access_token: accessToken("superseded"),
+          refresh_token: "rt-superseded",
+          expires_in: 600,
+        });
+      }
+      await new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      return json(200, {
+        access_token: accessToken("winner"),
+        refresh_token: "rt-winner",
+        expires_in: 1200,
+      });
+    });
+
+    const staleCoordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async () => false,
+    });
+    const stale = credentials({ expiresAt: new Date(NOW + 60_000).toISOString() });
+    await expect(
+      staleCoordinator.ensureFresh({ tokenId: 11, credentials: stale }),
+    ).rejects.toBeInstanceOf(GrokRefreshTransientError);
+
+    const coordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async () => true,
+    });
+    const first = coordinator.ensureFresh({ tokenId: 12, credentials: stale });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = coordinator.ensureFresh({
+      tokenId: 12,
+      credentials: credentials({
+        refreshToken: "rt-relogged",
+        expiresAt: new Date(NOW + 60_000).toISOString(),
+      }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Superseded refresh finishes first: must await & return the newer refresh, not stale creds.
+    releaseFirst?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseSecond?.();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.refreshToken).toBe("rt-winner");
+    expect(secondResult.refreshToken).toBe("rt-winner");
+  });
 });

@@ -42,8 +42,10 @@ export const OPENAI_REALTIME_DEFAULT_VOICE = "marin";
 
 export type OpenAIRealtimeVoice = (typeof OPENAI_SPEECH_VOICES)[number];
 
+const OPENAI_SPEECH_VOICE_SET: ReadonlySet<string> = new Set(OPENAI_SPEECH_VOICES);
+
 export function isOpenAIRealtimeVoice(value: string): value is OpenAIRealtimeVoice {
-  return OPENAI_SPEECH_VOICES.some((voice) => voice === value);
+  return OPENAI_SPEECH_VOICE_SET.has(value);
 }
 
 /**
@@ -108,8 +110,10 @@ const OPENAI_LIVE_WIRE_MODEL = "gpt-live-1.1-codex";
 
 export const OPENAI_LIVE_DEFAULT_VOICE = "cove";
 
+const OPENAI_LIVE_VOICE_SET: ReadonlySet<string> = new Set(OPENAI_LIVE_VOICES);
+
 export function isOpenAILiveVoice(value: string): boolean {
-  return OPENAI_LIVE_VOICES.some((voice) => voice === value);
+  return OPENAI_LIVE_VOICE_SET.has(value);
 }
 
 /** A message the session starts from; user and developer text is input, assistant text output. */
@@ -547,8 +551,13 @@ const DATA = 0x61746164;
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
 
-/** Decodes a PCM16 RIFF/WAVE file. Other encodings (float, ADPCM, 8/24-bit) are rejected. */
-export function decodeWav(bytes: Uint8Array): PcmAudio {
+interface ExtractedWavData {
+  data: Uint8Array;
+  channels: number;
+  sampleRate: number;
+}
+
+function extractWavData(bytes: Uint8Array): ExtractedWavData {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
   if (bytes.byteLength < 12 || view.getUint32(0, true) !== RIFF || view.getUint32(8, true) !== WAVE)
@@ -587,10 +596,8 @@ export function decodeWav(bytes: Uint8Array): PcmAudio {
       const frames = Math.floor(available / (2 * format.channels));
 
       return {
-        samples: downmixInterleaved(
-          bytes.subarray(body, body + frames * 2 * format.channels),
-          format.channels,
-        ),
+        data: bytes.subarray(body, body + frames * 2 * format.channels),
+        channels: format.channels,
         sampleRate: format.sampleRate,
       };
     }
@@ -599,6 +606,16 @@ export function decodeWav(bytes: Uint8Array): PcmAudio {
   }
 
   throw new UnsupportedAudioError("WAV file has no data chunk");
+}
+
+/** Decodes a PCM16 RIFF/WAVE file. Other encodings (float, ADPCM, 8/24-bit) are rejected. */
+export function decodeWav(bytes: Uint8Array): PcmAudio {
+  const wav = extractWavData(bytes);
+
+  return {
+    samples: downmixInterleaved(wav.data, wav.channels),
+    sampleRate: wav.sampleRate,
+  };
 }
 
 /** Interleaved little-endian PCM16 → mono by averaging channels. */
@@ -671,7 +688,16 @@ function mediaTypeParams(mediaType: string): Map<string, string> {
 export function prepareRealtimeInput(bytes: Uint8Array, mediaType: string): Uint8Array {
   const bare = mediaType.split(";")[0]?.trim().toLowerCase() ?? "";
 
-  if (WAV_MEDIA_TYPES.has(bare)) return toRealtimePcm(decodeWav(bytes));
+  if (WAV_MEDIA_TYPES.has(bare)) {
+    const wav = extractWavData(bytes);
+
+    if (wav.channels === 1 && wav.sampleRate === OPENAI_REALTIME_SAMPLE_RATE) return wav.data;
+
+    return toRealtimePcm({
+      samples: downmixInterleaved(wav.data, wav.channels),
+      sampleRate: wav.sampleRate,
+    });
+  }
 
   if (PCM_MEDIA_TYPES.has(bare)) {
     const params = mediaTypeParams(mediaType);
@@ -680,6 +706,12 @@ export function prepareRealtimeInput(bytes: Uint8Array, mediaType: string): Uint
 
     if (!Number.isInteger(rate) || rate < 8000 || !Number.isInteger(channels) || channels < 1)
       throw new UnsupportedAudioError("invalid PCM rate/channels parameters");
+
+    if (channels === 1 && rate === OPENAI_REALTIME_SAMPLE_RATE) {
+      const evenLen = bytes.byteLength - (bytes.byteLength % 2);
+
+      return evenLen === bytes.byteLength ? bytes : bytes.subarray(0, evenLen);
+    }
 
     return toRealtimePcm({ samples: downmixInterleaved(bytes, channels), sampleRate: rate });
   }

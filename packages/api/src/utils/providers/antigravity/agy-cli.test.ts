@@ -127,6 +127,44 @@ describe("버전 확인", () => {
     ).resolves.toMatchObject({ kind: "missing" });
   });
 
+  it("checkAgyCli: 호스트 `agy --version` 결과를 HOME 간 공유 캐시·single-flight 하고 실패는 재시도한다", async () => {
+    let calls = 0;
+    const sharedExec = vi.fn((_cmd: string, _args: string[], _opts: unknown, cb: Function) => {
+      calls++;
+      setImmediate(() => cb(null, "1.5.22\n"));
+    });
+
+    const [a, b] = await Promise.all([
+      checkAgyCli({ execFile: sharedExec as never, home: "/tmp/home-a", settingsPath: NO_SETTINGS }),
+      checkAgyCli({ execFile: sharedExec as never, home: "/tmp/home-b", settingsPath: NO_SETTINGS }),
+    ]);
+    const c = await checkAgyCli({
+      execFile: sharedExec as never,
+      home: "/tmp/home-c",
+      settingsPath: NO_SETTINGS,
+    });
+    expect([a, b, c]).toEqual([
+      { kind: "ok", version: "1.5.22", settingsWarnings: [] },
+      { kind: "ok", version: "1.5.22", settingsWarnings: [] },
+      { kind: "ok", version: "1.5.22", settingsWarnings: [] },
+    ]);
+    expect(calls).toBe(1);
+
+    let flakyCalls = 0;
+    const flakyExec = vi.fn((_cmd: string, _args: string[], _opts: unknown, cb: Function) => {
+      flakyCalls++;
+      if (flakyCalls === 1) cb(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+      else cb(null, "1.5.22\n");
+    });
+    await expect(
+      checkAgyCli({ execFile: flakyExec as never, settingsPath: NO_SETTINGS }),
+    ).resolves.toMatchObject({ kind: "missing" });
+    await expect(
+      checkAgyCli({ execFile: flakyExec as never, settingsPath: NO_SETTINGS }),
+    ).resolves.toMatchObject({ kind: "ok", version: "1.5.22" });
+    expect(flakyCalls).toBe(2);
+  });
+
   describe("checkAgyCli settings 게이트(임시 settings.json)", () => {
     let dir: string;
     const write = (content: string) => {

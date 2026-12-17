@@ -23,27 +23,29 @@ export class SmoothWeightedRoundRobin {
   }
 
   select(eligibleTokenIds: ReadonlySet<number>): number | null {
-    const candidates = [...eligibleTokenIds]
-      .filter((tokenId) => this.weights.has(tokenId))
-      .toSorted((a, b) => a - b);
-
-    if (candidates.length === 0) return null;
-
-    let selected = candidates[0]!;
+    let selected: number | null = null;
     let selectedScore = Number.NEGATIVE_INFINITY;
     let totalWeight = 0;
 
-    candidates.forEach((tokenId) => {
-      const weight = this.weights.get(tokenId)!;
+    for (const tokenId of eligibleTokenIds) {
+      const weight = this.weights.get(tokenId);
+
+      if (weight === undefined) continue;
       totalWeight += weight;
       const score = (this.currentScores.get(tokenId) ?? 0) + weight;
       this.currentScores.set(tokenId, score);
 
-      if (score > selectedScore) {
+      if (
+        selected === null ||
+        score > selectedScore ||
+        (score === selectedScore && tokenId < selected)
+      ) {
         selected = tokenId;
         selectedScore = score;
       }
-    });
+    }
+
+    if (selected === null) return null;
 
     this.currentScores.set(selected, selectedScore - totalWeight);
 

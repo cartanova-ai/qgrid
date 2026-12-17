@@ -10,6 +10,7 @@ import {
   type LanguageModelV3StreamPart,
   type LanguageModelV3StreamResult,
   type JSONObject,
+  type JSONValue,
   type SharedV3ProviderMetadata,
   type SharedV3Warning,
 } from "@ai-sdk/provider";
@@ -78,6 +79,8 @@ export type QgridGrokProviderConfig = Omit<QgridOpenAIProviderConfig, "defaultEf
 const threadCoordStore = new Map<string, { coord: QgridThreadCoord; expiresAt: number }>();
 const CACHE_AFFINITY_NAMESPACE = "qgrid-cache-affinity-v1";
 const MAX_THREAD_COORDS = 1_000;
+const MAX_CLIENT_RUNS = 1_000;
+const CLIENT_RUN_TTL_MS = 30 * 60 * 1000;
 
 function isGrokModel(modelId: string): boolean {
   return modelId.startsWith("grok/");
@@ -274,8 +277,21 @@ interface QgridQueryArgs {
 }
 
 const prepareStreamOutputSchema = z.object({ streamId: z.string() });
-const streamDeltaSchema = z.object({ text: z.string() });
 const streamErrorSchema = z.object({ message: z.string() });
+
+function isStringValue(value: JSONValue | undefined): value is string {
+  return Object.prototype.toString.call(value) === "[object String]";
+}
+
+function parseStreamDeltaText(data: JSONValue): string {
+  if (data instanceof Object && !Array.isArray(data) && "text" in data) {
+    const text = data.text;
+
+    if (isStringValue(text)) return text;
+  }
+
+  throw new Error("qgrid stream delta event must contain a string text field");
+}
 
 function resolveXaiOptions(
   modelId: string,
@@ -362,7 +378,8 @@ function setThreadCoord(sessionKey: string, coord: QgridThreadCoord): void {
   const now = Date.now();
 
   for (const [key, entry] of threadCoordStore) {
-    if (entry.expiresAt <= now) threadCoordStore.delete(key);
+    if (entry.expiresAt > now) break;
+    threadCoordStore.delete(key);
   }
 
   // Keep the most recently issued coordinates; the full history still works after eviction.
@@ -495,6 +512,16 @@ function getQgridProviderOptions(
   return qgridOptions;
 }
 
+function hasAllToolResults(pendingToolCallIds: Set<string>, resultIds: Set<string>): boolean {
+  if (pendingToolCallIds.size === 0) return false;
+
+  for (const id of pendingToolCallIds) {
+    if (!resultIds.has(id)) return false;
+  }
+
+  return true;
+}
+
 function toAiSdkUsage(usage: QueryOutput["usage"]) {
   const cacheRead = usage.cache_read_input_tokens;
   const cacheWrite = usage.cache_creation_input_tokens;
@@ -547,6 +574,7 @@ export function qgrid(
   type ClientRunState = {
     runContext?: ClientRunContext;
     pendingToolCallIds: Set<string>;
+    expiresAt: number;
   };
 
   type MatchedClientRun = {
@@ -572,32 +600,61 @@ export function qgrid(
     return `anonymous:${anonymousClientRunId}`;
   }
 
+  function sweepExpiredClientRuns(now: number) {
+    for (const [key, entry] of clientRuns) {
+      if (entry.expiresAt > now) break;
+      clientRuns.delete(key);
+    }
+  }
+
   function rememberClientRun(runContext: ClientRunContext | undefined, toolCallIds: string[]) {
     if (toolCallIds.length === 0) return;
-    clientRuns.set(clientRunKey(runContext), {
+    const now = Date.now();
+    sweepExpiredClientRuns(now);
+
+    const key = clientRunKey(runContext);
+    clientRuns.delete(key);
+    clientRuns.set(key, {
       runContext,
       pendingToolCallIds: new Set(toolCallIds),
+      expiresAt: now + CLIENT_RUN_TTL_MS,
     });
+
+    if (clientRuns.size > MAX_CLIENT_RUNS) {
+      const oldestKey = clientRuns.keys().next().value;
+
+      if (oldestKey !== undefined) clientRuns.delete(oldestKey);
+    }
   }
 
   function matchClientRun(messages: LanguageModelV3CallOptions["prompt"]): MatchedClientRun | null {
+    sweepExpiredClientRuns(Date.now());
+
+    if (clientRuns.size === 0) return null;
+
     const toolResults = extractToolResultsFromHistory(messages);
 
     if (toolResults.length === 0) return null;
 
-    const resultIds = new Set(toolResults.map((r) => r.callId));
+    const resultIds = new Set<string>();
+
+    for (const r of toolResults) resultIds.add(r.callId);
 
     for (const [key, run] of clientRuns) {
-      if (
-        run.pendingToolCallIds.size > 0 &&
-        [...run.pendingToolCallIds].every((id) => resultIds.has(id))
-      ) {
+      if (hasAllToolResults(run.pendingToolCallIds, resultIds)) {
+        const toolResultsPayload: Array<{ toolCallId: string; output: string; isError?: boolean }> =
+          [];
+
+        for (const r of toolResults) {
+          if (run.pendingToolCallIds.has(r.callId)) {
+            toolResultsPayload.push({ toolCallId: r.callId, output: r.result });
+          }
+        }
+
         return {
           key,
           runContext: run.runContext,
-          toolResultsPayload: toolResults
-            .filter((r) => run.pendingToolCallIds.has(r.callId))
-            .map((r) => ({ toolCallId: r.callId, output: r.result })),
+          toolResultsPayload,
         };
       }
     }
@@ -670,8 +727,6 @@ export function qgrid(
         runContext = { threadCoord: storedCoord };
       }
 
-      const transport = createQgridRequestTransport(modelId, timeoutMs);
-
       const args: QgridQueryArgs = {
         prompt,
         model: modelId,
@@ -714,6 +769,8 @@ export function qgrid(
         body: JSON.stringify({ args }),
         signal: options.abortSignal,
       };
+
+      const transport = createQgridRequestTransport(modelId, timeoutMs);
 
       const init: QgridRequestInit = transport
         ? { ...request, dispatcher: transport.dispatcher }
@@ -942,7 +999,7 @@ export function qgrid(
             signal.throwIfAborted();
 
             if (event.type === "delta") {
-              const raw = streamDeltaSchema.parse(event.data).text;
+              const raw = parseStreamDeltaText(event.data);
               const text = envelopeParser ? envelopeParser.push(raw) : raw;
 
               if (text !== "") {

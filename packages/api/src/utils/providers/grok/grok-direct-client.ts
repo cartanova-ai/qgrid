@@ -1,8 +1,11 @@
+import { providerFetch } from "../common/http-client";
 import {
   classifyGrokHttpError,
   encodeGrokRequestBody,
+  encodeGrokRequestBodyPlain,
   normalizeGrokSSE,
   readGrokResponseHeaders,
+  type GrokEncodedBody,
   type GrokHttpErrorClassification,
   type GrokNormalizedEvent,
   type GrokResponseHeaderInfo,
@@ -106,6 +109,7 @@ async function* guardStream<T>(
   const iterator = source[Symbol.asyncIterator]();
   let settledNormally = false;
   let pendingNext = false;
+  let waitingForSource = false;
   let stopped = false;
 
   const stop = (reason: Error | undefined) => {
@@ -114,35 +118,56 @@ async function* guardStream<T>(
     onStop(reason);
   };
 
+  let currentReject: ((error: Error) => void) | undefined;
+  let pendingError: Error | undefined;
+
+  const triggerInterrupt = (error: Error) => {
+    pendingError ??= error;
+    const reject = currentReject;
+    currentReject = undefined;
+    reject?.(pendingError);
+  };
+
+  const onAbort = () => {
+    if (signal) triggerInterrupt(abortReason(signal));
+  };
+
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const timer = setTimeout(() => {
+    if (waitingForSource) triggerInterrupt(new GrokIdleTimeoutError(idleTimeoutMs));
+  }, idleTimeoutMs);
+
   try {
     while (true) {
+      if (pendingError) throw pendingError;
+
       if (signal?.aborted) throw abortReason(signal);
-      let timer: NodeJS.Timeout | undefined;
-      let removeAbort: (() => void) | undefined;
-
-      const interrupt = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new GrokIdleTimeoutError(idleTimeoutMs)), idleTimeoutMs);
-
-        if (signal) {
-          const onAbort = () => reject(abortReason(signal));
-          signal.addEventListener("abort", onAbort, { once: true });
-          removeAbort = () => signal.removeEventListener("abort", onAbort);
-        }
-      });
-
+      waitingForSource = true;
+      timer.refresh();
       pendingNext = true;
-
-      const next = iterator.next().finally(() => {
-        pendingNext = false;
-      });
 
       let result: IteratorResult<T>;
 
       try {
-        result = await Promise.race([next, interrupt]);
+        result = await new Promise<IteratorResult<T>>((resolve, reject) => {
+          currentReject = reject;
+          iterator.next().then(
+            (value) => {
+              pendingNext = false;
+              currentReject = undefined;
+              resolve(value);
+            },
+            (cause: unknown) => {
+              pendingNext = false;
+              currentReject = undefined;
+              reject(cause);
+            },
+          );
+        });
       } finally {
-        clearTimeout(timer);
-        removeAbort?.();
+        waitingForSource = false;
+        currentReject = undefined;
       }
 
       if (result.done) {
@@ -157,6 +182,9 @@ async function* guardStream<T>(
     stop(error instanceof Error ? error : new Error(String(error)));
     throw error;
   } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+
     if (settledNormally) stop(undefined);
     else stop(new DOMException("Grok stream consumer stopped", "AbortError"));
 
@@ -167,6 +195,8 @@ async function* guardStream<T>(
 
 export interface GrokChatStreamRequest {
   body: GrokResponsesRequest;
+  /** Optional pre-encoded body so failover retries avoid re-serializing and re-compressing. */
+  encodedBody?: GrokEncodedBody;
   /** Complete header map from buildGrokChatHeaders (bearer included). */
   headers: Record<string, string>;
   signal?: AbortSignal;
@@ -191,7 +221,7 @@ export class GrokChatClient {
   readonly baseUrl: string;
 
   constructor(options: GrokChatClientOptions = {}) {
-    this.fetchImpl = options.fetch ?? fetch;
+    this.fetchImpl = options.fetch ?? providerFetch;
     this.baseUrl = options.baseUrl ?? GROK_CHAT_PROXY_URL;
   }
 
@@ -204,12 +234,10 @@ export class GrokChatClient {
     request.signal?.throwIfAborted();
 
     const encoded =
-      request.encoding === "plain"
-        ? {
-            bytes: new TextEncoder().encode(JSON.stringify(request.body)),
-            contentEncoding: undefined,
-          }
-        : await encodeGrokRequestBody(request.body);
+      request.encodedBody ??
+      (request.encoding === "plain"
+        ? encodeGrokRequestBodyPlain(request.body)
+        : await encodeGrokRequestBody(request.body));
 
     const headers = { ...request.headers };
 
@@ -228,7 +256,7 @@ export class GrokChatClient {
       response = await this.fetchImpl(`${this.baseUrl}/responses`, {
         method: "POST",
         headers,
-        body: new Uint8Array(encoded.bytes),
+        body: encoded.bytes,
         signal,
       });
     } catch (error) {
@@ -285,11 +313,14 @@ export async function grokProxyGet(
   let response: Response;
 
   try {
-    response = await (options.fetch ?? fetch)(`${options.baseUrl ?? GROK_CHAT_PROXY_URL}${path}`, {
-      method: "GET",
-      headers: options.headers,
-      signal,
-    });
+    response = await (options.fetch ?? providerFetch)(
+      `${options.baseUrl ?? GROK_CHAT_PROXY_URL}${path}`,
+      {
+        method: "GET",
+        headers: options.headers,
+        signal,
+      },
+    );
   } catch (error) {
     if (options.signal?.aborted) throw abortReason(options.signal);
     throw connectError(error);

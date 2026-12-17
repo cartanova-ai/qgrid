@@ -42,6 +42,12 @@ const ESCAPE_MAP = new Map([
 
 // 토크나이저가 값 시작 문자로 인정하는 리터럴/숫자 문자.
 const LITERAL_CHARS = /[0-9a-zA-Z+\-.eE]/;
+const CHAR_QUOTE = 34;
+const CHAR_BACKSLASH = 92;
+const CHAR_LBRACKET = 91;
+const CHAR_RBRACKET = 93;
+const CHAR_LBRACE = 123;
+const CHAR_RBRACE = 125;
 
 export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): EnvelopeStreamParser {
   // ── 방출 제어 ──────────────────────────────────────────────
@@ -377,10 +383,78 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
 
   return {
     push(chunk: string): string {
-      if (discard) return "";
+      if (discard || chunk.length === 0) return "";
 
-      for (const c of chunk) {
-        step(c);
+      const len = chunk.length;
+      let i = 0;
+
+      while (i < len) {
+        if (rawActive && !rawIsLiteral) {
+          const start = i;
+
+          while (i < len) {
+            const code = chunk.charCodeAt(i);
+            i++;
+
+            if (rawInString) {
+              if (rawEscape) rawEscape = false;
+              else if (code === CHAR_BACKSLASH) rawEscape = true;
+              else if (code === CHAR_QUOTE) {
+                rawInString = false;
+
+                if (rawDepth === 0) {
+                  endRaw();
+                  break;
+                }
+              }
+            } else if (code === CHAR_QUOTE) {
+              rawInString = true;
+            } else if (code === CHAR_LBRACE || code === CHAR_LBRACKET) {
+              rawDepth++;
+            } else if (code === CHAR_RBRACE || code === CHAR_RBRACKET) {
+              rawDepth--;
+
+              if (rawDepth === 0) {
+                endRaw();
+                break;
+              }
+            }
+          }
+
+          if (i > start) emit(chunk.slice(start, i));
+
+          continue;
+        }
+
+        if (inString && !escape && unicode === null) {
+          const start = i;
+
+          while (i < len) {
+            const code = chunk.charCodeAt(i);
+
+            if (code === CHAR_QUOTE || code === CHAR_BACKSLASH) break;
+            i++;
+          }
+
+          if (i > start) {
+            if (stringIsKey) keyBuf += chunk.slice(start, i);
+            else if (capture === "action") actionBuf += chunk.slice(start, i);
+            else if (capture === "answer-text") emit(chunk.slice(start, i));
+          }
+
+          if (i < len) {
+            const code = chunk.charCodeAt(i);
+            i++;
+
+            if (code === CHAR_BACKSLASH) escape = true;
+            else endString();
+          }
+
+          continue;
+        }
+
+        step(chunk.charAt(i));
+        i++;
 
         if (discard) break;
       }

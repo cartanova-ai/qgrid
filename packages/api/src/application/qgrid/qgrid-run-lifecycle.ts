@@ -26,6 +26,21 @@ const STALE_LIVE_RUN_THRESHOLD_MS = (2 * 60 + 15) * 60 * 1000;
 const STALE_CLEANUP_INTERVAL_MS = 60 * 1000;
 let staleCleanupInFlight: Promise<void> | undefined;
 let lastStaleCleanupStartedAt = 0;
+let staleCleanupTimer: ReturnType<typeof setInterval> | undefined;
+
+export function startStaleRunCleanup(): void {
+  if (staleCleanupTimer) return;
+  staleCleanupTimer = setInterval(() => {
+    triggerStaleRunCleanup();
+  }, STALE_CLEANUP_INTERVAL_MS);
+  staleCleanupTimer.unref?.();
+}
+
+export function stopStaleRunCleanup(): void {
+  if (!staleCleanupTimer) return;
+  clearInterval(staleCleanupTimer);
+  staleCleanupTimer = undefined;
+}
 
 function withProviderPrefix(
   routeModel: string | undefined,
@@ -57,6 +72,8 @@ type StoredHistoryMessage = z.infer<typeof StoredHistoryMessage>;
 const DATA_URL_STRING = /"data:[^",;\\]*;base64,[A-Za-z0-9+/=]*"/g;
 
 export function maskDataUrls(rawHistory: string): string {
+  if (!rawHistory.includes('"data:')) return rawHistory;
+
   return rawHistory.replace(DATA_URL_STRING, (match) => `"[data-url ${match.length - 2} chars]"`);
 }
 
@@ -116,9 +133,9 @@ export async function beforeQuery(args: QueryInput): Promise<{
     // transaction에서 처리한다. 여러 qgrid 프로세스 사이에서도 stale expiry가
     // 도착 중인 follow-up을 error로 덮어쓰지 못한다.
     stepIndex = await RequestLogModel.continueToolRun(requestLogId, args.toolResults ?? []);
-    await cleanupStaleRuns();
+    triggerStaleRunCleanup();
   } else {
-    await cleanupStaleRuns();
+    triggerStaleRunCleanup();
     const inputImages = extractInputImagesForToolArgs(args);
     requestLogId = await RequestLogModel.createRun({
       user_prompt: args.prompt,
@@ -143,15 +160,37 @@ export async function beforeQuery(args: QueryInput): Promise<{
 
 /**
  * Returns a dispatcher progress callback that writes the token, serving model, and TTFT onto the
- * running parent row as they become known. Writes run in order, and a failure only logs: progress
- * must never fail the request. afterQuery's final values replace these.
+ * running parent row as they become known. Coalesces rapid back-to-back updates while a write is
+ * in flight so bursts flush in order with fewer DB round trips.
  */
 export function runProgressRecorder(
   requestLogId: number,
   stepIndex: number,
   args: QueryInput,
 ): (progress: GenerateProgress) => void {
-  let pending = Promise.resolve();
+  let queued: RunProgressUpdate | null = null;
+  let flushing = false;
+
+  const flush = async (): Promise<void> => {
+    flushing = true;
+
+    try {
+      while (queued !== null) {
+        const batch = queued;
+        queued = null;
+
+        try {
+          await RequestLogModel.recordRunProgress(requestLogId, batch);
+        } catch (e) {
+          logger.warn(
+            `run progress update failed for ${requestLogId}: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      }
+    } finally {
+      flushing = false;
+    }
+  };
 
   return (progress) => {
     const update: RunProgressUpdate = {};
@@ -167,15 +206,9 @@ export function runProgressRecorder(
 
     if (Object.keys(update).length === 0) return;
 
-    pending = pending.then(async () => {
-      try {
-        await RequestLogModel.recordRunProgress(requestLogId, update);
-      } catch (e) {
-        logger.warn(
-          `run progress update failed for ${requestLogId}: ${e instanceof Error ? e.message : String(e)}`,
-        );
-      }
-    });
+    queued = queued ? { ...queued, ...update } : update;
+
+    if (!flushing) void flush();
   };
 }
 
@@ -241,29 +274,40 @@ export async function afterQuery(
   // A tool-calls step ends without a response, so only then do its steps keep the image bytes.
   const imagesInResponse = result.finishReason !== "tool-calls";
 
-  for (const step of buildImageGenerationToolSteps(args, imageParts, stepIndex, imagesInResponse)) {
-    await RequestLogModel.appendStep(requestLogId, step);
-  }
+  const imageSteps = buildImageGenerationToolSteps(args, imageParts, stepIndex, imagesInResponse);
 
   if (result.finishReason === "tool-calls") {
-    // tool-call step을 즉시 기록하고, 다음 follow-up이 같은 row에 결과를 채운다.
-    const toolCalls = result.content.filter((c) => c.type === "tool-call");
+    const toolSteps = result.content.flatMap((part) => (part.type === "tool-call" ? [part] : []));
 
-    for (let i = 0; i < toolCalls.length; i++) {
-      const tc = toolCalls[i]!;
-
-      if (tc.type !== "tool-call") continue;
-      await RequestLogModel.appendStep(requestLogId, {
+    const extraSteps = [
+      ...imageSteps,
+      ...toolSteps.map((tc, i) => ({
         step_index: stepIndex,
-        type: "tool_call",
+        type: "tool_call" as const,
         tool_call_index: imageParts.length + i,
         tool_call_id: tc.toolCallId,
         tool_name: tc.toolName,
         tool_args: tc.input,
-      });
+      })),
+    ];
+
+    if (extraSteps.length > 1 && RequestLogModel.appendSteps) {
+      await RequestLogModel.appendSteps(requestLogId, extraSteps);
+    } else {
+      for (const step of extraSteps) {
+        await RequestLogModel.appendStep(requestLogId, step);
+      }
     }
 
     return { runContext: { requestLogId } };
+  }
+
+  if (imageSteps.length > 1 && RequestLogModel.appendSteps) {
+    await RequestLogModel.appendSteps(requestLogId, imageSteps);
+  } else {
+    for (const step of imageSteps) {
+      await RequestLogModel.appendStep(requestLogId, step);
+    }
   }
 
   // finishReason === "stop" → run 종료 (전체 step usage 합산)
@@ -297,8 +341,15 @@ export async function afterQuery(
       : imageCostMicroUsd !== null
         ? imageGenerationCostMethod(args.imageGenerationOptions, result)
         : null,
-    history: filterHistoryForStorage(args.history),
   };
+
+  if (stepIndex > 0) {
+    finishParams.history = filterHistoryForStorage(args.history);
+  }
+
+  if (agg.first_ttft_ms !== undefined) {
+    finishParams.ttft_ms = agg.first_ttft_ms ?? 0;
+  }
 
   if (imageParts.length > 0) finishParams.is_image_generation = true;
   await RequestLogModel.finishRun(requestLogId, finishParams);
@@ -389,26 +440,19 @@ async function finishTerminalRun(
   }
 }
 
-async function cleanupStaleRuns(): Promise<void> {
-  if (staleCleanupInFlight) {
-    await staleCleanupInFlight;
-
-    return;
-  }
+function triggerStaleRunCleanup(): void {
+  if (staleCleanupInFlight) return;
 
   const now = Date.now();
 
   if (now - lastStaleCleanupStartedAt < STALE_CLEANUP_INTERVAL_MS) return;
   lastStaleCleanupStartedAt = now;
 
-  const cleanup = performStaleRunCleanup();
-  staleCleanupInFlight = cleanup;
-
-  try {
-    await cleanup;
-  } finally {
+  const cleanup = performStaleRunCleanup().finally(() => {
     if (staleCleanupInFlight === cleanup) staleCleanupInFlight = undefined;
-  }
+  });
+
+  staleCleanupInFlight = cleanup;
 }
 
 async function performStaleRunCleanup(): Promise<void> {

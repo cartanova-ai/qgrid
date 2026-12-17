@@ -49,6 +49,9 @@ export type GrokModelRefreshResult =
   | { kind: "ok"; models: string[]; etag: string | undefined }
   | { kind: "lookup_failed"; reason: string };
 
+export const GROK_MODELS_FAILURE_BACKOFF_BASE_MS = 30_000;
+export const GROK_MODELS_FAILURE_BACKOFF_MAX_MS = 10 * 60_000;
+
 /**
  * Model catalog seeded from the U0 capture and merged with live `GET {proxy}/models`. Like the
  * OpenAI runtime, it never rejects an id: an unlisted id is forwarded and the upstream decides.
@@ -58,6 +61,8 @@ export class GrokModelCatalog {
   etag: string | undefined;
   refreshedAt: number | undefined;
   pendingRefresh: Promise<GrokModelRefreshResult> | undefined;
+  private consecutiveFailures = 0;
+  private retryNotBefore = 0;
 
   constructor() {
     for (const seed of GROK_SEED_MODELS) {
@@ -72,8 +77,10 @@ export class GrokModelCatalog {
   }
 
   /** True when a response advertised a catalog etag different from the one last merged. */
-  isStale(observedEtag: string | undefined): boolean {
-    return observedEtag !== undefined && observedEtag !== this.etag;
+  isStale(observedEtag: string | undefined, now: number = Date.now()): boolean {
+    if (observedEtag === undefined || observedEtag === this.etag) return false;
+
+    return now >= this.retryNotBefore;
   }
 
   /** Single-flight refresh. Live entries replace seeds; seeds absent from the live list stay. */
@@ -81,17 +88,39 @@ export class GrokModelCatalog {
     credentials: Pick<GrokCredentials, "accessToken" | "userId">,
     options: { fetch?: typeof fetch; signal?: AbortSignal; baseUrl?: string; now?: number } = {},
   ): Promise<GrokModelRefreshResult> {
-    this.pendingRefresh ??= this.refreshNow(credentials, options).finally(() => {
-      this.pendingRefresh = undefined;
+    if (this.pendingRefresh) return this.pendingRefresh;
+
+    const now = options.now ?? Date.now();
+
+    if (now < this.retryNotBefore) {
+      return { kind: "lookup_failed", reason: "models refresh backoff active" };
+    }
+
+    const task = this.refreshNow(credentials, options).finally(() => {
+      if (this.pendingRefresh === task) this.pendingRefresh = undefined;
     });
 
-    return this.pendingRefresh;
+    this.pendingRefresh = task;
+
+    return task;
+  }
+
+  private recordFailure(now: number): void {
+    const backoffMs = Math.min(
+      GROK_MODELS_FAILURE_BACKOFF_BASE_MS * 2 ** this.consecutiveFailures,
+      GROK_MODELS_FAILURE_BACKOFF_MAX_MS,
+    );
+
+    this.consecutiveFailures++;
+    this.retryNotBefore = now + backoffMs;
   }
 
   async refreshNow(
     credentials: Pick<GrokCredentials, "accessToken" | "userId">,
     options: { fetch?: typeof fetch; signal?: AbortSignal; baseUrl?: string; now?: number },
   ): Promise<GrokModelRefreshResult> {
+    const now = options.now ?? Date.now();
+
     try {
       const getOptions: Parameters<typeof grokProxyGet>[1] = {
         headers: buildGrokProxyGetHeaders({
@@ -110,6 +139,8 @@ export class GrokModelCatalog {
       const parsed = GrokModelsResponse.safeParse(json);
 
       if (!parsed.success) {
+        this.recordFailure(now);
+
         return {
           kind: "lookup_failed",
           reason: `unexpected /models shape: ${parsed.error.message}`,
@@ -127,10 +158,14 @@ export class GrokModelCatalog {
       }
 
       this.etag = headers.modelsEtag;
-      this.refreshedAt = options.now ?? Date.now();
+      this.refreshedAt = now;
+      this.consecutiveFailures = 0;
+      this.retryNotBefore = 0;
 
       return { kind: "ok", models: merged, etag: this.etag };
     } catch (error) {
+      this.recordFailure(now);
+
       return {
         kind: "lookup_failed",
         reason: error instanceof Error ? error.message : String(error),

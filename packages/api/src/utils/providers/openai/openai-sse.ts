@@ -40,20 +40,40 @@ function parseBlock(block: string): JsonValue | undefined {
 export async function* parseOpenAISSE(body: ReadableStream<Uint8Array>): AsyncGenerator<JsonValue> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  const sseDelimiter = /\r\n\r\n|\n\n|\r\r/g;
   let buffer = "";
+  let scanOffset = 0;
+  let reachedEof = false;
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      let match: RegExpExecArray | null;
 
-      while ((match = /\r\n\r\n|\n\n|\r\r/.exec(buffer))) {
-        const block = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
-        const parsed = parseBlock(block);
+      if (done) reachedEof = true;
+      const decoded = decoder.decode(value, { stream: !done });
 
-        if (parsed !== undefined) yield parsed;
+      if (decoded.length > 0) {
+        const prevLen = buffer.length;
+        buffer += decoded;
+        sseDelimiter.lastIndex = Math.max(scanOffset, prevLen - 3);
+
+        let blockStart = 0;
+        let match: RegExpExecArray | null;
+
+        while ((match = sseDelimiter.exec(buffer)) !== null) {
+          const block = buffer.slice(blockStart, match.index);
+          blockStart = match.index + match[0].length;
+          const parsed = parseBlock(block);
+
+          if (parsed !== undefined) yield parsed;
+        }
+
+        if (blockStart > 0) {
+          buffer = blockStart === buffer.length ? "" : buffer.slice(blockStart);
+          scanOffset = 0;
+        } else {
+          scanOffset = Math.max(0, buffer.length - 3);
+        }
       }
 
       if (done) break;
@@ -65,6 +85,7 @@ export async function* parseOpenAISSE(body: ReadableStream<Uint8Array>): AsyncGe
       if (parsed !== undefined) yield parsed;
     }
   } finally {
+    if (!reachedEof) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }

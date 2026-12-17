@@ -115,23 +115,37 @@ export function scriptTargets(chars: string[]) {
   return { ids, owners };
 }
 
-/** Frame-wise log-softmax over the model classes plus the star column. */
-function emissionRows(logits: Float32Array, frames: number, classes: number): Float64Array[] {
-  return Array.from({ length: frames }, (_, t) => {
+function emissionRows(
+  logits: Float32Array,
+  classes: number,
+  startFrame: number,
+  endFrame: number,
+): Float64Array[] {
+  const count = Math.max(0, endFrame - startFrame);
+  const rows: Float64Array[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const offset = (startFrame + i) * classes;
     const row = new Float64Array(classes + 1);
     let max = -Infinity;
 
-    for (let c = 0; c < classes; c++) max = Math.max(max, logits[t * classes + c]!);
+    for (let c = 0; c < classes; c++) {
+      const value = logits[offset + c]!;
+
+      if (value > max) max = value;
+    }
+
     let sum = 0;
 
-    for (let c = 0; c < classes; c++) sum += Math.exp(logits[t * classes + c]! - max);
+    for (let c = 0; c < classes; c++) sum += Math.exp(logits[offset + c]! - max);
     const logSum = max + Math.log(sum);
 
-    for (let c = 0; c < classes; c++) row[c] = logits[t * classes + c]! - logSum;
+    for (let c = 0; c < classes; c++) row[c] = logits[offset + c]! - logSum;
     row[STAR] = 0;
+    rows.push(row);
+  }
 
-    return row;
-  });
+  return rows;
 }
 
 function assertTrellisFits(frames: number, tokens: number): void {
@@ -145,57 +159,143 @@ function assertTrellisFits(frames: number, tokens: number): void {
   );
 }
 
-/** CTC Viterbi forced alignment: the [startFrame, endFrame) span of each target token. */
-export function forcedAlign(emissions: Float64Array[], targets: number[]): Array<[number, number]> {
-  const frames = emissions.length;
-  const states = 2 * targets.length + 1;
+const ALIGN_YIELD_CELLS = 4_000_000;
 
-  if (frames < targets.length) throw new Error("speech is too short for its script");
-  assertTrellisFits(frames, targets.length);
+function runViterbiSlice(
+  emissions: Float64Array[],
+  labels: Uint8Array,
+  back: Uint8Array,
+  states: number,
+  previous: Float64Array,
+  current: Float64Array,
+  fromFrame: number,
+  toFrame: number,
+): [Float64Array, Float64Array] {
+  let prev: Float64Array = previous;
+  let curr: Float64Array = current;
 
-  const label = (s: number) => (s % 2 === 0 ? BLANK : targets[(s - 1) / 2]!);
-  const back = new Uint8Array(frames * states);
-  let previous = new Float64Array(states).fill(-Infinity);
-
-  previous[0] = emissions[0]![BLANK]!;
-  previous[1] = emissions[0]![label(1)]!;
-
-  for (let t = 1; t < frames; t++) {
-    const current = new Float64Array(states).fill(-Infinity);
+  for (let t = fromFrame; t < toFrame; t++) {
+    curr.fill(-Infinity);
+    const emit = emissions[t]!;
+    const rowOffset = t * states;
 
     for (let s = 0; s < states; s++) {
-      let best = previous[s]!;
+      let best = prev[s]!;
       let step = 0;
 
-      if (s >= 1 && previous[s - 1]! > best) [best, step] = [previous[s - 1]!, 1];
+      if (s >= 1) {
+        const fromPrev = prev[s - 1]!;
 
-      // Skipping the blank between two tokens is allowed unless they repeat the same label.
-      if (s >= 2 && s % 2 === 1 && label(s) !== label(s - 2) && previous[s - 2]! > best) {
-        [best, step] = [previous[s - 2]!, 2];
+        if (fromPrev > best) {
+          best = fromPrev;
+          step = 1;
+        }
+      }
+
+      if (s >= 2 && (s & 1) === 1 && labels[s] !== labels[s - 2]) {
+        const skipBlank = prev[s - 2]!;
+
+        if (skipBlank > best) {
+          best = skipBlank;
+          step = 2;
+        }
       }
 
       if (best === -Infinity) continue;
-      current[s] = best + emissions[t]![label(s)]!;
-      back[t * states + s] = step;
+      curr[s] = best + emit[labels[s]!]!;
+      back[rowOffset + s] = step;
     }
 
-    previous = current;
+    const swap = prev;
+    prev = curr;
+    curr = swap;
   }
 
+  return [prev, curr];
+}
+
+function backtrackSpans(
+  back: Uint8Array,
+  previous: Float64Array,
+  frames: number,
+  states: number,
+  targetCount: number,
+): Array<[number, number]> {
   let s = previous[states - 1]! >= previous[states - 2]! ? states - 1 : states - 2;
-  const spans = targets.map((): [number, number] => [Infinity, -Infinity]);
+  const spans = Array.from({ length: targetCount }, (): [number, number] => [Infinity, -Infinity]);
 
   for (let t = frames - 1; t >= 0; t--) {
-    if (s % 2 === 1) {
-      const span = spans[(s - 1) / 2]!;
-      span[0] = Math.min(span[0], t);
-      span[1] = Math.max(span[1], t + 1);
+    if ((s & 1) === 1) {
+      const span = spans[(s - 1) >>> 1]!;
+
+      if (t < span[0]) span[0] = t;
+
+      if (t + 1 > span[1]) span[1] = t + 1;
     }
 
     s -= back[t * states + s]!;
   }
 
   return spans;
+}
+
+function prepareTrellis(emissions: Float64Array[], targets: number[]) {
+  const frames = emissions.length;
+  const states = 2 * targets.length + 1;
+
+  if (frames < targets.length) throw new Error("speech is too short for its script");
+  assertTrellisFits(frames, targets.length);
+
+  const labels = new Uint8Array(states);
+
+  for (let s = 1; s < states; s += 2) labels[s] = targets[(s - 1) >>> 1]!;
+
+  const back = new Uint8Array(frames * states);
+  const previous = new Float64Array(states).fill(-Infinity);
+  const current = new Float64Array(states);
+  previous[0] = emissions[0]![BLANK]!;
+  previous[1] = emissions[0]![labels[1]!]!;
+
+  return { frames, states, labels, back, previous, current };
+}
+
+/** CTC Viterbi forced alignment: the [startFrame, endFrame) span of each target token. */
+export function forcedAlign(emissions: Float64Array[], targets: number[]): Array<[number, number]> {
+  const { frames, states, labels, back, previous, current } = prepareTrellis(emissions, targets);
+
+  const [finalPrev] = runViterbiSlice(
+    emissions,
+    labels,
+    back,
+    states,
+    previous,
+    current,
+    1,
+    frames,
+  );
+
+  return backtrackSpans(back, finalPrev, frames, states, targets.length);
+}
+
+async function forcedAlignAsync(
+  emissions: Float64Array[],
+  targets: number[],
+): Promise<Array<[number, number]>> {
+  const { frames, states, labels, back, previous, current } = prepareTrellis(emissions, targets);
+  const framesPerSlice = Math.max(1, Math.floor(ALIGN_YIELD_CELLS / states));
+  let prev: Float64Array = previous;
+  let curr: Float64Array = current;
+
+  for (let t = 1; t < frames; t += framesPerSlice) {
+    const to = Math.min(frames, t + framesPerSlice);
+    [prev, curr] = runViterbiSlice(emissions, labels, back, states, prev, curr, t, to);
+
+    if (to < frames) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  return backtrackSpans(back, prev, frames, states, targets.length);
 }
 
 const seconds = (value: number) => Math.round(value * 1000) / 1000;
@@ -233,7 +333,15 @@ export function charTimestamps(
       let j = i;
 
       while (j < chars.length && /\s/.test(chars[j]!)) j++;
-      const next = timed.slice(j).find(Boolean);
+      let next: [number, number] | undefined;
+
+      for (let m = j; m < timed.length; m++) {
+        if (timed[m] !== undefined) {
+          next = timed[m];
+          break;
+        }
+      }
+
       const nextStart = next ? next[0] * secondsPerFrame : durationSec;
 
       for (let k = i; k < j; k++)
@@ -245,11 +353,16 @@ export function charTimestamps(
     let j = i;
 
     while (j < chars.length && !/\s/.test(chars[j]!)) j++;
-    const word = Array.from({ length: j - i }, (_, n) => i + n);
-    const timedInWord = word.filter((k) => timed[k]);
-    let cursor = timedInWord.length > 0 ? timed[timedInWord[0]!]![0] * secondsPerFrame : wordEnd;
+    const timedInWord: number[] = [];
 
-    for (const k of word) {
+    for (let k = i; k < j; k++) {
+      if (timed[k] !== undefined) timedInWord.push(k);
+    }
+
+    let cursor = timedInWord.length > 0 ? timed[timedInWord[0]!]![0] * secondsPerFrame : wordEnd;
+    let timedPos = 0;
+
+    for (let k = i; k < j; k++) {
       const span = timed[k];
 
       if (!span) {
@@ -257,7 +370,8 @@ export function charTimestamps(
         continue;
       }
 
-      const nextTimed = timedInWord[timedInWord.indexOf(k) + 1];
+      const nextTimed = timedInWord[timedPos + 1];
+      timedPos += 1;
       const end = (nextTimed === undefined ? span[1] : timed[nextTimed]![0]) * secondsPerFrame;
       graphTimes[k] = [seconds(span[0] * secondsPerFrame), seconds(end)];
       cursor = end;
@@ -290,11 +404,24 @@ function to16kFloat(pcm: Uint8Array, sampleRate: number): Float32Array {
 }
 
 function normalized(samples: Float32Array): Float32Array {
-  const mean = samples.reduce((sum, x) => sum + x, 0) / samples.length;
-  const variance = samples.reduce((sum, x) => sum + (x - mean) ** 2, 0) / samples.length;
-  const std = Math.sqrt(variance) || 1;
+  const len = samples.length;
+  let sum = 0;
 
-  return samples.map((x) => (x - mean) / std);
+  for (let i = 0; i < len; i++) sum += samples[i]!;
+  const mean = sum / len;
+  let sqSum = 0;
+
+  for (let i = 0; i < len; i++) {
+    const diff = samples[i]! - mean;
+    sqSum += diff * diff;
+  }
+
+  const invStd = 1 / (Math.sqrt(sqSum / len) || 1);
+  const out = new Float32Array(len);
+
+  for (let i = 0; i < len; i++) out[i] = (samples[i]! - mean) * invStd;
+
+  return out;
 }
 
 interface LoadedModel {
@@ -303,6 +430,7 @@ interface LoadedModel {
 }
 
 let model: Promise<LoadedModel> | undefined;
+let loadedModelPath: string | undefined;
 let inFlight = 0;
 let idleTimer: NodeJS.Timeout | undefined;
 
@@ -310,18 +438,22 @@ let idleTimer: NodeJS.Timeout | undefined;
 async function loadModel(): Promise<LoadedModel> {
   const path = process.env.QGRID_ALIGNER_MODEL || DEFAULT_MODEL_PATH;
 
-  if (!existsSync(path)) {
-    throw new SpeechAlignerUnavailableError(
-      `speech aligner model not found at ${path} (run \`qgrid --install-aligner\` or set QGRID_ALIGNER_MODEL)`,
-    );
-  }
+  if (!model || loadedModelPath !== path) {
+    if (!existsSync(path)) {
+      throw new SpeechAlignerUnavailableError(
+        `speech aligner model not found at ${path} (run \`qgrid --install-aligner\` or set QGRID_ALIGNER_MODEL)`,
+      );
+    }
 
-  model ??= openModel(path);
+    loadedModelPath = path;
+    model = openModel(path);
+  }
 
   try {
     return await model;
   } catch (error) {
     model = undefined;
+    loadedModelPath = undefined;
     throw error;
   }
 }
@@ -387,10 +519,16 @@ async function emissionsFor(loaded: LoadedModel, samples: Float32Array): Promise
     const [, frames, classes] = logits.dims as [number, number, number];
     const skip = (start - from) / SAMPLES_PER_FRAME;
     const keep = Math.ceil(Math.min(WINDOW_SAMPLES, samples.length - start) / SAMPLES_PER_FRAME);
-    // SAFETY: float32 tensors expose their data as Float32Array.
-    const windowRows = emissionRows(logits.data as Float32Array, frames, classes);
 
-    rows.push(...windowRows.slice(skip, skip + keep));
+    // SAFETY: float32 tensors expose their data as Float32Array.
+    const windowRows = emissionRows(
+      logits.data as Float32Array,
+      classes,
+      skip,
+      Math.min(frames, skip + keep),
+    );
+
+    rows.push(...windowRows);
   }
 
   return rows;
@@ -425,7 +563,11 @@ export async function alignSpeech(
     const samples = to16kFloat(pcm, sampleRate);
     const emissions = await emissionsFor(loaded, samples);
     const secondsPerFrame = samples.length / SAMPLE_RATE / emissions.length;
-    const spans = forcedAlign(emissions, targets).slice(lead.length, lead.length + ids.length);
+
+    const spans = (await forcedAlignAsync(emissions, targets)).slice(
+      lead.length,
+      lead.length + ids.length,
+    );
 
     return charTimestamps(chars, owners, spans, secondsPerFrame, durationSec);
   } finally {

@@ -1,14 +1,93 @@
 /* Tailwind CSS Configuration */
-
-/* react-components 스타일 import */
-@import "@sonamu-kit/react-components/styles";
+@import "tailwindcss";
 
 /* Tailwind v4: Source paths */
 @source "../../src/**/*.tsx";
 @source "../../src/**/*.ts";
 
-/* node_modules 내의 react-components 패키지 */
-@source "../../node_modules/@sonamu-kit/react-components/dist/**/*.js";
+:root {
+  --text-2xl: 24px;
+  --text-xl: 18px;
+  --text-lg: 15px;
+  --text-base: 13px;
+  --text-sm: 12px;
+  --text-xs: 11px;
+}
+
+@layer base {
+  body {
+    background: white;
+    color: #171717;
+  }
+
+  h1 {
+    font-size: var(--text-2xl);
+    font-weight: 500;
+    line-height: 1.5;
+  }
+
+  h2 {
+    font-size: var(--text-xl);
+    font-weight: 500;
+    line-height: 1.5;
+  }
+
+  h3 {
+    font-size: var(--text-lg);
+    font-weight: 500;
+    line-height: 1.5;
+  }
+
+  h4 {
+    font-size: var(--text-base);
+    font-weight: 500;
+    line-height: 1.5;
+  }
+
+  button {
+    font-weight: 500;
+  }
+}
+
+@layer utilities {
+  .text-base {
+    font-size: var(--text-base) !important;
+  }
+  .text-sm {
+    font-size: var(--text-sm) !important;
+  }
+  .text-lg {
+    font-size: var(--text-lg) !important;
+  }
+  .text-xl {
+    font-size: var(--text-xl) !important;
+  }
+  .text-2xl {
+    font-size: var(--text-2xl) !important;
+  }
+  .text-xs {
+    font-size: var(--text-xs) !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-sand-200);
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-sand-400);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-sand-200) transparent;
+}
 
 /* SocratsAI Design System — Custom Palette */
 @theme {

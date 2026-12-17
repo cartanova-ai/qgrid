@@ -9,7 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
 import { AntigravityIsolationError, AntigravityModelUnavailableError } from "./agy-agent";
-import { AGY_IMAGE_TOOL, agyBrainDir, AgyImageTurnError, pngDimensions, runAgyImageTurn } from "./agy-image";
+import {
+  AGY_IMAGE_TOOL,
+  agyBrainDir,
+  AgyImageTurnError,
+  drainPendingImageCleanups,
+  pngDimensions,
+  runAgyImageTurn,
+} from "./agy-image";
 import { AGY_HISTORY_HEADER } from "./agy-input";
 import { ANTIGRAVITY_ACP_AGENT_NAME, ANTIGRAVITY_IMAGE_AGENT_NAME } from "./antigravity-constants";
 
@@ -412,6 +419,95 @@ describe("runAgyAcpTurn", () => {
     const pool = new AgyAcpPool({ spawn: spawn as never, cwd, command: "agy" });
     await expect(runAgyAcpTurn(req, () => {}, pool)).rejects.toThrow(/agy CLI not found/);
   });
+
+  it("session/new 가 이미 원하는 configOptions 를 보고하면 중복 set_config_option RPC 를 건너뛴다", async () => {
+    const pool = poolWith(
+      acpServer(finishTurn, {
+        "session/new": (msg, server) =>
+          server.reply(msg, {
+            sessionId: SID,
+            configOptions: [
+              { id: "model", currentValue: "gemini-4-hydrogen" },
+              { id: "thought_level", currentValue: "high" },
+              { id: "mode", currentValue: "default" },
+            ],
+          }),
+      }),
+    );
+
+    await expect(runAgyAcpTurn(req, () => {}, pool)).resolves.toMatchObject({ text: "pong" });
+    const configCalls = servers[0]!.received
+      .filter((m) => m.method === "session/set_config_option")
+      .map((m) => [m.params.configId, m.params.value]);
+    expect(configCalls).toEqual([["thought_level", "low"]]);
+  });
+
+  it("청크 경계로 쪼개진 멀티바이트 UTF-8 출력도 깨지지 않고 디코딩한다", async () => {
+    const pool = poolWith(
+      acpServer((msg, server) => {
+        const line = Buffer.from(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: { sessionId: SID, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "안녕🚀" } } },
+          })}\n`,
+          "utf8",
+        );
+        const splitAt = line.indexOf(0xec) + 1;
+        server.child.stdout.write(line.subarray(0, splitAt));
+        server.child.stdout.write(line.subarray(splitAt));
+        server.reply(msg, { stopReason: "end_turn", usage: {} });
+      }),
+    );
+
+    await expect(runAgyAcpTurn(req, () => {}, pool)).resolves.toMatchObject({ text: "안녕🚀" });
+  });
+
+  it("session/new 대기 중 abort 되거나 타임아웃이 나면 즉시 실패한다", async () => {
+    const controller = new AbortController();
+    const abortPool = poolWith(
+      acpServer(finishTurn, {
+        "session/new": () => setTimeout(() => controller.abort(), 5),
+      }),
+    );
+    await expect(
+      runAgyAcpTurn({ ...req, abortSignal: controller.signal }, () => {}, abortPool),
+    ).rejects.toThrow("aborted");
+
+    const timeoutPool = poolWith(
+      acpServer(finishTurn, {
+        "session/new": () => {},
+      }),
+    );
+    await expect(runAgyAcpTurn({ ...req, timeoutMs: 20 }, () => {}, timeoutPool)).rejects.toThrow(
+      "agy session timeout",
+    );
+  });
+
+  it("close 시 SIGTERM 으로 안 죽는 자식은 유예 뒤 SIGKILL 로 종료한다", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const killSignals: Array<string | undefined> = [];
+    const pool = new AgyAcpPool({
+      spawn: (() => {
+        const server = new FakeServer(acpServer(finishTurn));
+        server.child.kill = vi.fn((sig?: string) => {
+          killSignals.push(sig);
+        }) as never;
+        servers.push(server);
+
+        return server.child;
+      }) as never,
+      cwd,
+      command: "agy",
+    });
+
+    await runAgyAcpTurn(req, () => {}, pool);
+    pool.release(req.home);
+    expect(killSignals).toEqual(["SIGTERM"]);
+
+    vi.advanceTimersByTime(3_000);
+    expect(killSignals).toEqual(["SIGTERM", "SIGKILL"]);
+  });
 });
 
 function pinServer(onPrompt: Handler = replyText("pong")): Handler {
@@ -673,7 +769,10 @@ describe("runAgyImageTurn", () => {
     home = mkdtempSync(path.join(tmpdir(), "qgrid-agy-home-"));
     refsDir = path.join(cwd, "image-refs");
   });
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  afterEach(async () => {
+    await drainPendingImageCleanups();
+    rmSync(home, { recursive: true, force: true });
+  });
 
   function imagePool(handler: Handler) {
     const spawn = vi.fn(() => {
@@ -751,9 +850,11 @@ describe("runAgyImageTurn", () => {
 
     expect(Buffer.from(result.bytes)).toEqual(PNG);
     expect(result).toMatchObject({ mediaType: "image/png", revisedPrompt: "A green apple", usage: { inputTokens: 2_800, outputTokens: 300 } });
-    expect(server.methods()).toContain("session/close");
-    expect(existsSync(agyBrainDir(home, SID))).toBe(false);
-    expect(readdirSync(refsDir)).toEqual([]);
+    await vi.waitFor(() => {
+      expect(server.methods()).toContain("session/close");
+      expect(existsSync(agyBrainDir(home, SID))).toBe(false);
+      expect(readdirSync(refsDir)).toEqual([]);
+    });
   });
 
   it.each([
@@ -771,7 +872,7 @@ describe("runAgyImageTurn", () => {
     expect(error).toBeInstanceOf(AntigravityIsolationError);
     expect(error.message).toContain(expected);
     expect(servers[0]!.methods()).toContain("session/cancel");
-    expect(readdirSync(refsDir)).toEqual([]);
+    await vi.waitFor(() => expect(readdirSync(refsDir)).toEqual([]));
   });
 
   it.each([
@@ -828,6 +929,56 @@ describe("runAgyImageTurn", () => {
 
     expect(error).toBeInstanceOf(AgyImageTurnError);
     expect(error.quotaExhausted).toBe(true);
+  });
+
+  it("취소된 session/new 의 늦은 응답이 오면 고아 세션을 닫는다", async () => {
+    const controller = new AbortController();
+    let replyLateSession!: () => void;
+    const { pool } = imagePool(
+      acpServer(drawImage(() => ({ Prompt: "x", ImageName: "x" })), {
+        "session/new": (msg, server) => {
+          replyLateSession = () => server.reply(msg, { sessionId: "late-session-1" });
+          controller.abort();
+        },
+      }),
+    );
+
+    const error = await runAgyImageTurn(
+      { ...imageReq, referenceImages: [], home, abortSignal: controller.signal },
+      { pool, refsDir },
+    ).catch((e) => e);
+
+    expect(error.message).toBe("aborted");
+    replyLateSession();
+
+    await vi.waitFor(() => {
+      const closeCall = servers[0]!.received.find((m) => m.method === "session/close");
+      expect(closeCall?.params).toEqual({ sessionId: "late-session-1" });
+    });
+  });
+
+  it("이미지 session/prompt 가 취소된 뒤 응답이 없어도 pending 맵이 누적되지 않는다", async () => {
+    const { pool } = imagePool(
+      acpServer(() => {
+        // Intentionally never reply to session/prompt.
+      }),
+    );
+
+    for (let i = 0; i < 3; i += 1) {
+      const controller = new AbortController();
+      const pending = runAgyImageTurn(
+        { ...imageReq, referenceImages: [], home, abortSignal: controller.signal },
+        { pool, refsDir },
+      );
+      await vi.waitFor(() =>
+        expect(servers[0]!.received.filter((m) => m.method === "session/prompt")).toHaveLength(i + 1),
+      );
+      controller.abort();
+      await expect(pending).rejects.toThrow("aborted");
+    }
+
+    const conn = await pool.acquire(home);
+    expect((conn as unknown as { pending: Map<number, unknown> }).pending.size).toBe(0);
   });
 });
 

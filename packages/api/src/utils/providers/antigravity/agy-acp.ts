@@ -13,6 +13,7 @@
  * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
  */
 import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
 import { getLogger } from "@logtape/logtape";
 
@@ -44,12 +45,12 @@ import {
 import { buildAgyUserMessage } from "./agy-input";
 import { AGY_QUOTA_EXHAUSTED_RE, toAgyUsageBreakdown } from "./agy-result";
 import {
+  checkResume,
   digestHistory,
   digestSystem,
   type PinnedSession,
   PinnedSessions,
   type PinnedTurn,
-  resumeRejection,
 } from "./agy-session-pin";
 import {
   ANTIGRAVITY_ACP_AGENT_NAME,
@@ -63,6 +64,12 @@ const logger = getLogger(["qgrid", "antigravity-acp"]);
 const ACP_PROTOCOL_VERSION = 1;
 const ACP_STDERR_CAP = 4096;
 const PIN_SWEEP_INTERVAL_MS = 60_000;
+const ACP_INITIALIZE_TIMEOUT_MS = 30_000;
+const ACP_SETUP_TIMEOUT_MS = 30_000;
+const ACP_CLOSE_TIMEOUT_MS = 5_000;
+const ACP_SIGKILL_GRACE_MS = 3_000;
+const ACP_CANCELLED_NEW_SESSION_MAX = 256;
+const ACP_CANCELLED_NEW_SESSION_TTL_MS = 10 * 60_000;
 
 // ACP 가 인증 실패에 쓰는 JSON-RPC 코드. 메시지는 "Authentication required".
 const ACP_AUTH_REQUIRED_CODE = -32000;
@@ -113,6 +120,26 @@ export interface AgyAcpDeps {
   agentsDir?: string;
   env?: NodeJS.ProcessEnv;
   agent?: AgyAcpAgent;
+  initializeTimeoutMs?: number;
+}
+
+export interface AgyAcpRequestOptions {
+  timeoutMs?: number;
+  abortSignal?: AbortSignal;
+  timeoutMessage?: string;
+  unref?: boolean;
+}
+
+export interface OpenedAgySession {
+  sessionId: string;
+  configValues: Map<string, string>;
+}
+
+export interface ConfigureSessionOptions {
+  deadlineAt?: number;
+  abortSignal?: AbortSignal;
+  timeoutMessage?: string;
+  initialConfigValues?: ReadonlyMap<string, string>;
 }
 
 export function isAuthRequired(cause: unknown): boolean {
@@ -128,19 +155,26 @@ export class AgyAcpConnection {
   /** 이 프로세스에 남겨 둔 세션. 프로세스와 함께 사라진다. */
   readonly pins = new PinnedSessions((sessionId) => closeSession(this, sessionId));
   private readonly child: ChildProcess | null;
+  private readonly initializeTimeoutMs: number;
+  private readonly stdoutDecoder = new StringDecoder("utf8");
+  private readonly stderrDecoder = new StringDecoder("utf8");
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private killTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly pending = new Map<number, Pending>();
+  private readonly cancelledNewSessionIds = new Map<number, number>();
   private readonly sessions = new Map<string, SessionListener>();
   private readonly exitListeners: Array<() => void> = [];
   private nextId = 0;
   private buffer = "";
   private stderr = "";
+  private exited = false;
   private closedError: Error | null = null;
 
   constructor(
     readonly home: string,
     deps: AgyAcpDeps = {},
   ) {
+    this.initializeTimeoutMs = deps.initializeTimeoutMs ?? ACP_INITIALIZE_TIMEOUT_MS;
     const cwd = ensureAntigravityCwd(deps.cwd);
     const agentsDir = deps.agentsDir ?? antigravityAgentsDir(deps.cwd);
     const agent = deps.agent ?? TEXT_AGENT;
@@ -168,6 +202,7 @@ export class AgyAcpConnection {
     this.child = child;
 
     if (!child || spawnError) {
+      this.exited = true;
       this.closedError = spawnError ?? new Error("agy acp did not start");
       this.ready = Promise.reject(this.closedError);
       this.ready.catch(() => {});
@@ -175,27 +210,33 @@ export class AgyAcpConnection {
       return;
     }
 
-    child.stdout?.on("data", (d: Buffer) => this.onStdout(d.toString()));
+    child.stdout?.on("data", (d: Buffer) => this.onStdout(this.stdoutDecoder.write(d)));
     child.stderr?.on("data", (d: Buffer) => {
-      this.stderr = (this.stderr + d.toString()).slice(-ACP_STDERR_CAP);
+      this.stderr = (this.stderr + this.stderrDecoder.write(d)).slice(-ACP_STDERR_CAP);
     });
     child.stdin?.on("error", () => {
       // 자식이 먼저 죽으면 EPIPE 가 난다. close/error 핸들러가 실패를 보고한다.
     });
-    child.on("error", (err) =>
-      this.shutdown(isSpawnMissingError(err) ? missingCliError() : asError(err)),
-    );
-    child.on("close", (code) =>
+    child.on("exit", () => this.markExited());
+    child.on("error", (err) => {
+      this.markExited();
+      this.shutdown(isSpawnMissingError(err) ? missingCliError() : asError(err));
+    });
+    child.on("close", (code) => {
+      this.markExited();
       this.shutdown(
         new Error(
           `agy acp exited (code ${code ?? "null"})${this.stderr.trim() ? ` — stderr: ${this.stderr.trim()}` : ""}`,
         ),
-      ),
-    );
+      );
+    });
 
     this.ready = this.initialize();
     this.ready.catch(() => {});
-    this.sweepTimer = setInterval(() => this.pins.sweep(), PIN_SWEEP_INTERVAL_MS);
+    this.sweepTimer = setInterval(() => {
+      this.pins.sweep();
+      this.sweepCancelledNewSessions();
+    }, PIN_SWEEP_INTERVAL_MS);
     this.sweepTimer.unref();
   }
 
@@ -207,15 +248,97 @@ export class AgyAcpConnection {
     this.exitListeners.push(listener);
   }
 
-  request(method: string, params: JsonObject): Promise<JsonObject> {
+  request(method: string, params: JsonObject, options?: AgyAcpRequestOptions): Promise<JsonObject> {
     if (this.closedError) return Promise.reject(this.closedError);
+
+    if (options?.abortSignal?.aborted) return Promise.reject(new Error("aborted"));
 
     const id = ++this.nextId;
 
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+
+      const cleanup = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+
+        if (onAbort && options?.abortSignal) {
+          options.abortSignal.removeEventListener("abort", onAbort);
+          onAbort = undefined;
+        }
+      };
+
+      const finishResolve = (result: JsonObject) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      const finishReject = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+
+      if (options?.timeoutMs !== undefined) {
+        const timeoutMs = Math.max(0, options.timeoutMs);
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+
+          if (method === "session/new") this.trackCancelledNewSession(id);
+
+          finishReject(
+            new Error(
+              options.timeoutMessage ?? `agy acp ${method} timed out after ${timeoutMs / 1000}s`,
+            ),
+          );
+        }, timeoutMs);
+
+        if (options.unref) timer.unref();
+      }
+
+      if (options?.abortSignal) {
+        onAbort = () => {
+          this.pending.delete(id);
+
+          if (method === "session/new") this.trackCancelledNewSession(id);
+
+          finishReject(new Error("aborted"));
+        };
+
+        options.abortSignal.addEventListener("abort", onAbort, { once: true });
+      }
+
+      this.pending.set(id, { resolve: finishResolve, reject: finishReject });
       this.write({ jsonrpc: "2.0", id, method, params });
     });
+  }
+
+  private trackCancelledNewSession(id: number): void {
+    const now = Date.now();
+    this.sweepCancelledNewSessions(now);
+
+    while (this.cancelledNewSessionIds.size >= ACP_CANCELLED_NEW_SESSION_MAX) {
+      const oldest = this.cancelledNewSessionIds.keys().next().value;
+
+      if (oldest === undefined) break;
+      this.cancelledNewSessionIds.delete(oldest);
+    }
+
+    this.cancelledNewSessionIds.set(id, now);
+  }
+
+  private sweepCancelledNewSessions(now: number = Date.now()): void {
+    for (const [id, cancelledAt] of this.cancelledNewSessionIds) {
+      if (now - cancelledAt < ACP_CANCELLED_NEW_SESSION_TTL_MS) break;
+      this.cancelledNewSessionIds.delete(id);
+    }
   }
 
   notify(method: string, params: JsonObject): void {
@@ -234,15 +357,45 @@ export class AgyAcpConnection {
   close(): void {
     if (this.closedError) return;
     this.shutdown(new Error("agy acp connection closed"));
-    this.child?.stdin?.end();
-    this.child?.kill();
+    const child = this.child;
+
+    if (!child) return;
+
+    child.stdin?.end();
+    child.kill("SIGTERM");
+
+    if (!this.exited && this.killTimer === undefined) {
+      this.killTimer = setTimeout(() => {
+        this.killTimer = undefined;
+
+        if (this.exited) return;
+
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, ACP_SIGKILL_GRACE_MS);
+      this.killTimer.unref();
+    }
+  }
+
+  private markExited(): void {
+    this.exited = true;
+
+    if (this.killTimer !== undefined) {
+      clearTimeout(this.killTimer);
+      this.killTimer = undefined;
+    }
   }
 
   private async initialize(): Promise<void> {
-    const result = await this.request("initialize", {
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    });
+    const result = await this.request(
+      "initialize",
+      {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+      { timeoutMs: this.initializeTimeoutMs },
+    );
 
     const capabilities = asObject(result.agentCapabilities);
     const meta = asObject(asObject(capabilities?._meta)?.antigravity);
@@ -267,14 +420,29 @@ export class AgyAcpConnection {
   }
 
   private onStdout(chunk: string): void {
+    if (!chunk) return;
     this.buffer += chunk;
-    const lines = this.buffer.split("\n");
-    this.buffer = lines.pop() ?? "";
+    let start = 0;
 
-    for (const line of lines) {
+    for (;;) {
+      const newline = this.buffer.indexOf("\n", start);
+
+      if (newline === -1) break;
+      const line = this.buffer.slice(start, newline);
+      start = newline + 1;
       const message = parseLine(line);
 
       if (message) this.dispatch(message);
+
+      if (this.closedError) {
+        this.buffer = "";
+
+        return;
+      }
+    }
+
+    if (start > 0) {
+      this.buffer = start < this.buffer.length ? this.buffer.slice(start) : "";
     }
   }
 
@@ -286,7 +454,16 @@ export class AgyAcpConnection {
       if (id === undefined) return;
       const pending = this.pending.get(id);
 
-      if (!pending) return;
+      if (!pending) {
+        if (this.cancelledNewSessionIds.delete(id) && !message.error) {
+          const lateSessionId = jsonString(asObject(message.result)?.sessionId);
+
+          if (lateSessionId) closeSession(this, lateSessionId);
+        }
+
+        return;
+      }
+
       this.pending.delete(id);
       const error = asObject(message.error);
 
@@ -347,6 +524,7 @@ export class AgyAcpConnection {
 
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
+    this.cancelledNewSessionIds.clear();
     this.sessions.clear();
     this.pins.clear();
 
@@ -360,7 +538,9 @@ export class AgyAcpPool {
 
   constructor(private readonly deps: AgyAcpDeps = {}) {}
 
-  async acquire(home: string): Promise<AgyAcpConnection> {
+  async acquire(home: string, options?: AgyAcpRequestOptions): Promise<AgyAcpConnection> {
+    if (options?.abortSignal?.aborted) throw new Error("aborted");
+
     let connection = this.connections.get(home);
 
     if (!connection || connection.closed) {
@@ -369,15 +549,13 @@ export class AgyAcpPool {
       created.onExit(() => {
         if (this.connections.get(home) === created) this.connections.delete(home);
       });
+      created.ready.catch(() => {
+        created.close();
+      });
       connection = created;
     }
 
-    try {
-      await connection.ready;
-    } catch (e) {
-      connection.close();
-      throw e;
-    }
+    await waitForReady(connection, options);
 
     return connection;
   }
@@ -417,57 +595,83 @@ export async function runAgyAcpTurn(
   if (req.abortSignal?.aborted) throw new Error("aborted");
 
   const startedAt = Date.now();
-  const connection = await pool.acquire(req.home);
+  const deadlineAt = startedAt + req.timeoutMs;
+  const timeoutMessage = `agy session timeout after ${req.timeoutMs / 1000}s`;
 
-  const turn: PinnedTurn = {
-    model: req.model,
-    effort: req.effort,
-    systemDigest: digestSystem(req.system ?? ""),
-    history: req.coldHistory ?? [],
-    inputInHistory: req.pin?.inputInHistory ?? false,
-  };
+  const connection = await pool.acquire(req.home, {
+    abortSignal: req.abortSignal,
+    timeoutMs: remainingMs(deadlineAt),
+    timeoutMessage,
+  });
 
-  const pinned = takeResumable(connection, req, turn);
+  const needsPin = Boolean(req.pin && (req.pin.keep || req.pin.resumeSessionId));
 
-  if (pinned) {
+  const turn: PinnedTurn | null = needsPin
+    ? {
+        model: req.model,
+        effort: req.effort,
+        systemDigest: digestSystem(req.system ?? ""),
+        history: req.coldHistory ?? [],
+        inputInHistory: req.pin?.inputInHistory ?? false,
+      }
+    : null;
+
+  const resumed = turn ? takeResumable(connection, req, turn) : undefined;
+
+  if (resumed && turn) {
     try {
       return await promptSession(connection, pool, req, onDelta, {
-        sessionId: pinned.sessionId,
-        previousTurns: pinned.turns,
-        createdAt: pinned.createdAt,
+        sessionId: resumed.session.sessionId,
+        previousTurns: resumed.session.turns,
+        createdAt: resumed.session.createdAt,
         resumed: true,
         turn,
+        resumedHistoryDigest: resumed.historyDigest,
         startedAt,
+        deadlineAt,
+        timeoutMessage,
       });
     } catch (e) {
       if (!(e instanceof PinnedSessionFailed)) throw e;
       logger.info(
-        `pinned session ${pinned.sessionId} failed (${e.message}); replaying history on a fresh session`,
+        `pinned session ${resumed.session.sessionId} failed (${e.message}); replaying history on a fresh session`,
       );
     }
   }
 
-  const sessionId = await openSession(connection, pool, req.system ?? "");
+  const opened = await openSession(connection, pool, req.system ?? "", {
+    abortSignal: req.abortSignal,
+    timeoutMs: remainingMs(deadlineAt),
+    timeoutMessage,
+  });
 
   return promptSession(connection, pool, req, onDelta, {
-    sessionId,
+    sessionId: opened.sessionId,
+    initialConfigValues: opened.configValues,
     previousTurns: 0,
     createdAt: Date.now(),
     resumed: false,
     turn,
     startedAt,
+    deadlineAt,
+    timeoutMessage,
   });
 }
 
 /** 이어 쓰던 세션이 아무 출력 없이 RPC 오류로 끝났다. 고정 때문에 요청이 실패하면 안 되므로 새 세션으로 다시 한다. */
 class PinnedSessionFailed extends Error {}
 
+interface ResumedPin {
+  session: PinnedSession;
+  historyDigest: string;
+}
+
 /** 회송된 세션을 빌려 이어 쓸 수 있는지 본다. 이어 쓸 수 없으면 그 세션을 닫는다. */
 function takeResumable(
   connection: AgyAcpConnection,
   req: AgyTurnRequest,
   turn: PinnedTurn,
-): PinnedSession | undefined {
+): ResumedPin | undefined {
   const sessionId = req.pin?.resumeSessionId;
 
   if (!sessionId) return undefined;
@@ -482,11 +686,11 @@ function takeResumable(
     return undefined;
   }
 
-  const rejection = resumeRejection(pinned, turn);
+  const check = checkResume(pinned, turn);
 
-  if (rejection) {
+  if (check.rejection) {
     logger.info(
-      `pinned session ${sessionId} rejected (${rejection}); replaying history on a fresh session`,
+      `pinned session ${sessionId} rejected (${check.rejection}); replaying history on a fresh session`,
     );
     closeSession(connection, sessionId);
 
@@ -495,18 +699,22 @@ function takeResumable(
 
   logger.info(`resuming pinned session ${sessionId} (turn ${pinned.turns + 1})`);
 
-  return pinned;
+  return { session: pinned, historyDigest: check.historyDigest };
 }
 
 interface SessionTurn {
   sessionId: string;
+  initialConfigValues?: ReadonlyMap<string, string>;
   previousTurns: number;
   /** 세션을 연 시각. 고정 세션 최대 수명(PINNED_MAX_AGE_MS)의 기준이다. */
   createdAt: number;
   /** 이어 쓰는 세션이면 설정을 건너뛰고 새 입력만 보낸다. */
   resumed: boolean;
-  turn: PinnedTurn;
+  turn: PinnedTurn | null;
+  resumedHistoryDigest?: string;
   startedAt: number;
+  deadlineAt: number;
+  timeoutMessage: string;
 }
 
 /**
@@ -519,7 +727,18 @@ async function promptSession(
   pool: AgyAcpPool,
   req: AgyTurnRequest,
   onDelta: (text: string) => void,
-  { sessionId, previousTurns, createdAt, resumed, turn, startedAt }: SessionTurn,
+  {
+    sessionId,
+    initialConfigValues,
+    previousTurns,
+    createdAt,
+    resumed,
+    turn,
+    resumedHistoryDigest,
+    startedAt,
+    deadlineAt,
+    timeoutMessage,
+  }: SessionTurn,
 ): Promise<AgyTurnResult> {
   const ttftTracker = createTtftTracker();
   const onTrackedDelta = ttftTracker.wrapDelta(onDelta);
@@ -536,17 +755,30 @@ async function promptSession(
     if (req.abortSignal?.aborted) throw new Error("aborted");
 
     if (!resumed) {
-      await configureSession(connection, sessionId, {
-        model: req.model,
-        thought_level: req.effort,
-        mode: "default",
-      });
+      await configureSession(
+        connection,
+        sessionId,
+        {
+          model: req.model,
+          thought_level: req.effort,
+          mode: "default",
+        },
+        {
+          deadlineAt,
+          abortSignal: req.abortSignal,
+          timeoutMessage,
+          initialConfigValues,
+        },
+      );
     }
+
+    const promptCancel = new AbortController();
 
     const interrupted = new Promise<never>((_, reject) => {
       const stop = (error: Error) => {
         cancel();
         reject(error);
+        promptCancel.abort();
       };
 
       connection.attachSession(sessionId, {
@@ -576,10 +808,7 @@ async function promptSession(
       });
 
       // 새 세션으로 다시 시도해도 요청 전체의 마감은 그대로다.
-      timer = setTimeout(
-        () => stop(new Error(`agy session timeout after ${req.timeoutMs / 1000}s`)),
-        Math.max(0, startedAt + req.timeoutMs - Date.now()),
-      );
+      timer = setTimeout(() => stop(new Error(timeoutMessage)), remainingMs(deadlineAt));
       const onAbort = () => stop(new Error("aborted"));
       req.abortSignal?.addEventListener("abort", onAbort, { once: true });
       cleanupAbort = () => req.abortSignal?.removeEventListener("abort", onAbort);
@@ -594,11 +823,16 @@ async function promptSession(
       ? userInputToText(req.input)
       : buildAgyUserMessage({ coldHistory: req.coldHistory, input: req.input });
 
+    const promptRequest = connection.request(
+      "session/prompt",
+      { sessionId, prompt: [promptBlock(prompt)] },
+      { abortSignal: promptCancel.signal },
+    );
+
+    promptRequest.catch(() => {});
+
     try {
-      result = await Promise.race([
-        connection.request("session/prompt", { sessionId, prompt: [promptBlock(prompt)] }),
-        interrupted,
-      ]);
+      result = await Promise.race([promptRequest, interrupted]);
     } catch (e) {
       if (violation) throw violation;
 
@@ -625,14 +859,14 @@ async function promptSession(
     const usage = asObject(result.usage) ?? {};
     const isError = stopReason !== "end_turn";
 
-    if (!isError && req.pin?.keep) {
+    if (!isError && req.pin?.keep && turn) {
       keep = {
         sessionId,
         model: turn.model,
         effort: turn.effort,
         systemDigest: turn.systemDigest,
         historyLength: turn.history.length,
-        historyDigest: digestHistory(turn.history),
+        historyDigest: resumedHistoryDigest ?? digestHistory(turn.history),
         lastUserText: req.pin.inputInHistory ? null : userInputToText(req.input),
         lastReply: text,
         turns: previousTurns + 1,
@@ -673,29 +907,37 @@ async function promptSession(
  * 유독 느려서(측정 약 1.7초, 이후 약 0.01초) 첫 요청 대신 여기서 치른다. 모델은 호출하지 않는다.
  */
 export async function warmAgyAcp(home: string, pool: AgyAcpPool = agyAcpPool): Promise<void> {
-  const connection = await pool.acquire(home);
-  const sessionId = await openSession(connection, pool, "");
+  const connection = await pool.acquire(home, { timeoutMs: ACP_SETUP_TIMEOUT_MS });
+  const opened = await openSession(connection, pool, "", { timeoutMs: ACP_SETUP_TIMEOUT_MS });
 
-  closeSession(connection, sessionId);
+  closeSession(connection, opened.sessionId);
 }
 
 export async function openSession(
   connection: AgyAcpConnection,
   pool: AgyAcpPool,
   system: string,
-): Promise<string> {
+  options?: AgyAcpRequestOptions,
+): Promise<OpenedAgySession> {
   try {
-    const created = await connection.request("session/new", {
-      cwd: ANTIGRAVITY_CWD,
-      mcpServers: [],
-      _meta: { antigravity: { systemPrompt: { append: system } } },
-    });
+    const created = await connection.request(
+      "session/new",
+      {
+        cwd: ANTIGRAVITY_CWD,
+        mcpServers: [],
+        _meta: { antigravity: { systemPrompt: { append: system } } },
+      },
+      options,
+    );
 
     const id = jsonString(created.sessionId);
 
     if (!id) throw new AgyAcpProtocolError("agy acp session/new returned no sessionId");
 
-    return id;
+    return {
+      sessionId: id,
+      configValues: extractConfigValues(created.configOptions),
+    };
   } catch (e) {
     if (isAuthRequired(e)) {
       // 로그인 상태가 바뀌어도 같은 프로세스가 반영하는지 확인되지 않아 연결을 내린다.
@@ -709,25 +951,43 @@ export async function openSession(
 
 /** 응답을 기다리지 않는다. 닫기 실패는 그 세션만의 문제라 기록만 한다. */
 function closeSession(connection: AgyAcpConnection, sessionId: string): void {
-  connection.request("session/close", { sessionId }).catch((cause: unknown) => {
-    logger.debug(`session/close failed: ${asError(cause).message}`);
-  });
+  connection
+    .request("session/close", { sessionId }, { timeoutMs: ACP_CLOSE_TIMEOUT_MS, unref: true })
+    .catch((cause: unknown) => {
+      logger.debug(`session/close failed: ${asError(cause).message}`);
+    });
 }
 
 export async function configureSession(
   connection: AgyAcpConnection,
   sessionId: string,
   values: Record<string, string>,
+  options?: ConfigureSessionOptions,
 ): Promise<void> {
+  const current = new Map(options?.initialConfigValues);
+
   for (const [configId, value] of Object.entries(values)) {
+    if (options?.abortSignal?.aborted) throw new Error("aborted");
+
+    if (current.get(configId) === value) continue;
+
     let result: JsonObject;
 
     try {
-      result = await connection.request("session/set_config_option", {
-        sessionId,
-        configId,
-        value,
-      });
+      result = await connection.request(
+        "session/set_config_option",
+        {
+          sessionId,
+          configId,
+          value,
+        },
+        {
+          abortSignal: options?.abortSignal,
+          timeoutMs:
+            options?.deadlineAt !== undefined ? remainingMs(options.deadlineAt) : undefined,
+          timeoutMessage: options?.timeoutMessage,
+        },
+      );
     } catch (e) {
       // 프로세스·인증 문제가 아니다. 세션은 호출자의 finally 가 닫고 연결은 그대로 둔다.
       if (configId === "model" && isUnknownModel(e)) {
@@ -737,18 +997,97 @@ export async function configureSession(
       throw e;
     }
 
-    const options = Array.isArray(result.configOptions) ? result.configOptions : [];
+    // 모델이 바뀌면 agy 가 기본 thought_level 을 초기화할 수 있으므로 응답에 명시된 값만 신뢰한다.
+    if (configId === "model") current.delete("thought_level");
 
-    const applied = options
-      .map((option) => asObject(option))
-      .find((option) => jsonString(option?.id) === configId);
+    const returned = extractConfigValues(result.configOptions);
 
-    if (jsonString(applied?.currentValue) !== value) {
+    for (const [id, currentValue] of returned) current.set(id, currentValue);
+
+    const appliedValue = returned.get(configId);
+
+    if (appliedValue !== value) {
       throw new AgyAcpProtocolError(
-        `agy acp did not apply ${configId}=${value} (current: ${jsonString(applied?.currentValue) ?? "<missing>"})`,
+        `agy acp did not apply ${configId}=${value} (current: ${appliedValue ?? "<missing>"})`,
       );
     }
   }
+}
+
+function extractConfigValues(raw: JsonValue | undefined): Map<string, string> {
+  const values = new Map<string, string>();
+
+  if (!Array.isArray(raw)) return values;
+
+  for (const option of raw) {
+    const obj = asObject(option);
+    const id = jsonString(obj?.id);
+    const currentValue = jsonString(obj?.currentValue);
+
+    if (id !== undefined && currentValue !== undefined) values.set(id, currentValue);
+  }
+
+  return values;
+}
+
+function remainingMs(deadlineAt: number): number {
+  return Math.max(0, deadlineAt - Date.now());
+}
+
+function waitForReady(connection: AgyAcpConnection, options?: AgyAcpRequestOptions): Promise<void> {
+  if (!options?.abortSignal && options?.timeoutMs === undefined) {
+    return connection.ready;
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+
+      if (onAbort && options.abortSignal) {
+        options.abortSignal.removeEventListener("abort", onAbort);
+        onAbort = undefined;
+      }
+    };
+
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+
+    if (options.timeoutMs !== undefined) {
+      const timeoutMs = Math.max(0, options.timeoutMs);
+      timer = setTimeout(
+        () =>
+          done(() =>
+            reject(
+              new Error(
+                options.timeoutMessage ?? `agy acp initialize timed out after ${timeoutMs / 1000}s`,
+              ),
+            ),
+          ),
+        timeoutMs,
+      );
+    }
+
+    if (options.abortSignal) {
+      onAbort = () => done(() => reject(new Error("aborted")));
+      options.abortSignal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    connection.ready.then(
+      () => done(resolve),
+      (err) => done(() => reject(err)),
+    );
+  });
 }
 
 function isUnknownModel(cause: unknown): cause is AgyAcpRpcError {
