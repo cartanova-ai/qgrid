@@ -173,10 +173,6 @@ function connectFailure(cause: unknown): GrokHttpError {
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
-// Tracks image responses already validated by postImages so decodeGrokImages does not re-scan
-// multi-megabyte base64 strings a second time.
-const validatedImageResponses = new WeakSet<GrokImageResponse>();
-
 function bufferToUint8Array(buf: Buffer): Uint8Array<ArrayBuffer> {
   if (buf.buffer instanceof ArrayBuffer) {
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -222,8 +218,6 @@ export interface GrokDecodedImages {
 }
 
 function assertImagesAllowed(response: GrokImageResponse): void {
-  if (validatedImageResponses.has(response)) return;
-
   if (response.data.some((image) => image.respect_moderation === false))
     throw new GrokContentPolicyError("image");
 
@@ -231,13 +225,14 @@ function assertImagesAllowed(response: GrokImageResponse): void {
     if (image.b64_json.length % 4 !== 0 || !BASE64.test(image.b64_json))
       throw new GrokProtocolError("Grok image response carried invalid base64 data");
   }
-
-  validatedImageResponses.add(response);
 }
 
 /** Decodes a validated image response. `mime_type` wins; otherwise the bytes are sniffed. */
-export function decodeGrokImages(response: GrokImageResponse): GrokDecodedImages {
-  assertImagesAllowed(response);
+export function decodeGrokImages(
+  response: GrokImageResponse,
+  options?: { validated?: boolean },
+): GrokDecodedImages {
+  if (!options?.validated) assertImagesAllowed(response);
 
   const images = response.data.map((image): GrokDecodedImage => {
     const bytes = bufferToUint8Array(Buffer.from(image.b64_json, "base64"));
@@ -644,7 +639,6 @@ function parseVideoStatus(httpStatus: number, text: string): GrokVideoStatus {
     let json: JsonValue;
 
     try {
-      // JSON.parse without a reviver yields only JSON values.
       json = JSON.parse(text);
     } catch {
       return { status: "pending" };

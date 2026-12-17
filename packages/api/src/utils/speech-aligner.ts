@@ -115,7 +115,6 @@ export function scriptTargets(chars: string[]) {
   return { ids, owners };
 }
 
-/** Frame-wise log-softmax over the requested window slice plus the star column. */
 function emissionRows(
   logits: Float32Array,
   classes: number,

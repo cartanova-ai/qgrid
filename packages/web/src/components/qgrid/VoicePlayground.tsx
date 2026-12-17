@@ -486,7 +486,6 @@ function SttPanel() {
     }
   };
 
-  // Free every remaining blob URL on unmount, and stop the microphone if a recording is running.
   useEffect(
     () => () => {
       unmountedRef.current = true;

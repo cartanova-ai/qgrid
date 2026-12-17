@@ -116,10 +116,6 @@ function isAsciiWhitespace(code: number): boolean {
   return code === 0x20 || (code >= 0x09 && code <= 0x0d);
 }
 
-/**
- * 아직 방출하면 안 되는 suffix 길이. 닫는 펜스 후보 "(개행?)(백틱 1~3)(공백*)" 또는
- * 순수 trailing 공백을 뒤에서부터 스캔한다.
- */
 function trailingHoldLength(unemitted: string): number {
   let end = unemitted.length;
 

@@ -307,8 +307,6 @@ interface VersionCacheEntry {
   inFlight?: Promise<VersionProbeResult>;
 }
 
-// 호스트 바이너리 버전은 계정 HOME 과 무관하므로 execFile + (command, PATH) 기준으로 공유 캐시·single-flight 한다.
-// 실패(missing/outdated)는 캐시하지 않아 설치·업데이트 직후 다음 확인에서 바로 회복된다.
 const versionCacheByExec = new WeakMap<typeof nodeExecFile, Map<string, VersionCacheEntry>>();
 
 function getVersionCacheEntry(execFile: typeof nodeExecFile, key: string): VersionCacheEntry {

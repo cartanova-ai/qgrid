@@ -1337,8 +1337,6 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
 
       if (present.has("cooldown") || present.has("refresh_failed")) {
         // A failed refresh is a short transient cooldown: wait once, then re-run the lookups.
-        // Only wait when the soonest recovery fits within GROK_MAX_COOLDOWN_WAIT_MS; sleeping
-        // up to the cap when the cooldown still exceeds it cannot succeed.
         const until = (token: GrokTokenState, reason: IneligibleReason) =>
           reason === "cooldown"
             ? (token.cooldowns.get(requestClass) ?? now)

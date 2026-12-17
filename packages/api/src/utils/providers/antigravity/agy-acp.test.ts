@@ -453,7 +453,6 @@ describe("runAgyAcpTurn", () => {
           })}\n`,
           "utf8",
         );
-        // UTF-8 바이트 한가운데서 분할한다.
         const splitAt = line.indexOf(0xec) + 1;
         server.child.stdout.write(line.subarray(0, splitAt));
         server.child.stdout.write(line.subarray(splitAt));

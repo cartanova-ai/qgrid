@@ -63,7 +63,6 @@ const logger = getLogger(["qgrid", "antigravity-dispatcher"]);
 // CLI 확인도 같은 간격으로 캐시한다.
 const REFRESH_INTERVAL_MS = 60_000;
 
-// 다계정 주기 프로브가 동시에 `agy -p /usage` 를 띄우지 않도록 갱신 창의 절반 안에 고르게 분산한다.
 const REFRESH_STAGGER_WINDOW_MS = Math.floor(REFRESH_INTERVAL_MS / 2);
 
 // 계정 HOME 의 agy 대화 기록·로그 정리(agy-housekeeping.ts) 간격. 첫 정리는 부팅 warm-up 뒤로 미룬다.

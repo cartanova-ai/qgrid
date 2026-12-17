@@ -1675,7 +1675,6 @@ async function speakOpenAI(input: SpeakInput): Promise<SpeakOutput> {
 
     if (requestLogId === undefined) return { output };
 
-    // pcm output is always 24 kHz PCM16, so the log copy is wrapped as WAV to stay playable.
     const logAudio = mediaType === "audio/wav" ? output.audio : uint8ToBase64(wrapPcmAsWav(audio));
 
     const log: MediaRunLog = {
@@ -1730,7 +1729,6 @@ function liveTranscript(turns: readonly OpenAILiveTurn[]): string {
     .join("\n\n");
 }
 
-/** Rewrites the running row's conversation after each turn, coalescing overlapping writes. */
 function liveProgressRecorder(requestLogId: number): (turns: readonly OpenAILiveTurn[]) => void {
   let latestTurns: readonly OpenAILiveTurn[] | null = null;
   let flushing = false;
@@ -3069,7 +3067,7 @@ class QgridFrameClass extends BaseFrameClass {
         ? await media.editImages({ ...request, images: refs })
         : await media.generateImages(request);
 
-      const decoded = decodeGrokImages(dispatched.result);
+      const decoded = decodeGrokImages(dispatched.result, { validated: true });
 
       const cost = grokImageCost(id, decoded.images.length, decoded.costInUsdTicks, {
         resolution: input.resolution,
@@ -3986,7 +3984,6 @@ class QgridFrameClass extends BaseFrameClass {
     const creds = latest?.credentials ?? token.credentials;
     const latestExpiresAt = getExpiresAt(creds);
 
-    // Another instance or a recent NOTIFY already rotated this token past the refresh window.
     if (latest && latestExpiresAt > Date.now() + 60_000) {
       return getAccessToken(creds);
     }

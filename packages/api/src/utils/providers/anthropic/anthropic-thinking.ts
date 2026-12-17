@@ -36,7 +36,6 @@ function isSupportedClaudeVersionOutput(output: string): boolean {
   );
 }
 
-/** Pre-warms the `claude --version` check asynchronously at startup so request paths stay non-blocking. */
 export function prewarmAnthropicThinkingRuntime(): Promise<void> {
   if (extraBodyRuntimeSupported !== undefined) return Promise.resolve();
 
@@ -83,7 +82,6 @@ export function assertAnthropicThinkingRuntime(extraBody: string | undefined): v
       supported = isSupportedClaudeVersionOutput(output);
       extraBodyRuntimeSupported = supported;
     } catch {
-      // Transient spawn/timeout errors are not latched permanently so a subsequent request can retry.
       supported = false;
     }
   }

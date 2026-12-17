@@ -600,7 +600,6 @@ describe("AntigravityDispatcher", () => {
     const cliBefore = checkAgyCliMock.mock.calls.length;
     const quotaBefore = refreshQuotaMock.mock.calls.length;
     const warmBefore = warmMock.mock.calls.length;
-    // 주기 reconcile 에서 같은 행이 다시 와도 warm/CLI/quota 를 다시 돌리지 않는다.
     d.replaceTokens([slotAccount(4, SLOT_A, { quotaThreshold: 80 }), slotAccount(5, SLOT_B)]);
     await flush();
     expect(checkAgyCliMock.mock.calls.length).toBe(cliBefore);
@@ -625,7 +624,6 @@ describe("AntigravityDispatcher", () => {
       expect(refreshQuotaMock).toHaveBeenCalledTimes(2);
       refreshQuotaMock.mockClear();
 
-      // 60초 틱 시점에는 첫 계정만 즉시 돌고, 두 번째 계정은 분산 지연 뒤에 돈다.
       vi.advanceTimersByTime(60_000);
       await flush();
       expect(refreshQuotaMock).toHaveBeenCalledTimes(1);

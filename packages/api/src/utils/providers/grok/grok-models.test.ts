@@ -103,13 +103,11 @@ describe("GrokModelCatalog", () => {
     expect(catalog.models.size).toBe(4);
     expect(calls).toBe(1);
 
-    // Within the 30 s failure backoff window, neither isStale nor refresh hits upstream.
     expect(catalog.isStale('"new"', t0 + 10_000)).toBe(false);
     const skipped = await catalog.refresh(credentials, { fetch: mockFetch, now: t0 + 10_000 });
     expect(skipped.kind).toBe("lookup_failed");
     expect(calls).toBe(1);
 
-    // Once backoff elapses, refresh retries and resets backoff on success.
     status = 200;
     expect(catalog.isStale('"new"', t0 + 30_000)).toBe(true);
     const recovered = await catalog.refresh(credentials, { fetch: mockFetch, now: t0 + 30_000 });

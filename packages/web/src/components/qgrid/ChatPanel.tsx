@@ -69,8 +69,6 @@ const PROVIDER_LABELS = new Map([
   ["antigravity", "Antigravity"],
 ]);
 
-// dispatcher 원문 에러(NO_OPENAI_WORKERS 등)와, 토큰 0개라 부팅이 끝나지 않는 환경의
-// "기동 중" 메시지를 실제 원인인 토큰 부재 안내로 바꿔준다.
 function humanizeError(
   message: string,
   provider: string | undefined,
@@ -101,8 +99,6 @@ function formatCost(costUsd: number): string {
 const MAX_ATTACHMENTS = 4;
 const MAX_IMAGE_DIMENSION = 1536;
 
-// 원본 그대로 보내면 data-URL 팽창으로 body 한도(26 MiB)와 provider 입력 한도를 위협하므로
-// 긴 변 1536px JPEG 로 줄여서 보낸다.
 async function fileToDataUrl(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(bitmap.width, bitmap.height));
@@ -213,7 +209,6 @@ const ChatMessageItem = memo(function ChatMessageItem({
   );
 });
 
-// 입력·첨부 상태를 메시지 목록과 분리해 키 입력마다 이전 메시지의 Markdown 이 다시 파싱되지 않게 한다.
 function ChatComposer({
   open,
   busy,
@@ -383,7 +378,6 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const provider = model.split("/")[0];
-  // OpenAI와 Grok 경로는 이미지 입력(image→text)과 대화 중 이미지 생성·편집(imageGeneration: "auto")을 받는다.
   const supportsImages = provider === "openai" || provider === "grok";
 
   const { data: tokensData } = TokenService.useTokens("A", TOKENS_LIST_PARAMS, { enabled: open });
@@ -403,33 +397,42 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
   const selectedProviderMissing =
     tokensData?.rows !== undefined && providerTokenMissing(tokensData.rows, provider);
 
+  const selectedTokenName = resolvedTokenName(tokenName, tokenOptions, tokenListLoaded);
+
+  const streamIdRef = useRef<string | null>(streamId);
   useEffect(() => {
-    setTokenName((current) => resolvedTokenName(current, tokenOptions, tokenListLoaded));
-  }, [tokenListLoaded, tokenOptions]);
+    streamIdRef.current = streamId;
+  }, [streamId]);
 
-  const patchLastAssistant = (patch: (m: ChatMessage & { role: "assistant" }) => ChatMessage) => {
-    setMessages((prev) => {
-      const last = prev[prev.length - 1];
+  const patchLastAssistant = useCallback(
+    (patch: (m: ChatMessage & { role: "assistant" }) => ChatMessage) => {
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
 
-      if (!last || last.role !== "assistant") return prev;
+        if (!last || last.role !== "assistant") return prev;
 
-      return [...prev.slice(0, -1), patch(last)];
-    });
-  };
+        return [...prev.slice(0, -1), patch(last)];
+      });
+    },
+    [],
+  );
 
-  const failStreaming = (message: string) => {
-    const friendly = humanizeError(
-      message,
-      lastConfigRef.current?.model.split("/")[0],
-      tokensRef.current,
-    );
+  const failStreaming = useCallback(
+    (message: string) => {
+      const friendly = humanizeError(
+        message,
+        lastConfigRef.current?.model.split("/")[0],
+        tokensRef.current,
+      );
 
-    patchLastAssistant((m) =>
-      m.status === "streaming" ? { ...m, status: "error", error: friendly } : m,
-    );
-    setStreamId(null);
-    setBusy(false);
-  };
+      patchLastAssistant((m) =>
+        m.status === "streaming" ? { ...m, status: "error", error: friendly } : m,
+      );
+      setStreamId(null);
+      setBusy(false);
+    },
+    [patchLastAssistant],
+  );
 
   // SSE handler 는 연결 시점에 캡처되므로 state 를 읽지 않고 functional update 만 쓴다.
   const streamState = QgridService.useQueryStream(
@@ -462,7 +465,6 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
         failStreaming(message);
       },
       end: () => {
-        // done/error 없이 스트림이 닫힌 경우만 정리한다.
         patchLastAssistant((m) =>
           m.status === "streaming"
             ? { ...m, status: "error", error: "응답 완료 전에 스트림이 종료되었습니다" }
@@ -477,13 +479,14 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
 
   // retry: 0 이라 연결 실패 시 end 이벤트 없이 error state 만 남는다.
   useEffect(() => {
-    if (streamId !== null && streamState.error) {
+    if (streamIdRef.current !== null && streamState.error) {
       failStreaming(streamState.error);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streamState.error]);
+  }, [failStreaming, streamState.error]);
 
   useEffect(() => {
+    if (!open || messages.length === 0) return;
+
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [messages, open]);
 
@@ -496,10 +499,7 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
   const send = async (prompt: string, images: string[]) => {
     if (!prompt || busy) return;
 
-    // threadCoord 에는 systemHash 가 박혀 있고 모델 변경은 서버가 검증하지 않으므로,
-    // 둘 중 하나라도 바뀌면 좌표를 버리고 history 로 문맥을 복구한다.
     const sys = system.trim();
-    const selectedTokenName = resolvedTokenName(tokenName, tokenOptions, tokenListLoaded);
     const currentConfig = { model, system: sys, tokenName: selectedTokenName };
 
     if (lastConfigRef.current && chatConfigChanged(lastConfigRef.current, currentConfig)) {
@@ -533,7 +533,6 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
 
       if (effort) args.effort = effort;
 
-      // text 파트 없이 image 파트만 보내면 서버가 prompt 를 text 파트로 앞에 붙여준다.
       if (images.length > 0) args.input = images.map((url) => ({ type: "image" as const, url }));
 
       if (history.length > 0) args.history = JSON.stringify(history);
@@ -581,7 +580,6 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
     }
   };
 
-  // EventSource 를 닫으면 서버 sse.onClose 가 abort 와 run 마감을 처리한다.
   const stop = () => {
     requestAbortRef.current?.abort();
     requestAbortRef.current = null;
@@ -643,7 +641,7 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
             <p className="text-[11px] text-sand-400 truncate leading-tight">
               {model}
               {effort ? ` · ${effort}` : ""}
-              {tokenName ? ` · ${tokenName}` : ""}
+              {selectedTokenName ? ` · ${selectedTokenName}` : ""}
             </p>
           </div>
           <div className="ml-auto flex items-center gap-0.5">
@@ -705,7 +703,7 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
               </select>
             </div>
             <select
-              value={tokenName}
+              value={selectedTokenName}
               onChange={(e) => setTokenName(e.target.value)}
               disabled={busy}
               aria-label="요청 토큰"

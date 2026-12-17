@@ -659,7 +659,6 @@ function maskToolInputImage(item: JsonValue): JsonValue {
   return masked;
 }
 
-/** Returns the value passed to display; undefined fields are omitted. */
 function hideToolInputImages(args: JsonValue): JsonValue {
   const parsedArgs = ToolInputArgs.safeParse(args);
 
@@ -1341,7 +1340,6 @@ function ResponseTypeSection({ id }: { id: number }) {
 
 function RequestDetail({ id }: { id: number }) {
   // Token, serving model, and TTFT are recorded while the request runs; poll until it finishes.
-  // TanStack Query pauses refetchInterval automatically while the tab is hidden.
   const { data, isLoading, error, isError } = useQuery({
     ...RequestLogService.getRequestLogQueryOptions("A", id),
     refetchInterval: (query) => (query.state.data?.status === "running" ? 3_000 : false),

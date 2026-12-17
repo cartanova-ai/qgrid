@@ -574,7 +574,6 @@ function parseSSEBlock(
     const lineEnd = nl === -1 || nl > blockEnd ? blockEnd : nl;
 
     if (lineEnd > lineStart && source.charCodeAt(lineStart) !== 0x3a) {
-      // Not a comment line (':').
       const colon = source.indexOf(":", lineStart);
       const hasColon = colon !== -1 && colon < lineEnd;
       const field = source.slice(lineStart, hasColon ? colon : lineEnd);

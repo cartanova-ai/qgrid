@@ -210,8 +210,6 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
   const queryScopeKey = `${page}:${sort}:${tokenFilter}:${projectFilter}:${modelFilter}`;
   const prevRunningRef = useRef<{ scope: string; count: number } | null>(null);
 
-  // Running rows poll only the list query via refetchInterval (paused automatically in background
-  // tabs); refresh count and totalCost only when the running-row count changes on this view.
   useEffect(() => {
     if (runningCount === undefined) return;
     const prev = prevRunningRef.current;

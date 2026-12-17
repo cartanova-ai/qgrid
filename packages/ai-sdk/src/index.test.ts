@@ -419,7 +419,6 @@ describe("qgrid AI SDK provider", () => {
 
     expect(first.content).toEqual([{ type: "text", text: "ok" }]);
     expect(second.content).toEqual([{ type: "text", text: "ok" }]);
-    // Both requests ran through undici's pooled Agent and shared one keep-alive TCP socket.
     expect(connections).toBe(1);
   });
 

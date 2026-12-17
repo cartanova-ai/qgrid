@@ -210,7 +210,7 @@ export async function refreshAccessToken(refreshToken: string): Promise<OAuthTok
 
 const USAGE_CACHE_MAX = 256;
 const USAGE_API_CACHE_TTL = 60_000; // 1분
-const USAGE_API_SWR_TTL = 5 * 60_000; // 5분 이내 stale 캐시는 즉시 반환하고 백그라운드 갱신
+const USAGE_API_SWR_TTL = 5 * 60_000;
 const usageCache = new Map<string, AnthropicUsageWithMeta>();
 const inflightUsage = new Map<string, Promise<AnthropicUsageWithMeta>>();
 
@@ -258,22 +258,17 @@ function runUsageLookup(
     if (!res.ok) {
       const text = await res.text();
 
-      // 파싱 시도해서 에러 메시지 추출
       let errorMessage = `Error ${res.status}`;
 
       try {
         const parsed = JSON.parse(text);
         errorMessage = parsed.error?.message ?? errorMessage;
-      } catch {
-        // 파싱 안 되면 기본 메시지
-      }
+      } catch {}
 
       logger.warn(`${res.status}: ${errorMessage}`);
 
-      // 이전 성공 캐시 있으면 유지
       if (fallbackCached?.data && !fallbackCached.data.error) return fallbackCached;
 
-      // 실패도 캐시 (반복 호출 방지)
       const errorResult = { error: errorMessage };
       const entry = { data: errorResult, cachedAt: Date.now() };
       setUsageCache(cacheKey, entry);

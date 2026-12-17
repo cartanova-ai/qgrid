@@ -230,8 +230,6 @@ function QuotaGauge({
 
 const EMPTY_SAMPLES: readonly number[] = [];
 
-// 정적 서버 정보·1시간 통계·라이브 vitals 를 로그 목록과 분리해 1초/30초 갱신이
-// 4,000줄 로그 뷰포트 재조정을 유발하지 않게 한다.
 function MonitVitalsHeader({
   vitals,
   inFlightSamples,
@@ -368,7 +366,6 @@ function MonitVitalsHeader({
   );
 }
 
-// 새 로그 줄이 없을 때는 items 참조가 유지되므로 memo 로 4,000줄 diff 를 건너뛴다.
 const MonitLogViewport = memo(function MonitLogViewport({
   items,
   level,
@@ -405,7 +402,6 @@ const MonitLogViewport = memo(function MonitLogViewport({
 
   const parentRef = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
-  // 스크롤 이벤트마다 아래 layout effect 를 다시 돌리지 않도록 추적 여부를 ref 로도 둔다.
   const followRef = useRef(true);
 
   const handleScroll = () => {
@@ -426,7 +422,6 @@ const MonitLogViewport = memo(function MonitLogViewport({
     if (element) element.scrollTop = element.scrollHeight;
   };
 
-  // 라이브 출력을 따라가는 중이면 새 줄이 그려진 직후 바닥에 고정한다.
   useLayoutEffect(() => {
     const element = parentRef.current;
 
@@ -475,7 +470,6 @@ const MonitLogViewport = memo(function MonitLogViewport({
               : "No lines match the current filters."}
           </div>
         ) : (
-          // 미러는 MIRROR_CAP 줄로 제한된다. 화면 밖 줄은 content-visibility 로 렌더링을 건너뛴다.
           <div className="w-full">
             {visible.map((item) => (
               <div
@@ -513,13 +507,10 @@ export function MonitConsole({
   const [staleAt, setStaleAt] = useState(0);
 
   const query = useQuery({
-    // 안정된 queryKey — 커서를 key 에 실으면 커서가 바뀔 때마다 즉시 refetch 되어
-    // 1초 간격이 붕괴한다. 커서는 미러가 들고 있다.
     queryKey: ["Monit", "monitLogs"],
     queryFn: () => mirror.poll(),
     refetchInterval: POLL_INTERVAL_MS,
     retry: false,
-    // 스냅샷은 미러가 새로 만들므로 4,000줄을 매 폴마다 깊게 비교할 필요가 없다.
     structuralSharing: false,
   });
 
@@ -529,7 +520,6 @@ export function MonitConsole({
   const processStartedAt = snapshot?.processStartedAt;
   const lastUpdated = query.dataUpdatedAt;
 
-  // stale 판정 — 2초 주기 interval 대신 마지막 갱신 시각 기준으로 단발 timeout 만 예약한다.
   useEffect(() => {
     if (lastUpdated <= 0) return;
 

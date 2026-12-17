@@ -415,9 +415,7 @@ function readAppendedText(file, state) {
     if (fd !== undefined) {
       try {
         fs.closeSync(fd);
-      } catch {
-        // ignore close error
-      }
+      } catch {}
     }
   }
   state.offset += bytesRead;

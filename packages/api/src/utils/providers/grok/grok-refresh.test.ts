@@ -252,7 +252,6 @@ describe("GrokRefresher port", () => {
     expect(bodies).toHaveLength(1);
 
     coordinator.forget(5);
-    // After forget, passing the old snapshot does not reuse the forgotten latest credentials.
     await coordinator.refreshAfterUnauthorized({ tokenId: 5, credentials: credentials() });
     expect(bodies).toHaveLength(2);
   });

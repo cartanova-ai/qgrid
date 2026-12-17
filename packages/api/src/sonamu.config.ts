@@ -259,7 +259,6 @@ export default defineConfig({
           log.warn(`antigravity dispatcher failed: ${e instanceof Error ? e.message : String(e)}`);
         }
 
-        // Start LISTEN + single initial reconcile once all dispatchers are attached.
         const started = await subscriber.start();
 
         subscriber.tokenChangeHandler = () => {

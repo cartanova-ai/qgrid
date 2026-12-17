@@ -124,7 +124,6 @@ async function* guardStream<T>(
     rejectInterrupt = reject;
   });
 
-  // Prevent unhandledRejection if the timer or abort fires after the consumer exits.
   interrupt.catch(() => undefined);
 
   const onAbort = () => {

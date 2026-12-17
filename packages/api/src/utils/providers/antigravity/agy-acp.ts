@@ -339,9 +339,7 @@ export class AgyAcpConnection {
 
         try {
           child.kill("SIGKILL");
-        } catch {
-          // 프로세스가 이미 종료됐다.
-        }
+        } catch {}
       }, ACP_SIGKILL_GRACE_MS);
       this.killTimer.unref();
     }

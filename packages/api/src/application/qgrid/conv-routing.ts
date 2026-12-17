@@ -19,7 +19,6 @@ import {
 import { type QgridThreadCoord, type QueryInput, type QgridToolResultInput } from "./qgrid.types";
 
 function parseHistoryJson(rawHistory: string): Array<JsonValue> {
-  // JSON.parse without a reviver yields only JsonValue members.
   const parsed: JsonValue = JSON.parse(rawHistory);
 
   if (!Array.isArray(parsed)) {
@@ -101,7 +100,6 @@ export function decideConvRouting(
         cacheKey = coord.threadId;
         directCoordEligible = true;
       } else if (input.tools?.length) {
-        // Tool loops follow up on the same conversation even without a caller sessionKey.
         cacheKey = createHash("sha256")
           .update(`${modelNamespace}\0toolrun\0${randomUUID()}`)
           .digest("hex");

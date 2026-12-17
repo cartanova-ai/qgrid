@@ -1058,7 +1058,6 @@ class RequestLogModelClass extends BaseModelClass<
     };
   }
 
-  /** Batched per-token total cost for the dashboard cards (replaces N separate totalCost queries). */
   async totalCostByToken(): Promise<
     Record<string, { usd: number; unknownImageCostCount: number; unknownCostCount: number }>
   > {

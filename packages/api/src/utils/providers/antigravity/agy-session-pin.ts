@@ -210,7 +210,6 @@ export function checkResume(session: PinnedSession, turn: PinnedTurn): ResumeChe
 
   if (next !== end) return { rejection: "unexpected_items" };
 
-  // 이미 검증한 prefix 해시 상태를 이어 tail 만 추가로 해시한다(전체 history 재해시 없음).
   updateHistoryHash(hash, turn.history, session.historyLength, end);
 
   return { rejection: null, historyDigest: hash.digest("hex") };

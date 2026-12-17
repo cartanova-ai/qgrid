@@ -290,6 +290,24 @@ export class OpenAITokenPool {
     return { tokenId: selected, metadata };
   }
 
+  private hasOnlyCredentialMetadataChange(
+    old: TokenMetadata,
+    name: string,
+    credentials: OpenAICredentials,
+    quotaThreshold: number | null | undefined,
+    weight: number,
+    active: boolean,
+  ): boolean {
+    return (
+      old.name === name &&
+      old.weight === weight &&
+      old.active === active &&
+      (old.quotaThreshold ?? null) === (quotaThreshold ?? null) &&
+      old.credentials.accessToken === credentials.accessToken &&
+      old.credentials.accountId === credentials.accountId
+    );
+  }
+
   setToken(
     id: number,
     name: string,
@@ -300,18 +318,9 @@ export class OpenAITokenPool {
   ): void {
     const old = this.tokenMetadata.get(id);
 
-    // The periodic reconcile and post-refresh DB NOTIFY echo re-send tokens whose active
-    // accessToken/accountId have not changed. Update stored credentials metadata (e.g. rotated
-    // refreshToken/accessTokenExpiresAt) in place without bumping generation or tearing down live
-    // WebSockets and quota caches.
     if (
       old &&
-      old.name === name &&
-      old.weight === weight &&
-      old.active === active &&
-      (old.quotaThreshold ?? null) === (quotaThreshold ?? null) &&
-      old.credentials.accessToken === credentials.accessToken &&
-      old.credentials.accountId === credentials.accountId
+      this.hasOnlyCredentialMetadataChange(old, name, credentials, quotaThreshold, weight, active)
     ) {
       old.credentials = credentials;
 
@@ -360,8 +369,6 @@ export class OpenAITokenPool {
     )
       return cached;
 
-    // TTL 만료 시 조회를 공유한다. 공유 요청은 호출자 signal과 분리해 한 요청의 중단이
-    // 동시 대기 중인 다른 요청의 quota 조회를 끊지 않도록 하고, 개별 호출자만 signal로 레이스한다.
     const pending = this.pendingRateLimits.get(tokenId);
 
     if (pending?.token === token && pending.generation === generation) {

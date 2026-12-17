@@ -338,7 +338,6 @@ function socketRecords(socket: OpenAIWebSocketLike, signal: AbortSignal) {
     let parsed: JsonValue;
 
     try {
-      // JSON.parse without a reviver yields only JSON values.
       parsed = JSON.parse(rawDataText(data));
     } catch {
       push({ kind: "error", error: new OpenAIProtocolError("realtime socket sent invalid JSON") });

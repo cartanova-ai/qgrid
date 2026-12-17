@@ -311,7 +311,6 @@ const LeaseBarRows = memo(function LeaseBarRows({
         const totalScale = maxRowCost > 0 ? maxRowCost : 1;
         const usableWidth = Math.max(1, chartWidth - 2);
 
-        // Compute pixel rectangles for each segment along the 0..maxRowCost axis
         const segmentRects: Array<{
           seg: BarSegment;
           x: number;
@@ -357,7 +356,6 @@ const LeaseBarRows = memo(function LeaseBarRows({
               ref={rowIndex === 0 ? setTrackEl : undefined}
               className="relative h-full flex items-center"
             >
-              {/* Vertical hairline gridlines at 0%, 50%, 100% */}
               <div
                 className="pointer-events-none absolute inset-y-0 left-0 w-px bg-sand-200"
                 aria-hidden="true"
@@ -446,7 +444,6 @@ const LeaseBarRows = memo(function LeaseBarRows({
         );
       })}
 
-      {/* X-axis tick row aligned directly under bar tracks */}
       <div className="grid grid-cols-[6.5rem_minmax(0,1fr)_4.75rem] items-center gap-3 pt-1">
         <span />
         <div className="flex items-center justify-between text-[11px] tabular-nums text-sand-400">
@@ -460,7 +457,6 @@ const LeaseBarRows = memo(function LeaseBarRows({
   );
 });
 
-// hover·리사이즈 상태를 차트 영역 안에 가둬 마우스 이동이 상위 패널과 대여 이력 표를 다시 그리지 않게 한다.
 function LeaseBreakdownChart({
   barRows,
   legendItems,
@@ -535,7 +531,6 @@ function LeaseBreakdownChart({
           </div>
         </div>
 
-        {/* Legend: swatches carry data color, text stays neutral ink */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           {legendItems.map((item) => (
             <div key={item.key} className="inline-flex items-center gap-1.5 text-xs text-sand-700">
@@ -550,7 +545,6 @@ function LeaseBreakdownChart({
         </div>
       </div>
 
-      {/* Interactive readout — fixed min-height prevents layout shift */}
       <div className="min-h-[18px] text-xs text-sand-500 tabular-nums">
         {hovered ? (
           <span className="text-sand-800">
@@ -594,7 +588,6 @@ export function TokenLeasePanel({ search, onSearchChange }: TokenLeasePanelProps
 
   const queryClient = useQueryClient();
 
-  // 진행 중 세션이 있을 때는 30초마다 자동으로 최신 사용량을 반영한다(백그라운드 탭에서는 TanStack Query 가 자동 정지).
   const summaryQuery = useQuery({
     ...TokenLeaseService.getTokenLeaseSummaryQueryOptions({ days }),
     refetchInterval: (query) => ((query.state.data?.activeLeaseCount ?? 0) > 0 ? 30_000 : false),

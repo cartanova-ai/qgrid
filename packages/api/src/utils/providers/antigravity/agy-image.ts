@@ -56,7 +56,6 @@ function trackImageCleanup(task: Promise<void>): void {
   });
 }
 
-/** 진행 중인 비동기 세션 종료·임시 디렉토리 정리가 끝날 때까지 기다린다(정상 종료용). */
 export async function drainPendingImageCleanups(): Promise<void> {
   while (pendingImageCleanups.size > 0) {
     await Promise.allSettled(pendingImageCleanups);
@@ -171,7 +170,6 @@ async function closeImageSessionAndClean(
   refsDir: string | null,
 ): Promise<void> {
   // brain 디렉토리는 세션을 닫은 뒤에 지운다. 닫기 전에 지우면 agy 가 세션 파일을 다시 쓸 수 있다.
-  // 닫기 응답이 오면 타임아웃 타이머가 즉시 해제되고, 응답이 없어도 상한 뒤 정리를 진행한다.
   const closeThenCleanBrain = connection
     .request("session/close", { sessionId }, { timeoutMs: SESSION_CLOSE_WAIT_MS, unref: true })
     .catch((cause: unknown) => {
@@ -500,9 +498,7 @@ async function readGeneratedImage(home: string, sessionId: string): Promise<AgyI
     for (const entry of entries) {
       if (entry.isFile() && IMAGE_FILE.test(entry.name)) files.push(entry.name);
     }
-  } catch {
-    // 디렉토리가 없거나 읽을 수 없으면 files 는 비어 있다.
-  }
+  } catch {}
 
   if (files.length !== 1) {
     throw new AgyImageTurnError(

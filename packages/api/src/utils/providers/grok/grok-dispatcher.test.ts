@@ -510,14 +510,12 @@ describe("GrokDispatcher selection", () => {
     first.release();
     h.events.length = 0;
 
-    // After 61 s, chat refreshes /billing only; /settings and /user stay warm for 5 min.
     h.clock.now += 61_000;
     const second = await h.dispatcher.selectToken("chat");
     second.release();
     expect(h.events.map((e) => e.split(" ")[0])).toEqual(["/billing"]);
     h.events.length = 0;
 
-    // After 5 min total, /settings and /user refresh too.
     h.clock.now += 240_000;
     const third = await h.dispatcher.selectToken("chat");
     third.release();
@@ -710,7 +708,6 @@ describe("GrokDispatcher chat", () => {
     const startedAt = h.clock.now;
     const error = await h.dispatcher.generate(request()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(GrokRateLimitedError);
-    // 120 s cooldown exceeds the 30 s wait cap, so waiting cannot succeed; fail immediately.
     expect((error as GrokRateLimitedError).retryAfterSec).toBe(120);
     expect(h.clock.now - startedAt).toBe(0);
   });

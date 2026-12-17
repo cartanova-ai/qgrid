@@ -170,9 +170,7 @@ function terminateChildProcess(child: ChildProcess): void {
   const killTimer = setTimeout(() => {
     try {
       child.kill("SIGKILL");
-    } catch {
-      // already exited
-    }
+    } catch {}
   }, SIGKILL_ESCALATION_MS);
 
   killTimer.unref?.();

@@ -231,9 +231,7 @@ program
         console.error(`Stop that process or choose a port explicitly with --port.`);
         process.exit(1);
       }
-    } catch {
-      // 포트 바인딩 불가(권한 등) 시 Fastify 기동 에러에 위임
-    }
+    } catch {}
 
     const missingDepsPromise = findMissingRuntimeCliDependenciesAsync(process.env);
 

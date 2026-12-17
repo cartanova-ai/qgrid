@@ -186,7 +186,6 @@ function parseEnvelope(
       );
     }
 
-    // JSON.parse without a reviver yields only JSON values.
     try {
       value = JSON.parse(text);
     } catch (error) {

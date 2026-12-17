@@ -605,7 +605,6 @@ export function buildAndValidateStrictOutputSchema(
 ): JsonValue | undefined {
   if (input.jsonSchema === undefined && !input.tools?.length) return undefined;
 
-  // Fast-path cache lookup for jsonSchema-only direct calls before parsing and strictifying.
   if (
     !isColdSpawnProvider(provider) &&
     !input.tools?.length &&

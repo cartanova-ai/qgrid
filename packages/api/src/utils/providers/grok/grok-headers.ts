@@ -107,7 +107,6 @@ export function buildGrokChatHeaders(options: GrokChatHeaderOptions) {
   if (options.traceparent !== undefined && !TRACEPARENT_PATTERN.test(traceparent))
     throw new TypeError("traceparent must be a W3C 00-<32hex>-<16hex>-01 value");
 
-  // Plain object property order matches the wire order of the golden capture.
   const headers: Record<string, string> = {};
 
   headers["content-type"] = "application/json";
