@@ -304,6 +304,9 @@ importers:
       sonamu:
         specifier: ^0.13.6
         version: 0.13.6(7d89384a3fd71910df9c1260f431708e)
+      undici:
+        specifier: ^7.30.1
+        version: 7.30.1
       ws:
         specifier: 8.20.0
         version: 8.20.0
@@ -419,6 +422,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 7.1.0-dev.20260831.1
+      undici:
+        specifier: ^7.30.1
+        version: 7.30.1
       ws:
         specifier: 8.20.0
         version: 8.20.0

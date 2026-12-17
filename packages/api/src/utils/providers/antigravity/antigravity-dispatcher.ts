@@ -39,6 +39,7 @@ import {
   type AgyImageResult,
   AgyImageTurnError,
   agyImagePool,
+  drainPendingImageCleanups,
   runAgyImageTurn,
 } from "./agy-image";
 import {
@@ -61,6 +62,9 @@ const logger = getLogger(["qgrid", "antigravity-dispatcher"]);
 // 드물어 60초면 충분하고, quota 는 다른 provider 와 같은 60초 창이다. 대시보드 status 카드의 서버 HOME
 // CLI 확인도 같은 간격으로 캐시한다.
 const REFRESH_INTERVAL_MS = 60_000;
+
+// 다계정 주기 프로브가 동시에 `agy -p /usage` 를 띄우지 않도록 갱신 창의 절반 안에 고르게 분산한다.
+const REFRESH_STAGGER_WINDOW_MS = Math.floor(REFRESH_INTERVAL_MS / 2);
 
 // 계정 HOME 의 agy 대화 기록·로그 정리(agy-housekeeping.ts) 간격. 첫 정리는 부팅 warm-up 뒤로 미룬다.
 const HOUSEKEEPING_INTERVAL_MS = 30 * 60_000;
@@ -89,6 +93,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   private readonly cliChecks = new Map<string, { result: AgyCliCheck; checkedAt: number }>();
   private readonly cliCheckRuns = new Map<string, Promise<AgyCliCheck>>();
   private readonly warming = new Set<string>();
+  private readonly refreshStaggerTimers = new Set<NodeJS.Timeout>();
   private refreshTimer: NodeJS.Timeout | null = null;
   private housekeepingTimer: NodeJS.Timeout | null = null;
 
@@ -131,8 +136,9 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     });
 
     if (this.refreshTimer) clearInterval(this.refreshTimer);
+    this.clearRefreshStaggerTimers();
     this.refreshTimer = setInterval(() => {
-      for (const account of this.pool.values()) void this.refreshAccount(account);
+      this.schedulePeriodicRefreshes();
     }, REFRESH_INTERVAL_MS);
     this.refreshTimer.unref();
     this.scheduleHousekeeping(HOUSEKEEPING_FIRST_DELAY_MS);
@@ -142,13 +148,17 @@ export class AntigravityDispatcher implements ProviderDispatcher {
   async stop(): Promise<void> {
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
+    this.clearRefreshStaggerTimers();
 
     if (this.housekeepingTimer) clearTimeout(this.housekeepingTimer);
     this.housekeepingTimer = null;
 
     for (const id of this.pool.keys()) this.weightedSelector.removeToken(id);
     this.pool.clear();
+    this.cliChecks.clear();
+    this.cliCheckRuns.clear();
     this.weightedSelector.resetScores();
+    await drainPendingImageCleanups();
     agyAcpPool.releaseAll();
     agyImagePool.releaseAll();
   }
@@ -182,7 +192,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
 
   /**
    * 첫 요청이 기다리지 않도록 상주 프로세스를 미리 띄우고 CLI·quota 를 바로 확인한다. 이미 떠 있는 HOME 이면
-   * 빈 세션 하나를 열었다 닫는 비용뿐이다.
+   * 빈 세션 하나를 열었다 닫는 비용뿐이다. 주기 reconcile 에서 바뀐 필드가 없는 계정은 건너뛴다.
    */
   onTokenUpserted(row: AntigravityRegistration): void {
     let home: string;
@@ -196,9 +206,18 @@ export class AntigravityDispatcher implements ProviderDispatcher {
       return;
     }
 
+    const existing = this.pool.get(row.id);
+
+    if (existing && isSameAccount(existing, row, home)) return;
+
     const account = { ...row, home };
     this.pool.set(row.id, account);
     this.weightedSelector.setToken(row.id, row.weight);
+
+    if (existing && existing.home !== home) {
+      this.cleanupUnusedHome(existing.home);
+    }
+
     this.warmAccount(account);
     void this.refreshAccount(account);
   }
@@ -208,9 +227,7 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     this.pool.delete(id);
     this.weightedSelector.removeToken(id);
 
-    if (account && ![...this.pool.values()].some((other) => other.home === account.home)) {
-      this.releaseHome(account.home);
-    }
+    if (account) this.cleanupUnusedHome(account.home);
   }
 
   /**
@@ -500,7 +517,9 @@ export class AntigravityDispatcher implements ProviderDispatcher {
 
     const checking = checkAgyCli({ home })
       .then((result) => {
-        this.cliChecks.set(home, { result, checkedAt: Date.now() });
+        if (home === processHome() || this.hasHomeInPool(home)) {
+          this.cliChecks.set(home, { result, checkedAt: Date.now() });
+        }
 
         return result;
       })
@@ -509,6 +528,60 @@ export class AntigravityDispatcher implements ProviderDispatcher {
     this.cliCheckRuns.set(home, checking);
 
     return checking;
+  }
+
+  private hasHomeInPool(home: string): boolean {
+    for (const account of this.pool.values()) {
+      if (account.home === home) return true;
+    }
+
+    return false;
+  }
+
+  private cleanupUnusedHome(home: string): void {
+    if (this.hasHomeInPool(home)) return;
+
+    this.releaseHome(home);
+
+    if (home !== processHome()) {
+      this.cliChecks.delete(home);
+      this.cliCheckRuns.delete(home);
+    }
+  }
+
+  private clearRefreshStaggerTimers(): void {
+    for (const timer of this.refreshStaggerTimers) clearTimeout(timer);
+    this.refreshStaggerTimers.clear();
+  }
+
+  private schedulePeriodicRefreshes(): void {
+    this.clearRefreshStaggerTimers();
+    const accounts = [...this.pool.values()];
+
+    if (accounts.length === 0) return;
+
+    for (let index = 0; index < accounts.length; index++) {
+      const account = accounts[index]!;
+
+      const delayMs =
+        index === 0 ? 0 : Math.floor((index * REFRESH_STAGGER_WINDOW_MS) / accounts.length);
+
+      if (delayMs === 0) {
+        void this.refreshAccount(account);
+        continue;
+      }
+
+      const timer = setTimeout(() => {
+        this.refreshStaggerTimers.delete(timer);
+
+        if (this.pool.get(account.id) === account) {
+          void this.refreshAccount(account);
+        }
+      }, delayMs);
+
+      timer.unref();
+      this.refreshStaggerTimers.add(timer);
+    }
   }
 
   private async refreshAccount(account: PooledAccount): Promise<void> {
@@ -593,6 +666,30 @@ function describeVerdict(verdict: AdmissionVerdict): string {
   if (verdict.kind === "over_threshold") return "over quota threshold";
 
   return "eligible";
+}
+
+function isSameAccount(
+  existing: PooledAccount,
+  row: AntigravityRegistration,
+  home: string,
+): boolean {
+  return (
+    existing.name === row.name &&
+    existing.home === home &&
+    existing.quotaThreshold === row.quotaThreshold &&
+    existing.weight === row.weight &&
+    sameAntigravityCredentials(existing.credentials, row.credentials)
+  );
+}
+
+function sameAntigravityCredentials(a: AntigravityCredentials, b: AntigravityCredentials): boolean {
+  if (a.authSource !== b.authSource) return false;
+
+  if (a.authSource === "agy-home" && b.authSource === "agy-home") {
+    return a.slot === b.slot;
+  }
+
+  return true;
 }
 
 function processHome(): string {

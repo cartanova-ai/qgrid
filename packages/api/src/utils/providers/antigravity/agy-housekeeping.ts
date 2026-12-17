@@ -9,13 +9,13 @@
  *    워크스페이스 필터가 없어 운영자의 개인 대화까지 지우므로 건드리지 않는다.
  */
 import { execFile as nodeExecFile } from "node:child_process";
-import { lstatSync, readdirSync, readlinkSync, unlinkSync } from "node:fs";
+import { lstat, readdir, readlink, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import { getLogger } from "@logtape/logtape";
 
 import { type AntigravityCredentials } from "../../../application/token/token.types";
-import { agyChildEnv, ensureAntigravityCwd } from "./agy-cli";
+import { agyChildEnv, ensureAntigravityCwdAsync } from "./agy-cli";
 import { ANTIGRAVITY_AGY_COMMAND } from "./antigravity-constants";
 import { resolveAntigravityHome } from "./antigravity-home";
 
@@ -66,12 +66,21 @@ export async function housekeepAgyAccount(
   return pruneLogs(path.join(home, ".gemini", "antigravity-cli"), deps.now ?? Date.now());
 }
 
-function cleanConversations(
+async function cleanConversations(
   home: string,
   env: NodeJS.ProcessEnv,
   deps: AgyHousekeepingDeps,
 ): Promise<void> {
   const execFile = deps.execFile ?? nodeExecFile;
+  let cwd: string;
+
+  try {
+    cwd = await ensureAntigravityCwdAsync(deps.cwd);
+  } catch (cause: unknown) {
+    logger.warn(`agy conversations clean failed for ${home}: ${errorMessage(cause)}`);
+
+    return;
+  }
 
   return new Promise((resolve) => {
     try {
@@ -79,7 +88,7 @@ function cleanConversations(
         deps.command ?? ANTIGRAVITY_AGY_COMMAND,
         ["conversations", "clean", "--older-than", AGY_CONVERSATION_MAX_AGE, "--yes"],
         {
-          cwd: ensureAntigravityCwd(deps.cwd),
+          cwd,
           env: agyChildEnv(env, home),
           timeout: CLEAN_TIMEOUT_MS,
           encoding: "utf8",
@@ -104,12 +113,12 @@ function cleanConversations(
 }
 
 /** `cli.log` 심볼릭 링크가 가리키는 최신 로그는 agy 가 쓰고 있을 수 있어 남긴다. */
-function pruneLogs(cliDir: string, now: number): Array<string> {
+async function pruneLogs(cliDir: string, now: number): Promise<Array<string>> {
   const logDir = path.join(cliDir, "log");
   let current: string | undefined;
 
   try {
-    current = path.resolve(cliDir, readlinkSync(path.join(cliDir, "cli.log")));
+    current = path.resolve(cliDir, await readlink(path.join(cliDir, "cli.log")));
   } catch {
     // 링크가 없으면 지킬 파일도 없다.
   }
@@ -117,7 +126,7 @@ function pruneLogs(cliDir: string, now: number): Array<string> {
   let entries: Array<string>;
 
   try {
-    entries = readdirSync(logDir);
+    entries = await readdir(logDir);
   } catch {
     return [];
   }
@@ -132,10 +141,10 @@ function pruneLogs(cliDir: string, now: number): Array<string> {
     if (file === current) continue;
 
     try {
-      const stat = lstatSync(file);
+      const stat = await lstat(file);
 
       if (!stat.isFile() || now - stat.mtimeMs < AGY_LOG_MAX_AGE_MS) continue;
-      unlinkSync(file);
+      await unlink(file);
       removed.push(entry);
     } catch (cause: unknown) {
       logger.debug(`could not remove agy log ${file}: ${errorMessage(cause)}`);

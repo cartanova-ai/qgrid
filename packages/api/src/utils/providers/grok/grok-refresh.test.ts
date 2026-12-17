@@ -236,4 +236,24 @@ describe("GrokRefresher port", () => {
       await coordinator.refreshAfterUnauthorized({ tokenId: 4, credentials: fresh }),
     ).toEqual({ status: "reauth_required", reason: "invalid_grant" });
   });
+
+  it("forget(tokenId) clears cached credentials and schedule for removed tokens", async () => {
+    let seq = 0;
+    const { fetch, bodies } = tokenFetch(() =>
+      json(200, { access_token: accessToken(`new-${++seq}`), expires_in: 21_600 }),
+    );
+    const coordinator = new GrokRefreshCoordinator({
+      fetch,
+      now: () => NOW,
+      persist: async () => undefined,
+    });
+
+    await coordinator.refreshAfterUnauthorized({ tokenId: 5, credentials: credentials() });
+    expect(bodies).toHaveLength(1);
+
+    coordinator.forget(5);
+    // After forget, passing the old snapshot does not reuse the forgotten latest credentials.
+    await coordinator.refreshAfterUnauthorized({ tokenId: 5, credentials: credentials() });
+    expect(bodies).toHaveLength(2);
+  });
 });

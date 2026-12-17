@@ -19,7 +19,11 @@ import {
 import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin";
 import { assertSupportedOneMillionSuffix, canonicalAnthropicModel } from "./anthropic-constants";
 import { invalidateAnthropicQuotaUsage, readAnthropicQuotaUsage } from "./anthropic-quota";
-import { assertAnthropicThinkingRuntime, resolveAnthropicThinking } from "./anthropic-thinking";
+import {
+  assertAnthropicThinkingRuntime,
+  prewarmAnthropicThinkingRuntime,
+  resolveAnthropicThinking,
+} from "./anthropic-thinking";
 import { makeAnthropicWorkerId, runClaudeSession } from "./claude-session";
 
 const logger = getLogger(["qgrid", "anthropic-dispatcher"]);
@@ -40,6 +44,7 @@ export class AnthropicDispatcher implements ProviderDispatcher {
   inFlight = 0;
 
   async start(): Promise<void> {
+    void prewarmAnthropicThinkingRuntime();
     // NOTIFY는 기존 토큰을 재전송하지 않으므로 시작 시 DB에서 읽는다.
     const tokens = await TokenModel.findActiveByProvider("A", "anthropic");
     tokens.forEach((t) => {
@@ -276,7 +281,8 @@ export class AnthropicDispatcher implements ProviderDispatcher {
       req.onProgress?.({ tokenName: token.name, model });
 
       // 만료 직전에 갱신하되 실패하면 기존 토큰으로 진행한다.
-      let accessToken = token.credentials.accessToken;
+      const previousAccessToken = token.credentials.accessToken;
+      let accessToken = previousAccessToken;
       const expiresAt = getExpiresAt(token.credentials);
 
       if (
@@ -293,6 +299,12 @@ export class AnthropicDispatcher implements ProviderDispatcher {
             name: token.name,
             credentials: token.credentials,
           });
+
+          const pooled = this.tokenPool.get(token.id);
+
+          if (pooled && pooled.credentials.accessToken !== accessToken) {
+            pooled.credentials = { ...pooled.credentials, accessToken };
+          }
         } catch (e) {
           logger.warn(
             `refresh failed for ${token.name}: ${e instanceof Error ? e.message : String(e)}`,
@@ -321,9 +333,9 @@ export class AnthropicDispatcher implements ProviderDispatcher {
       );
 
       if (session.quotaExhausted) {
-        invalidateAnthropicQuotaUsage(token.credentials.accessToken);
+        invalidateAnthropicQuotaUsage(previousAccessToken);
 
-        if (accessToken !== token.credentials.accessToken) {
+        if (accessToken !== previousAccessToken) {
           invalidateAnthropicQuotaUsage(accessToken);
         }
 

@@ -4,6 +4,7 @@ import { type ClientRequest } from "node:http";
 import WsClient, { type ClientOptions, type RawData } from "ws";
 import { z } from "zod";
 
+import { providerFetch } from "../common/http-client";
 import {
   buildCodexIdentityHeaders,
   buildOpenAIResponsesRequest,
@@ -75,6 +76,7 @@ type SocketRecord =
   | { kind: "rejected"; status?: number };
 
 const MAX_BUFFERED_SOCKET_RECORDS = 1600;
+const AFFINITY_IDLE_TTL_MS = 5 * 60_000;
 
 function websocketUrl(url: string): string {
   let parsed: URL;
@@ -91,27 +93,48 @@ function websocketUrl(url: string): string {
 }
 
 function rawDataText(data: RawData): string {
-  if (Array.isArray(data)) return Buffer.concat(data).toString();
+  if (Buffer.isBuffer(data)) return data.toString("utf8");
 
-  if (data instanceof ArrayBuffer) return Buffer.from(new Uint8Array(data)).toString();
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
 
-  return Buffer.from(data).toString();
+  return Buffer.from(data).toString("utf8");
 }
 
-function socketEvents(socket: OpenAIWebSocketLike, signal?: AbortSignal) {
+function socketEvents(socket: OpenAIWebSocketLike, initialSignal?: AbortSignal) {
   const records: SocketRecord[] = [];
+  let recordHead = 0;
   const waiters: Array<(record: SocketRecord) => void> = [];
   let active = true;
+  let boundSignal: AbortSignal | undefined;
+
+  const bufferedCount = () => records.length - recordHead;
+
+  const dequeueRecord = (): SocketRecord | undefined => {
+    if (recordHead >= records.length) return undefined;
+    const item = records[recordHead]!;
+    recordHead += 1;
+
+    if (recordHead === records.length) {
+      records.length = 0;
+      recordHead = 0;
+    } else if (recordHead >= 64 && recordHead * 2 >= records.length) {
+      records.splice(0, recordHead);
+      recordHead = 0;
+    }
+
+    return item;
+  };
 
   const push = (record: SocketRecord) => {
     if (!active) return;
     const waiter = waiters.shift();
 
     if (waiter) waiter(record);
-    else if (records.length < MAX_BUFFERED_SOCKET_RECORDS) records.push(record);
+    else if (bufferedCount() < MAX_BUFFERED_SOCKET_RECORDS) records.push(record);
     else {
       active = false;
       records.length = 0;
+      recordHead = 0;
       socket.terminate();
 
       const overflow = {
@@ -148,19 +171,42 @@ function socketEvents(socket: OpenAIWebSocketLike, signal?: AbortSignal) {
 
   const onAbort = () => {
     socket.terminate();
-    push({ kind: "error", error: abortError(signal) });
+    push({ kind: "error", error: abortError(boundSignal) });
   };
 
-  signal?.addEventListener("abort", onAbort, { once: true });
+  const attachAbort = (signal?: AbortSignal) => {
+    boundSignal?.removeEventListener("abort", onAbort);
+    boundSignal = signal;
+
+    if (!signal) return;
+
+    if (signal.aborted) {
+      onAbort();
+
+      return;
+    }
+
+    signal.addEventListener("abort", onAbort, { once: true });
+  };
+
+  const detachAbort = () => {
+    boundSignal?.removeEventListener("abort", onAbort);
+    boundSignal = undefined;
+  };
+
+  attachAbort(initialSignal);
 
   return {
-    next: () =>
-      records.length
-        ? Promise.resolve(records.shift()!)
-        : new Promise<SocketRecord>((resolve) => waiters.push(resolve)),
+    next: () => {
+      const nextRecord = dequeueRecord();
+
+      return nextRecord
+        ? Promise.resolve(nextRecord)
+        : new Promise<SocketRecord>((resolve) => waiters.push(resolve));
+    },
     cleanup: () => {
       active = false;
-      signal?.removeEventListener("abort", onAbort);
+      detachAbort();
       socket.off("open", onOpen);
       socket.off("message", onMessage);
       socket.off("close", onClose);
@@ -168,6 +214,7 @@ function socketEvents(socket: OpenAIWebSocketLike, signal?: AbortSignal) {
       // 다음 tick에 error를 emit하므로, 떼어 두면 Unhandled 'error'로 프로세스가 죽는다.
       socket.off("unexpected-response", onUnexpectedResponse);
       records.length = 0;
+      recordHead = 0;
 
       const closed = {
         kind: "error" as const,
@@ -176,7 +223,8 @@ function socketEvents(socket: OpenAIWebSocketLike, signal?: AbortSignal) {
 
       waiters.splice(0).forEach((waiter) => waiter(closed));
     },
-    detachAbort: () => signal?.removeEventListener("abort", onAbort),
+    attachAbort,
+    detachAbort,
   };
 }
 
@@ -184,31 +232,6 @@ function abortError(signal?: AbortSignal): Error {
   return signal?.reason instanceof Error
     ? signal.reason
     : new DOMException("Aborted", "AbortError");
-}
-
-async function nextPooledRecord(
-  events: ReturnType<typeof socketEvents>,
-  socket: OpenAIWebSocketLike,
-  signal?: AbortSignal,
-): Promise<SocketRecord> {
-  if (!signal) return events.next();
-
-  if (signal.aborted) throw abortError(signal);
-
-  return new Promise<SocketRecord>((resolve, reject) => {
-    const onAbort = () => {
-      socket.terminate();
-      reject(abortError(signal));
-    };
-
-    signal.addEventListener("abort", onAbort, { once: true });
-    void events
-      .next()
-      .then(resolve, reject)
-      .finally(() => {
-        signal.removeEventListener("abort", onAbort);
-      });
-  });
 }
 
 function cacheAffinityUuid(key: string): string {
@@ -222,6 +245,7 @@ function cacheAffinityUuid(key: string): string {
 type AffinityConnection = {
   socket: OpenAIWebSocketLike;
   events: ReturnType<typeof socketEvents>;
+  lastUsedAt: number;
   closed?: boolean;
 };
 
@@ -249,8 +273,23 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
     this.busyAffinities.clear();
   }
 
+  private pruneExpiredIdleConnections(now: number): void {
+    for (const [key, entry] of this.affinityConnections) {
+      if (this.busyAffinities.has(key)) continue;
+
+      if (entry.closed || now - entry.lastUsedAt >= AFFINITY_IDLE_TTL_MS) {
+        this.affinityConnections.delete(key);
+        entry.events.cleanup();
+
+        if (!entry.closed) entry.socket.close(1000, "affinity idle expired");
+      }
+    }
+  }
+
   // 유휴 연결만 축출한다. 전부 사용 중이면 false를 반환해 일회성 소켓으로 처리한다.
   rememberAffinityConnection(threadId: string, connection: AffinityConnection): boolean {
+    this.pruneExpiredIdleConnections(Date.now());
+
     if (
       !this.affinityConnections.has(threadId) &&
       this.affinityConnections.size >= OpenAIWebSocketTransport.MAX_AFFINITY_CONNECTIONS
@@ -266,6 +305,7 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
       this.affinityConnections.delete(idleKey);
     }
 
+    this.affinityConnections.delete(threadId);
     this.affinityConnections.set(threadId, connection);
 
     // 유휴 상태에서 backend 가 끊은 소켓을 다음 요청이 집어들지 않도록 캐시에서 제거한다.
@@ -290,6 +330,8 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
 
     while (true) {
       if (request.signal?.aborted) throw abortError(request.signal);
+      const now = Date.now();
+      this.pruneExpiredIdleConnections(now);
       const hasAffinity = request.body.prompt_cache_key !== undefined;
       const retainConnection = hasAffinity && !this.busyAffinities.has(request.threadId);
 
@@ -302,6 +344,13 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
       }
 
       const cached = entry?.closed ? undefined : entry;
+
+      if (cached) {
+        cached.lastUsedAt = now;
+        this.affinityConnections.delete(request.threadId);
+        this.affinityConnections.set(request.threadId, cached);
+      }
+
       let retained = retainConnection;
 
       const socket =
@@ -318,6 +367,8 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
         });
 
       const events = cached?.events ?? socketEvents(socket, request.signal);
+
+      if (cached) events.attachAbort(request.signal);
       let completed = false;
 
       try {
@@ -351,7 +402,11 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
           }
 
           if (retainConnection) {
-            retained = this.rememberAffinityConnection(request.threadId, { socket, events });
+            retained = this.rememberAffinityConnection(request.threadId, {
+              socket,
+              events,
+              lastUsedAt: Date.now(),
+            });
           }
         }
 
@@ -362,9 +417,7 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
         });
 
         while (true) {
-          const record = cached
-            ? await nextPooledRecord(events, socket, request.signal)
-            : await events.next();
+          const record = await events.next();
 
           if (record.kind === "message") {
             if (record.isBinary) {
@@ -387,8 +440,15 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
             if (event.type === "completed") {
               completed = true;
 
-              if (retained) events.detachAbort();
-              else socket.close(1000, "response completed");
+              if (retained) {
+                events.detachAbort();
+                const current = this.affinityConnections.get(request.threadId);
+
+                if (current) current.lastUsedAt = Date.now();
+              } else {
+                socket.close(1000, "response completed");
+              }
+
               yield event;
 
               return;
@@ -478,12 +538,13 @@ export class OpenAIHttpsTransport implements OpenAIResponsesTransport {
 
   constructor(options: OpenAIHttpsTransportOptions) {
     this.credentials = options.credentials;
-    this.fetchImpl = options.fetch ?? fetch;
+    this.fetchImpl = options.fetch ?? providerFetch;
     this.refreshCredentials = options.refreshCredentials;
   }
 
   async *stream(request: OpenAITransportRequest): AsyncGenerator<OpenAINormalizedEvent> {
     let refreshed = false;
+    const serializedBody = JSON.stringify(request.body);
 
     while (true) {
       const response = await this.fetchImpl(CHATGPT_CODEX_RESPONSES_URL, {
@@ -497,7 +558,7 @@ export class OpenAIHttpsTransport implements OpenAIResponsesTransport {
             clientRequestId: request.clientRequestId,
           },
         ),
-        body: JSON.stringify(request.body),
+        body: serializedBody,
         signal: request.signal,
       });
 
@@ -571,11 +632,12 @@ export class OpenAIDirectClient {
   ): OpenAIEventStream {
     const request = buildStandaloneImageRequest(options);
     const requestId = crypto.randomUUID();
+    const serializedBody = JSON.stringify(request.body);
 
     for (let attempt = 0; attempt < 2; attempt++) {
       signal?.throwIfAborted();
 
-      const response = await (this.options.fetch ?? fetch)(request.url, {
+      const response = await (this.options.fetch ?? providerFetch)(request.url, {
         method: "POST",
         headers: {
           ...buildCodexIdentityHeaders(
@@ -585,7 +647,7 @@ export class OpenAIDirectClient {
           Accept: "application/json",
           "x-codex-image-turn-id": requestId,
         },
-        body: JSON.stringify(request.body),
+        body: serializedBody,
         signal,
       });
 

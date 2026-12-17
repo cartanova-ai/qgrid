@@ -1,4 +1,5 @@
 import { type OpenAICredentials } from "../../../application/token/token.types";
+import { providerFetch } from "../common/http-client";
 import {
   isJsonObject,
   type JsonObject,
@@ -38,7 +39,7 @@ export interface OpenAIQuotaHttpOptions {
 
 async function readDirect(options: OpenAIQuotaHttpOptions): Promise<OpenAIRateLimitsWithMeta> {
   const read = (credentials: OpenAIQuotaHttpOptions["credentials"]) =>
-    (options.fetch ?? fetch)(CHATGPT_WHAM_USAGE_URL, {
+    (options.fetch ?? providerFetch)(CHATGPT_WHAM_USAGE_URL, {
       method: "GET",
       headers: buildCodexIdentityHeaders(credentials.accessToken, credentials.accountId),
       signal: options.signal,

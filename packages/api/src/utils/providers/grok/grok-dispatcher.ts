@@ -8,6 +8,7 @@ import {
   type GrokTokenRow,
 } from "../../../application/qgrid/qgrid.dispatcher";
 import { QuotaThresholdExceededError } from "../../../application/qgrid/qgrid.types";
+import { providerFetch } from "../common/http-client";
 import {
   type GenerateRequest,
   type GenerateResult,
@@ -26,6 +27,8 @@ import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin"
 import { ThinkingValidationError } from "../common/thinking";
 import {
   buildGrokResponsesRequest,
+  encodeGrokRequestBody,
+  type GrokEncodedBody,
   type GrokFunctionTool,
   type GrokInputContentPart,
   type GrokInputItem,
@@ -69,6 +72,8 @@ const logger = getLogger(["qgrid", "grok-dispatcher"]);
 export type GrokRequestClass = "chat" | "image" | "video" | "stt" | "tts";
 
 export const GROK_LOOKUP_CACHE_TTL_MS = 60_000;
+export const GROK_SETTINGS_CACHE_TTL_MS = 300_000;
+export const GROK_SUBSCRIPTION_CACHE_TTL_MS = 300_000;
 export const GROK_MAX_COOLDOWN_MS = 120_000;
 export const GROK_DEFAULT_COOLDOWN_MS = 10_000;
 export const GROK_MAX_COOLDOWN_WAIT_MS = 30_000;
@@ -333,52 +338,179 @@ interface Reservation {
 // Request mapping
 // ---------------------------------------------------------------------------
 
-const ContentPart = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("input_text"), text: z.string() }),
-  z.object({ type: z.literal("input_image"), image_url: z.string().min(1) }),
-  z.object({ type: z.literal("output_text"), text: z.string() }),
-]);
+function parseContentParts(raw: readonly JsonValue[], index: number): GrokInputContentPart[] {
+  const parts: GrokInputContentPart[] = [];
 
-const HistoryItem = z.union([
-  z.object({
-    type: z.literal("message").optional(),
-    role: z.enum(["user", "assistant"]),
-    content: z.union([z.string(), z.array(ContentPart)]),
-  }),
-  z.object({
-    type: z.literal("function_call"),
-    call_id: z.string().min(1),
-    name: z.string().min(1),
-    arguments: z.string(),
-    id: z.string().optional(),
-  }),
-  z.object({
-    type: z.literal("function_call_output"),
-    call_id: z.string().min(1),
-    output: z.string(),
-  }),
-  z.object({
-    type: z.literal("reasoning"),
-    id: z.string().optional(),
-    summary: z.array(z.object({ type: z.literal("summary_text"), text: z.string() })).optional(),
-    encrypted_content: z.string().optional(),
-  }),
-]);
-
-function historyItems(history: readonly JsonValue[] | undefined): GrokInputItem[] {
-  return (history ?? []).map((raw, index) => {
-    const parsed = HistoryItem.safeParse(raw);
-
-    if (!parsed.success) {
+  for (const entry of raw) {
+    if (!isJsonObject(entry)) {
       throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
     }
 
-    const item = parsed.data;
+    switch (entry.type) {
+      case "input_text": {
+        const text = jsonString(entry.text);
 
-    if ("role" in item) return { type: "message", role: item.role, content: item.content };
+        if (text === undefined) {
+          throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+        }
 
-    return item;
-  });
+        parts.push({ type: "input_text", text });
+        break;
+      }
+
+      case "input_image": {
+        const imageUrl = jsonString(entry.image_url);
+
+        if (!imageUrl) {
+          throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+        }
+
+        parts.push({ type: "input_image", image_url: imageUrl });
+        break;
+      }
+
+      case "output_text": {
+        const text = jsonString(entry.text);
+
+        if (text === undefined) {
+          throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+        }
+
+        parts.push({ type: "output_text", text });
+        break;
+      }
+
+      default:
+        throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+    }
+  }
+
+  return parts;
+}
+
+function parseHistoryItem(raw: JsonValue, index: number): GrokInputItem {
+  if (!isJsonObject(raw)) {
+    throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+  }
+
+  switch (raw.type) {
+    case undefined:
+    case "message": {
+      const role = raw.role;
+
+      if (role !== "user" && role !== "assistant") {
+        throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+      }
+
+      const contentText = jsonString(raw.content);
+
+      if (contentText !== undefined) return { type: "message", role, content: contentText };
+
+      if (!Array.isArray(raw.content)) {
+        throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+      }
+
+      return { type: "message", role, content: parseContentParts(raw.content, index) };
+    }
+
+    case "function_call": {
+      const callId = jsonString(raw.call_id);
+      const name = jsonString(raw.name);
+      const args = jsonString(raw.arguments);
+
+      if (!callId || !name || args === undefined) {
+        throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+      }
+
+      if (raw.id !== undefined) {
+        const id = jsonString(raw.id);
+
+        if (id === undefined) {
+          throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+        }
+
+        return { type: "function_call", call_id: callId, name, arguments: args, id };
+      }
+
+      return { type: "function_call", call_id: callId, name, arguments: args };
+    }
+
+    case "function_call_output": {
+      const callId = jsonString(raw.call_id);
+      const output = jsonString(raw.output);
+
+      if (!callId || output === undefined) {
+        throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+      }
+
+      return { type: "function_call_output", call_id: callId, output };
+    }
+
+    case "reasoning": {
+      const item: Extract<GrokInputItem, { type: "reasoning" }> = { type: "reasoning" };
+
+      if (raw.id !== undefined) {
+        const id = jsonString(raw.id);
+
+        if (id === undefined) {
+          throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+        }
+
+        item.id = id;
+      }
+
+      if (raw.summary !== undefined) {
+        if (!Array.isArray(raw.summary)) {
+          throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+        }
+
+        const summary: Array<{ type: "summary_text"; text: string }> = [];
+
+        for (const entry of raw.summary) {
+          if (!isJsonObject(entry) || entry.type !== "summary_text") {
+            throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+          }
+
+          const text = jsonString(entry.text);
+
+          if (text === undefined) {
+            throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+          }
+
+          summary.push({ type: "summary_text", text });
+        }
+
+        item.summary = summary;
+      }
+
+      if (raw.encrypted_content !== undefined) {
+        const encrypted = jsonString(raw.encrypted_content);
+
+        if (encrypted === undefined) {
+          throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+        }
+
+        item.encrypted_content = encrypted;
+      }
+
+      return item;
+    }
+
+    default:
+      throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
+  }
+}
+
+function historyItems(history: readonly JsonValue[] | undefined): GrokInputItem[] {
+  if (!history?.length) return [];
+
+  const items: GrokInputItem[] = [];
+
+  for (let index = 0; index < history.length; index++) {
+    items.push(parseHistoryItem(history[index]!, index));
+  }
+
+  return items;
 }
 
 /** A completed `image_generation_call` item's base64 result; the proxy returns JPEG. */
@@ -474,6 +606,27 @@ function abortReason(signal: AbortSignal): Error {
   const reason: unknown = signal.reason;
 
   return reason instanceof Error ? reason : new DOMException("Aborted", "AbortError");
+}
+
+function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
 }
 
 /** Imagine calls carry the token's session id like grok-build's per-request session header. */
@@ -639,7 +792,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
 
   constructor(options: GrokDispatcherOptions) {
     this.refresher = options.refresher;
-    this.fetchImpl = options.fetch ?? fetch;
+    this.fetchImpl = options.fetch ?? providerFetch;
     this.media = options.media;
     this.voice = options.voice;
     this.now = options.now ?? Date.now;
@@ -660,6 +813,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
   }
 
   async stop(): Promise<void> {
+    for (const id of this.tokens.keys()) this.refresher.forget?.(id);
     this.tokens.clear();
     this.pendingBilling.clear();
     this.pendingSettings.clear();
@@ -697,6 +851,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     this.pendingBilling.delete(id);
     this.pendingSettings.delete(id);
     this.pendingSubscription.delete(id);
+    this.refresher.forget?.(id);
   }
 
   replaceTokens(rows: GrokTokenInput[]): void {
@@ -836,24 +991,39 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
   }
 
   /**
-   * Refreshes the 60 s settings/subscription/billing caches. Lookup failures fail open, so an
-   * expired bearer is refreshed first: a lookup with it would fail and open every gate. A failed
-   * refresh therefore takes the token out of selection (`refresh_failed`) instead of failing open.
-   * Weekly exhaustion is checked for every token, independently of its configured threshold.
+   * Refreshes the billing (60 s) and settings/subscription (5 min on non-video ok, 60 s for video
+   * ZDR or failed reads) caches. Lookup failures fail open, so an expired bearer is refreshed
+   * first: a lookup with it would fail and open every gate. A failed refresh therefore takes the
+   * token out of selection (`refresh_failed`) instead of failing open. Weekly exhaustion is
+   * checked for every token, independently of its configured threshold.
    */
-  async prefetch(token: GrokTokenState, signal?: AbortSignal): Promise<void> {
+  async prefetch(
+    token: GrokTokenState,
+    signal?: AbortSignal,
+    requestClass?: GrokRequestClass,
+  ): Promise<void> {
     if (!token.credentials || token.invalidReason || token.reauthRequired) return;
     let now = this.now();
     const tasks: Promise<void>[] = [];
 
-    const stale = (entry: Cached<unknown> | undefined) =>
-      !entry ||
-      entry.generation !== token.generation ||
-      now - entry.fetchedAt >= GROK_LOOKUP_CACHE_TTL_MS;
+    const isStale = (entry: Cached<unknown> | undefined, ttlMs: number) =>
+      !entry || entry.generation !== token.generation || now - entry.fetchedAt >= ttlMs;
 
-    const billingDue = () => stale(token.billing) && now >= token.billingNotBefore;
+    const settingsTtl =
+      token.settings?.value.kind === "ok" ? GROK_SETTINGS_CACHE_TTL_MS : GROK_LOOKUP_CACHE_TTL_MS;
 
-    if (!stale(token.settings) && !stale(token.subscription) && !billingDue()) return;
+    const subscriptionTtl =
+      requestClass !== "video" && token.subscription?.value.kind === "ok"
+        ? GROK_SUBSCRIPTION_CACHE_TTL_MS
+        : GROK_LOOKUP_CACHE_TTL_MS;
+
+    const settingsDue = () => isStale(token.settings, settingsTtl);
+    const subscriptionDue = () => isStale(token.subscription, subscriptionTtl);
+
+    const billingDue = () =>
+      isStale(token.billing, GROK_LOOKUP_CACHE_TTL_MS) && now >= token.billingNotBefore;
+
+    if (!settingsDue() && !subscriptionDue() && !billingDue()) return;
 
     if (grokNeedsRefresh(token.credentials, now)) {
       // Do not hammer the IdP: the cooldown expires before the next refresh is tried.
@@ -878,13 +1048,13 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
       now = this.now();
     }
 
-    if (stale(token.settings)) tasks.push(this.loadSettings(token));
+    if (settingsDue()) tasks.push(this.loadSettings(token));
 
-    if (stale(token.subscription)) tasks.push(this.loadSubscription(token));
+    if (subscriptionDue()) tasks.push(this.loadSubscription(token));
 
     if (billingDue()) tasks.push(this.loadBilling(token));
 
-    await Promise.all(tasks);
+    if (tasks.length) await abortable(Promise.all(tasks), signal);
   }
 
   /**
@@ -1104,7 +1274,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
 
       if (preferred && !excluded.has(preferred.id)) {
         for (let round = 0; ; round++) {
-          await this.prefetch(preferred, options.signal);
+          await this.prefetch(preferred, options.signal, requestClass);
           options.signal?.throwIfAborted();
           const now = this.now();
           const reason = this.ineligibility(preferred, requestClass, now, 0, options.ungated);
@@ -1136,7 +1306,11 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
 
     for (let round = 0; ; round++) {
       const candidates = [...this.tokens.values()].filter((token) => !excluded.has(token.id));
-      await Promise.all(candidates.map((token) => this.prefetch(token, options.signal)));
+
+      await abortable(
+        Promise.all(candidates.map((token) => this.prefetch(token, options.signal, requestClass))),
+        options.signal,
+      );
       options.signal?.throwIfAborted();
       // Synchronous from here to reserve(): concurrent selections cannot overshoot the cap.
       const now = this.now();
@@ -1163,6 +1337,8 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
 
       if (present.has("cooldown") || present.has("refresh_failed")) {
         // A failed refresh is a short transient cooldown: wait once, then re-run the lookups.
+        // Only wait when the soonest recovery fits within GROK_MAX_COOLDOWN_WAIT_MS; sleeping
+        // up to the cap when the cooldown still exceeds it cannot succeed.
         const until = (token: GrokTokenState, reason: IneligibleReason) =>
           reason === "cooldown"
             ? (token.cooldowns.get(requestClass) ?? now)
@@ -1170,12 +1346,21 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
               ? token.refreshFailedUntil
               : Number.POSITIVE_INFINITY;
 
-        const soonest = Math.min(...[...reasons].map(([token, reason]) => until(token, reason)));
-        const waitMs = Math.max(0, Math.min(soonest - now, GROK_MAX_COOLDOWN_WAIT_MS));
-        const withinDeadline = options.deadline === undefined || now + waitMs < options.deadline;
+        let soonest = Number.POSITIVE_INFINITY;
 
-        if (round === 0 && withinDeadline) {
-          await this.sleep(waitMs, options.signal);
+        for (const [token, reason] of reasons) {
+          const candidate = until(token, reason);
+
+          if (candidate < soonest) soonest = candidate;
+        }
+
+        const remainingMs = Math.max(0, soonest - now);
+
+        const withinDeadline =
+          options.deadline === undefined || now + remainingMs < options.deadline;
+
+        if (round === 0 && remainingMs <= GROK_MAX_COOLDOWN_WAIT_MS && withinDeadline) {
+          await this.sleep(remainingMs, options.signal);
           continue;
         }
 
@@ -1562,7 +1747,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     signal: AbortSignal,
     ungated?: boolean,
   ): Promise<Error | undefined> {
-    await this.prefetch(token, signal);
+    await this.prefetch(token, signal, requestClass);
     signal.throwIfAborted();
     const reason = this.ineligibility(token, requestClass, this.now(), 1, ungated);
 
@@ -1729,6 +1914,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     const signal = req.abortSignal ? AbortSignal.any([req.abortSignal, timeout]) : timeout;
     signal.throwIfAborted();
     const deadline = this.now() + timeoutMs;
+    let encodedBody: GrokEncodedBody | undefined;
 
     return this.withAttempts(
       "chat",
@@ -1738,17 +1924,21 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
         signal,
         deadline,
       },
-      (token, credentials, state) =>
-        this.chatAttempt(token, credentials, state, {
+      async (token, credentials, state) => {
+        encodedBody ??= await encodeGrokRequestBody(body);
+
+        return this.chatAttempt(token, credentials, state, {
           req,
           body,
+          encodedBody,
           model,
           convId,
           convGroupId,
           turnIdx,
           signal,
           onDelta,
-        }),
+        });
+      },
     );
   }
 
@@ -1759,6 +1949,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     context: {
       req: GenerateRequest;
       body: GrokResponsesRequest;
+      encodedBody?: GrokEncodedBody;
       model: GrokResolvedModel;
       convId: string;
       convGroupId: string;
@@ -1789,6 +1980,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     try {
       stream = await this.client.stream({
         body: context.body,
+        encodedBody: context.encodedBody,
         headers,
         signal: context.signal,
         idleTimeoutMs: this.idleTimeoutMs,
@@ -1803,11 +1995,13 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     // A successful chat proves the client version is accepted again.
     this.versionGate = undefined;
 
-    if (this.catalog.isStale(stream.headers.modelsEtag)) {
-      void this.catalog.refresh(credentials, { fetch: this.fetchImpl }).then((result) => {
-        if (result.kind === "lookup_failed")
-          logger.warn(`grok model catalog refresh failed: ${result.reason}`);
-      });
+    if (this.catalog.isStale(stream.headers.modelsEtag, this.now())) {
+      void this.catalog
+        .refresh(credentials, { fetch: this.fetchImpl, now: this.now() })
+        .then((result) => {
+          if (result.kind === "lookup_failed")
+            logger.warn(`grok model catalog refresh failed: ${result.reason}`);
+        });
     }
 
     let text = "";

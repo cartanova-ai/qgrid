@@ -33,6 +33,7 @@
     "pg": "catalog:",
     "pngjs": "^7.0.0",
     "sonamu": "^0.13.6",
+    "undici": "^7.30.1",
     "ws": "8.20.0",
     "zod": "catalog:"
   },

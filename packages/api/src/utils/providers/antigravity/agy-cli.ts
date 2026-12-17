@@ -17,7 +17,8 @@ import {
   execFile as nodeExecFile,
   spawn as nodeSpawn,
 } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -99,6 +100,15 @@ let cwdEnsured = false;
 export function ensureAntigravityCwd(cwd: string = ANTIGRAVITY_CWD): string {
   if (cwd === ANTIGRAVITY_CWD && cwdEnsured) return cwd;
   mkdirSync(cwd, { recursive: true });
+
+  if (cwd === ANTIGRAVITY_CWD) cwdEnsured = true;
+
+  return cwd;
+}
+
+export async function ensureAntigravityCwdAsync(cwd: string = ANTIGRAVITY_CWD): Promise<string> {
+  if (cwd === ANTIGRAVITY_CWD && cwdEnsured) return cwd;
+  await mkdir(cwd, { recursive: true });
 
   if (cwd === ANTIGRAVITY_CWD) cwdEnsured = true;
 
@@ -197,11 +207,13 @@ export function agySettingsPath(home: string = homedir()): string {
 }
 
 /** 파일이 없으면 null(agy 기본값). JSON 이 깨져 있으면 던진다 — 검증 불가라 호출자가 unsafe 로 다룬다. */
-export function readAgySettings(file: string = agySettingsPath()): JsonObject | null {
+export async function readAgySettings(
+  file: string = agySettingsPath(),
+): Promise<JsonObject | null> {
   let raw: string;
 
   try {
-    raw = readFileSync(file, "utf8");
+    raw = await readFile(file, "utf8");
   } catch (e) {
     if (errorCode(e) === "ENOENT") return null;
     throw e;
@@ -283,35 +295,53 @@ export interface CheckAgyCliDeps {
   settingsPath?: string;
 }
 
-/**
- * `agy --version` 으로 설치 여부와 최소 버전을 확인하고, 통과하면 전역 settings.json 게이트를 적용한다.
- * 설치·업그레이드·설정 파일 수정은 하지 않는다.
- */
-export function checkAgyCli(deps: CheckAgyCliDeps = {}): Promise<AgyCliCheck> {
-  const execFile = deps.execFile ?? nodeExecFile;
-  const command = deps.command ?? ANTIGRAVITY_AGY_COMMAND;
-  const minVersion = deps.minVersion ?? ANTIGRAVITY_MIN_AGY_VERSION;
+const AGY_VERSION_CACHE_TTL_MS = 5 * 60_000;
 
-  const settingsGate = (): AgySettingsCheck => {
-    try {
-      return checkAgySettings(
-        readAgySettings(deps.settingsPath ?? agySettingsPath(deps.home ?? homedir())),
-      );
-    } catch (e) {
-      return {
-        unsafe: [`${ANTIGRAVITY_SETTINGS_DISPLAY_PATH} could not be parsed: ${errorMessage(e)}`],
-        warnings: [],
-      };
-    }
-  };
+type VersionProbeResult =
+  | { kind: "version"; version: string }
+  | { kind: "missing"; reason: string };
 
+interface VersionCacheEntry {
+  version?: string;
+  expiresAt: number;
+  inFlight?: Promise<VersionProbeResult>;
+}
+
+// 호스트 바이너리 버전은 계정 HOME 과 무관하므로 execFile + (command, PATH) 기준으로 공유 캐시·single-flight 한다.
+// 실패(missing/outdated)는 캐시하지 않아 설치·업데이트 직후 다음 확인에서 바로 회복된다.
+const versionCacheByExec = new WeakMap<typeof nodeExecFile, Map<string, VersionCacheEntry>>();
+
+function getVersionCacheEntry(execFile: typeof nodeExecFile, key: string): VersionCacheEntry {
+  let byKey = versionCacheByExec.get(execFile);
+
+  if (!byKey) {
+    byKey = new Map();
+    versionCacheByExec.set(execFile, byKey);
+  }
+
+  let entry = byKey.get(key);
+
+  if (!entry) {
+    entry = { expiresAt: 0 };
+    byKey.set(key, entry);
+  }
+
+  return entry;
+}
+
+function runVersionExec(
+  execFile: typeof nodeExecFile,
+  command: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<VersionProbeResult> {
   return new Promise((resolve) => {
     execFile(
       command,
       ["--version"],
       {
-        env: deps.env ?? agyChildEnv(process.env, deps.home),
-        timeout: deps.timeoutMs ?? 10_000,
+        env,
+        timeout: timeoutMs,
         encoding: "utf8",
       },
       (error, stdout) => {
@@ -333,24 +363,95 @@ export function checkAgyCli(deps: CheckAgyCliDeps = {}): Promise<AgyCliCheck> {
           return;
         }
 
-        if (!isAgyVersionSupported(version, minVersion)) {
-          resolve({ kind: "outdated", version, minVersion });
-
-          return;
-        }
-
-        const settings = settingsGate();
-
-        if (settings.unsafe.length > 0) {
-          resolve({ kind: "unsafe_settings", version, reasons: settings.unsafe });
-
-          return;
-        }
-
-        resolve({ kind: "ok", version, settingsWarnings: settings.warnings });
+        resolve({ kind: "version", version });
       },
     );
   });
+}
+
+async function resolveHostAgyVersion(
+  execFile: typeof nodeExecFile,
+  command: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  minVersion: string,
+): Promise<VersionProbeResult> {
+  const cacheKey = `${command}\0${env.PATH ?? ""}`;
+  const entry = getVersionCacheEntry(execFile, cacheKey);
+
+  if (
+    entry.version !== undefined &&
+    Date.now() < entry.expiresAt &&
+    isAgyVersionSupported(entry.version, minVersion)
+  ) {
+    return { kind: "version", version: entry.version };
+  }
+
+  if (entry.inFlight) return entry.inFlight;
+
+  const probe = runVersionExec(execFile, command, env, timeoutMs)
+    .then((result) => {
+      if (result.kind === "version" && isAgyVersionSupported(result.version, minVersion)) {
+        entry.version = result.version;
+        entry.expiresAt = Date.now() + AGY_VERSION_CACHE_TTL_MS;
+      } else {
+        entry.version = undefined;
+        entry.expiresAt = 0;
+      }
+
+      return result;
+    })
+    .finally(() => {
+      entry.inFlight = undefined;
+    });
+
+  entry.inFlight = probe;
+
+  return probe;
+}
+
+/**
+ * `agy --version` 으로 설치 여부와 최소 버전을 확인하고, 통과하면 전역 settings.json 게이트를 적용한다.
+ * 설치·업그레이드·설정 파일 수정은 하지 않는다.
+ */
+export async function checkAgyCli(deps: CheckAgyCliDeps = {}): Promise<AgyCliCheck> {
+  const execFile = deps.execFile ?? nodeExecFile;
+  const command = deps.command ?? ANTIGRAVITY_AGY_COMMAND;
+  const minVersion = deps.minVersion ?? ANTIGRAVITY_MIN_AGY_VERSION;
+  const env = deps.env ?? agyChildEnv(process.env, deps.home);
+
+  const probe = await resolveHostAgyVersion(
+    execFile,
+    command,
+    env,
+    deps.timeoutMs ?? 10_000,
+    minVersion,
+  );
+
+  if (probe.kind === "missing") return probe;
+
+  if (!isAgyVersionSupported(probe.version, minVersion)) {
+    return { kind: "outdated", version: probe.version, minVersion };
+  }
+
+  let settings: AgySettingsCheck;
+
+  try {
+    settings = checkAgySettings(
+      await readAgySettings(deps.settingsPath ?? agySettingsPath(deps.home ?? homedir())),
+    );
+  } catch (e) {
+    settings = {
+      unsafe: [`${ANTIGRAVITY_SETTINGS_DISPLAY_PATH} could not be parsed: ${errorMessage(e)}`],
+      warnings: [],
+    };
+  }
+
+  if (settings.unsafe.length > 0) {
+    return { kind: "unsafe_settings", version: probe.version, reasons: settings.unsafe };
+  }
+
+  return { kind: "ok", version: probe.version, settingsWarnings: settings.warnings };
 }
 
 // ── /usage 프로브 ────────────────────────────────────────────────────

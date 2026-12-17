@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { type JsonValue } from "../common/provider-types";
 import {
+  checkResume,
   digestHistory,
   digestSystem,
   type PinnedSession,
@@ -69,6 +70,10 @@ describe("resumeRejection", () => {
     ],
   ])("이어 쓴다: %s", (_, session, turn) => {
     expect(resumeRejection(session, turn)).toBeNull();
+    expect(checkResume(session, turn)).toEqual({
+      rejection: null,
+      historyDigest: digestHistory(turn.history),
+    });
   });
 
   it.each([

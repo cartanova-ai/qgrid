@@ -6,7 +6,7 @@
  * 새 입력만 보낸다. 조금이라도 어긋나면 그 세션을 닫고 새 세션에 전체 history 를 재생한다. 고정은 최적화일
  * 뿐이고 정확성은 재생 경로가 보장한다.
  */
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 
 import { z } from "zod";
 
@@ -133,8 +133,13 @@ export class PinnedSessions {
   }
 }
 
+export type ResumeCheckResult =
+  | { rejection: ResumeRejection }
+  | { rejection: null; historyDigest: string };
+
 /**
- * 이 세션에 새 입력만 보내도 되는지 판정한다. 되면 null, 아니면 거절 이유.
+ * 이 세션에 새 입력만 보내도 되는지 판정하고, 이어 쓸 수 있으면 prefix 해시를 이어 계산한 전체 history
+ * 해시를 함께 돌려준다.
  *
  * history 는 세션이 본 prefix(길이·해시 동일) 뒤에 정확히 다음만 붙어야 한다.
  *  1. 마지막 입력이 user 메시지였으면 그 메시지(텍스트 동일).
@@ -145,54 +150,74 @@ export class PinnedSessions {
  *     거절한다.
  * 재시도(새 항목 없음), 재생성(응답이 다름), history 편집·잘라내기(prefix 불일치)는 모두 거절된다.
  */
-export function resumeRejection(session: PinnedSession, turn: PinnedTurn): ResumeRejection | null {
-  if (session.model !== turn.model || session.effort !== turn.effort) return "model_changed";
-
-  if (session.systemDigest !== turn.systemDigest) return "system_changed";
-
-  if (turn.history.length <= session.historyLength) return "no_new_turn";
-
-  if (digestHistory(turn.history.slice(0, session.historyLength)) !== session.historyDigest) {
-    return "history_changed";
+export function checkResume(session: PinnedSession, turn: PinnedTurn): ResumeCheckResult {
+  if (session.model !== turn.model || session.effort !== turn.effort) {
+    return { rejection: "model_changed" };
   }
 
-  const tail = turn.history.slice(session.historyLength).map((item) => asObject(item));
-  let next = 0;
+  if (session.systemDigest !== turn.systemDigest) return { rejection: "system_changed" };
+
+  if (turn.history.length <= session.historyLength) return { rejection: "no_new_turn" };
+
+  const hash = createHash("sha256");
+  updateHistoryHash(hash, turn.history, 0, session.historyLength);
+
+  if (hash.copy().digest("hex") !== session.historyDigest) {
+    return { rejection: "history_changed" };
+  }
+
+  let next = session.historyLength;
+  const end = turn.history.length;
 
   if (session.lastUserText !== null) {
-    const echo = tail[next++];
+    const echo = asObject(turn.history[next++]);
 
     if (!isMessage(echo, "user") || itemText(echo) !== session.lastUserText.trim()) {
-      return "input_changed";
+      return { rejection: "input_changed" };
     }
   }
 
   const reply = clientReply(session.lastReply);
 
   if (reply.kind === "text") {
-    const item = tail[next++];
+    const item = asObject(turn.history[next++]);
 
-    if (!isMessage(item, "assistant") || !reply.texts.has(itemText(item))) return "reply_changed";
+    if (!isMessage(item, "assistant") || !reply.texts.has(itemText(item))) {
+      return { rejection: "reply_changed" };
+    }
   } else {
     const callIds = new Set<string>();
 
     for (const toolName of reply.toolNames) {
-      const item = tail[next++];
+      const item = asObject(turn.history[next++]);
 
       if (item?.type !== "function_call" || jsonString(item.name) !== toolName) {
-        return "reply_changed";
+        return { rejection: "reply_changed" };
       }
 
       callIds.add(jsonString(item.call_id) ?? "");
     }
 
-    while (turn.inputInHistory && tail[next]?.type === "function_call_output") {
-      if (!callIds.has(jsonString(tail[next]?.call_id) ?? "")) return "unexpected_items";
+    while (turn.inputInHistory && next < end) {
+      const item = asObject(turn.history[next]);
+
+      if (item?.type !== "function_call_output") break;
+
+      if (!callIds.has(jsonString(item.call_id) ?? "")) return { rejection: "unexpected_items" };
       next++;
     }
   }
 
-  return next === tail.length ? null : "unexpected_items";
+  if (next !== end) return { rejection: "unexpected_items" };
+
+  // 이미 검증한 prefix 해시 상태를 이어 tail 만 추가로 해시한다(전체 history 재해시 없음).
+  updateHistoryHash(hash, turn.history, session.historyLength, end);
+
+  return { rejection: null, historyDigest: hash.digest("hex") };
+}
+
+export function resumeRejection(session: PinnedSession, turn: PinnedTurn): ResumeRejection | null {
+  return checkResume(session, turn).rejection;
 }
 
 export function digestSystem(system: string): string {
@@ -200,7 +225,23 @@ export function digestSystem(system: string): string {
 }
 
 export function digestHistory(history: ReadonlyArray<JsonValue>): string {
-  return sha256(JSON.stringify(history));
+  const hash = createHash("sha256");
+  updateHistoryHash(hash, history, 0, history.length);
+
+  return hash.digest("hex");
+}
+
+function updateHistoryHash(
+  hash: Hash,
+  history: ReadonlyArray<JsonValue>,
+  start: number,
+  end: number,
+): void {
+  for (let i = start; i < end; i++) {
+    const encoded = JSON.stringify(history[i]) ?? "null";
+    hash.update(`${encoded.length}:`);
+    hash.update(encoded);
+  }
 }
 
 // tool 계약이 붙은 요청의 응답은 qgrid 가 envelope(tool-emulation.ts)을 풀어 클라이언트에 준다. answer 는

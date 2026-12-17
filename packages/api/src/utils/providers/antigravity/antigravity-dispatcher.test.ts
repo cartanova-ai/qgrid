@@ -73,6 +73,7 @@ vi.mock("./agy-acp", () => ({
 vi.mock("./agy-image", () => ({
   runAgyImageTurn: runAgyImageTurnMock,
   agyImagePool: { release: imageReleaseMock, releaseAll: imageReleaseAllMock },
+  drainPendingImageCleanups: vi.fn(async () => undefined),
   AgyImageTurnError: AgyImageTurnErrorMock,
 }));
 // 실모듈은 `agy conversations clean --yes` 를 실행한다. 테스트가 이 머신의 agy 기록을 지우지 않게 항상 mock 한다.
@@ -590,12 +591,54 @@ describe("AntigravityDispatcher", () => {
     expect(deactivateMock).toHaveBeenCalledTimes(1);
   });
 
-  it("replaceTokens: 목록에 없는 계정은 빼고 나머지는 갱신한다", () => {
+  it("replaceTokens: 목록에 없는 계정은 빼고 나머지는 갱신하며 바뀐 게 없는 계정은 재확인하지 않는다", async () => {
     const d = ready();
-    d.replaceTokens([slotAccount(4, SLOT_A), slotAccount(5, SLOT_B)]);
+    d.replaceTokens([slotAccount(4, SLOT_A, { quotaThreshold: 80 }), slotAccount(5, SLOT_B)]);
+    await flush();
     expect(d.tokenCount).toBe(2);
+
+    const cliBefore = checkAgyCliMock.mock.calls.length;
+    const quotaBefore = refreshQuotaMock.mock.calls.length;
+    const warmBefore = warmMock.mock.calls.length;
+    // 주기 reconcile 에서 같은 행이 다시 와도 warm/CLI/quota 를 다시 돌리지 않는다.
+    d.replaceTokens([slotAccount(4, SLOT_A, { quotaThreshold: 80 }), slotAccount(5, SLOT_B)]);
+    await flush();
+    expect(checkAgyCliMock.mock.calls.length).toBe(cliBefore);
+    expect(refreshQuotaMock.mock.calls.length).toBe(quotaBefore);
+    expect(warmMock.mock.calls.length).toBe(warmBefore);
+
     d.replaceTokens([]);
     expect(d.tokenCount).toBe(0);
+  });
+
+  it("다계정 60초 주기 갱신은 동시에 프로브하지 않고 분산한다", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+
+    try {
+      findActiveByProviderMock.mockResolvedValueOnce([
+        { id: 4, name: "antigravity/acc4", credentials: { authSource: "agy-home", slot: SLOT_A }, quota_threshold: 80, weight: 1 },
+        { id: 5, name: "antigravity/acc5", credentials: { authSource: "agy-home", slot: SLOT_B }, quota_threshold: 80, weight: 1 },
+      ]);
+      const d = new AntigravityDispatcher();
+      await d.start();
+      await flush();
+      expect(refreshQuotaMock).toHaveBeenCalledTimes(2);
+      refreshQuotaMock.mockClear();
+
+      // 60초 틱 시점에는 첫 계정만 즉시 돌고, 두 번째 계정은 분산 지연 뒤에 돈다.
+      vi.advanceTimersByTime(60_000);
+      await flush();
+      expect(refreshQuotaMock).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(15_000);
+      await flush();
+      expect(refreshQuotaMock).toHaveBeenCalledTimes(2);
+
+      await d.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("계정 슬롯 행은 그 HOME 으로 spawn 하고 가중치대로 번갈아 고른다", async () => {

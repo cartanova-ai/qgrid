@@ -1553,7 +1553,7 @@ async function transcribeOpenAI(input: TranscribeInput): Promise<TranscribeOutpu
     // input audio. Best-effort like speech timing: without it the transcript returns with no words.
     try {
       const alignStart = performance.now();
-      const pcm = prepareRealtimeInput(audio, input.mediaType);
+      const pcm = dispatched.result.pcm ?? prepareRealtimeInput(audio, input.mediaType);
       const timestamps = await alignSpeech(pcm, OPENAI_REALTIME_SAMPLE_RATE, text);
       output.words = wordsFromCharTimestamps(timestamps);
       alignMs = Math.round(performance.now() - alignStart);
@@ -3494,7 +3494,7 @@ class QgridFrameClass extends BaseFrameClass {
 
     return runMediaEndpoint(start, async (signal, requestLogId) => {
       const dispatched = await dispatcher
-        .decide({ ...request, signal, ...selection })
+        .decide({ ...request, signal, prevalidated: true, ...selection })
         .catch((error: Error) => {
           throw decisionCallerError(error);
         });
@@ -3982,7 +3982,15 @@ class QgridFrameClass extends BaseFrameClass {
   }
 
   async doRefreshToken(token: RefreshableToken): Promise<string> {
-    const creds = token.credentials;
+    const latest = await TokenModel.findOne("A", { id: token.id }).catch(() => null);
+    const creds = latest?.credentials ?? token.credentials;
+    const latestExpiresAt = getExpiresAt(creds);
+
+    // Another instance or a recent NOTIFY already rotated this token past the refresh window.
+    if (latest && latestExpiresAt > Date.now() + 60_000) {
+      return getAccessToken(creds);
+    }
+
     const rt = getRefreshToken(creds);
 
     if (!rt) throw new Error("No refresh token");
@@ -4015,6 +4023,22 @@ class QgridFrameClass extends BaseFrameClass {
         reauth_required: false,
       },
     ]);
+
+    if (token.provider === "anthropic") {
+      const dispatcher = QgridDispatcher.anthropicDispatcher;
+      const pooled = dispatcher?.tokenPool.get(token.id);
+      const parsedAnthropic = updated && "organizationUuid" in updated ? updated : undefined;
+
+      if (dispatcher && pooled && parsedAnthropic) {
+        dispatcher.onTokenUpdated(
+          token.id,
+          pooled.name,
+          parsedAnthropic,
+          pooled.quotaThreshold,
+          pooled.weight,
+        );
+      }
+    }
 
     return refreshed.accessToken;
   }

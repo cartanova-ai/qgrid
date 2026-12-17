@@ -6,6 +6,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { getLogger } from "@logtape/logtape";
 import { z } from "zod";
 
+import { providerFetch } from "../../utils/providers/common/http-client";
+
 export type AnthropicUsageRaw = {
   error?: string;
   five_hour?: { utilization: number | null; resets_at: string | null } | null;
@@ -119,13 +121,15 @@ export type OAuthTokens = {
   emailAddress?: string;
 };
 
+const OAUTH_REQUEST_TIMEOUT_MS = 15_000;
+
 export async function exchangeCodeForTokens(
   code: string,
   codeVerifier: string,
   state: string,
   redirectUri: string,
 ): Promise<OAuthTokens> {
-  const res = await fetch(TOKEN_URL, {
+  const res = await providerFetch(TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -136,6 +140,7 @@ export async function exchangeCodeForTokens(
       code_verifier: codeVerifier,
       state,
     }),
+    signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -176,7 +181,7 @@ export class RefreshFailedError extends Error {
 }
 
 export async function refreshAccessToken(refreshToken: string): Promise<OAuthTokens> {
-  const res = await fetch(TOKEN_URL, {
+  const res = await providerFetch(TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -185,6 +190,7 @@ export async function refreshAccessToken(refreshToken: string): Promise<OAuthTok
       client_id: CLIENT_ID,
       scope: REFRESH_SCOPES.join(" "),
     }),
+    signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -202,64 +208,107 @@ export async function refreshAccessToken(refreshToken: string): Promise<OAuthTok
   };
 }
 
-const usageCache: Record<string, AnthropicUsageWithMeta> = {};
+const USAGE_CACHE_MAX = 256;
 const USAGE_API_CACHE_TTL = 60_000; // 1분
+const USAGE_API_SWR_TTL = 5 * 60_000; // 5분 이내 stale 캐시는 즉시 반환하고 백그라운드 갱신
+const usageCache = new Map<string, AnthropicUsageWithMeta>();
+const inflightUsage = new Map<string, Promise<AnthropicUsageWithMeta>>();
+
+function setUsageCache(cacheKey: string, entry: AnthropicUsageWithMeta): void {
+  if (usageCache.has(cacheKey)) {
+    usageCache.delete(cacheKey);
+  } else if (usageCache.size >= USAGE_CACHE_MAX) {
+    const oldest = usageCache.keys().next().value;
+
+    if (oldest !== undefined) usageCache.delete(oldest);
+  }
+
+  usageCache.set(cacheKey, entry);
+}
 
 export function invalidateAnthropicQuotaUsage(accessToken: string): void {
-  delete usageCache[accessToken.slice(-10)];
+  const cacheKey = accessToken.slice(-10);
+  usageCache.delete(cacheKey);
+  inflightUsage.delete(cacheKey);
 }
 
 export async function fetchUsage(accessToken: string): Promise<AnthropicUsageRaw> {
   return (await fetchUsageWithMeta(accessToken)).data;
 }
 
+function runUsageLookup(
+  cacheKey: string,
+  accessToken: string,
+  fallbackCached: AnthropicUsageWithMeta | undefined,
+): Promise<AnthropicUsageWithMeta> {
+  const existing = inflightUsage.get(cacheKey);
+
+  if (existing) return existing;
+
+  const pending = (async (): Promise<AnthropicUsageWithMeta> => {
+    const res = await providerFetch("https://api.anthropic.com/api/oauth/usage", {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+        "anthropic-beta": "oauth-2025-04-20",
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!res.ok) {
+      const text = await res.text();
+
+      // 파싱 시도해서 에러 메시지 추출
+      let errorMessage = `Error ${res.status}`;
+
+      try {
+        const parsed = JSON.parse(text);
+        errorMessage = parsed.error?.message ?? errorMessage;
+      } catch {
+        // 파싱 안 되면 기본 메시지
+      }
+
+      logger.warn(`${res.status}: ${errorMessage}`);
+
+      // 이전 성공 캐시 있으면 유지
+      if (fallbackCached?.data && !fallbackCached.data.error) return fallbackCached;
+
+      // 실패도 캐시 (반복 호출 방지)
+      const errorResult = { error: errorMessage };
+      const entry = { data: errorResult, cachedAt: Date.now() };
+      setUsageCache(cacheKey, entry);
+
+      return entry;
+    }
+
+    const data = anthropicUsageRawSchema.parse(await res.json());
+    const entry = { data, cachedAt: Date.now() };
+    setUsageCache(cacheKey, entry);
+
+    return entry;
+  })().finally(() => {
+    if (inflightUsage.get(cacheKey) === pending) inflightUsage.delete(cacheKey);
+  });
+
+  inflightUsage.set(cacheKey, pending);
+
+  return pending;
+}
+
 export async function fetchUsageWithMeta(accessToken: string): Promise<AnthropicUsageWithMeta> {
   const cacheKey = accessToken.slice(-10);
-  const cached = usageCache[cacheKey];
+  const cached = usageCache.get(cacheKey);
+  const age = cached ? Date.now() - cached.cachedAt : Infinity;
 
-  if (cached && Date.now() - cached.cachedAt < USAGE_API_CACHE_TTL) {
+  if (cached && age < USAGE_API_CACHE_TTL) {
     return cached;
   }
 
-  const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      "anthropic-beta": "oauth-2025-04-20",
-    },
-    signal: AbortSignal.timeout(5000),
-  });
+  if (cached && !cached.data.error && age < USAGE_API_SWR_TTL) {
+    void runUsageLookup(cacheKey, accessToken, cached).catch(() => undefined);
 
-  if (!res.ok) {
-    const text = await res.text();
-
-    // 파싱 시도해서 에러 메시지 추출
-    let errorMessage = `Error ${res.status}`;
-
-    try {
-      const parsed = JSON.parse(text);
-      errorMessage = parsed.error?.message ?? errorMessage;
-    } catch {
-      // 파싱 안 되면 기본 메시지
-    }
-
-    logger.warn(`${res.status}: ${errorMessage}`);
-
-    // 이전 성공 캐시 있으면 유지
-    if (cached?.data && !cached.data.error) return cached;
-
-    // 실패도 캐시 (반복 호출 방지)
-    const errorResult = { error: errorMessage };
-    const entry = { data: errorResult, cachedAt: Date.now() };
-    usageCache[cacheKey] = entry;
-
-    return entry;
+    return cached;
   }
 
-  const data = anthropicUsageRawSchema.parse(await res.json());
-  // cache invalidate
-  const entry = { data, cachedAt: Date.now() };
-  usageCache[cacheKey] = entry;
-
-  return entry;
+  return runUsageLookup(cacheKey, accessToken, cached);
 }

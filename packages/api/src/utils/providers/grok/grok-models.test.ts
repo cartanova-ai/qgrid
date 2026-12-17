@@ -85,12 +85,35 @@ describe("GrokModelCatalog", () => {
     expect(catalog.isStale('"43"')).toBe(true);
   });
 
-  it("reports lookup_failed without changing the catalog", async () => {
+  it("reports lookup_failed without changing the catalog and backs off retries", async () => {
     const catalog = new GrokModelCatalog();
-    const result = await catalog.refresh(credentials, {
-      fetch: async () => new Response("{}", { status: 500 }),
-    });
-    expect(result.kind).toBe("lookup_failed");
+    let calls = 0;
+    let status = 500;
+    const mockFetch: typeof fetch = async () => {
+      calls++;
+      if (status !== 200) return new Response("{}", { status });
+      return new Response(JSON.stringify({ object: "list", data: [] }), {
+        headers: { "x-models-etag": '"ok"' },
+      });
+    };
+
+    const t0 = 1_000_000;
+    const first = await catalog.refresh(credentials, { fetch: mockFetch, now: t0 });
+    expect(first.kind).toBe("lookup_failed");
     expect(catalog.models.size).toBe(4);
+    expect(calls).toBe(1);
+
+    // Within the 30 s failure backoff window, neither isStale nor refresh hits upstream.
+    expect(catalog.isStale('"new"', t0 + 10_000)).toBe(false);
+    const skipped = await catalog.refresh(credentials, { fetch: mockFetch, now: t0 + 10_000 });
+    expect(skipped.kind).toBe("lookup_failed");
+    expect(calls).toBe(1);
+
+    // Once backoff elapses, refresh retries and resets backoff on success.
+    status = 200;
+    expect(catalog.isStale('"new"', t0 + 30_000)).toBe(true);
+    const recovered = await catalog.refresh(credentials, { fetch: mockFetch, now: t0 + 30_000 });
+    expect(recovered).toEqual({ kind: "ok", models: [], etag: '"ok"' });
+    expect(calls).toBe(2);
   });
 });

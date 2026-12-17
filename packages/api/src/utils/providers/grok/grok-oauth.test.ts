@@ -162,6 +162,28 @@ describe("discovery", () => {
     await getGrokOAuthEndpoints({ fetch, now: () => now });
     expect(calls).toHaveLength(2);
   });
+
+  it("deduplicates concurrent OIDC discovery fetches into a single request", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { fetch, calls } = fakeFetch({
+      [DISCOVERY]: async () => {
+        await gate;
+        return discoveryOk();
+      },
+    });
+    const pending = Promise.all([
+      getGrokOAuthEndpoints({ fetch }),
+      getGrokOAuthEndpoints({ fetch }),
+      getGrokOAuthEndpoints({ fetch }),
+    ]);
+    release?.();
+    const results = await pending;
+    expect(calls).toHaveLength(1);
+    expect(results.every((r) => r.source === "discovery")).toBe(true);
+  });
 });
 
 describe("callback input", () => {

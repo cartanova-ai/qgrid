@@ -36,6 +36,7 @@ import { handleServerError } from "./server-error-handler";
 import { AnthropicDispatcher } from "./utils/providers/anthropic/anthropic-dispatcher";
 import { agyLogins } from "./utils/providers/antigravity/agy-login";
 import { AntigravityDispatcher } from "./utils/providers/antigravity/antigravity-dispatcher";
+import { closeProviderHttpClient } from "./utils/providers/common/http-client";
 import { GrokDispatcher, GrokRefreshCoordinator } from "./utils/providers/grok";
 import { GrokMediaClient } from "./utils/providers/grok/grok-media-client";
 import { GrokVoiceClient } from "./utils/providers/grok/grok-voice-client";
@@ -316,6 +317,8 @@ export default defineConfig({
         if (QgridDispatcher.subscriber) {
           await QgridDispatcher.subscriber.stop();
         }
+
+        await closeProviderHttpClient();
 
         log.info("graceful shutdown");
       },

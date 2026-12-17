@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 
 import { resolveAnthropicEffort } from "../common/effort";
 import { ThinkingValidationError } from "../common/thinking";
@@ -22,32 +22,73 @@ const THINKING_OFF_MODELS = new Set([
 ]);
 
 let extraBodyRuntimeSupported: boolean | undefined;
+let prewarmInflight: Promise<void> | null = null;
+
+function isSupportedClaudeVersionOutput(output: string): boolean {
+  const version = output.match(/^(\d+)\.(\d+)\.(\d+)/);
+  const [major, minor, patch] = version?.slice(1).map(Number) ?? [];
+
+  return (
+    major !== undefined &&
+    minor !== undefined &&
+    patch !== undefined &&
+    (major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 295))))
+  );
+}
+
+/** Pre-warms the `claude --version` check asynchronously at startup so request paths stay non-blocking. */
+export function prewarmAnthropicThinkingRuntime(): Promise<void> {
+  if (extraBodyRuntimeSupported !== undefined) return Promise.resolve();
+
+  if (prewarmInflight) return prewarmInflight;
+
+  prewarmInflight = new Promise<void>((resolve) => {
+    execFile(
+      "claude",
+      ["--version"],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+        env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
+      },
+      (error, stdout) => {
+        if (!error && stdout) {
+          extraBodyRuntimeSupported = isSupportedClaudeVersionOutput(stdout);
+        }
+
+        prewarmInflight = null;
+        resolve();
+      },
+    );
+  });
+
+  return prewarmInflight;
+}
 
 /** These modes were verified through native extra-body delivery on Claude Code 2.1.295. */
 export function assertAnthropicThinkingRuntime(extraBody: string | undefined): void {
   if (!extraBody) return;
 
-  if (extraBodyRuntimeSupported === undefined) {
+  let supported = extraBodyRuntimeSupported;
+
+  if (supported === undefined) {
     try {
-      const version = execFileSync("claude", ["--version"], {
+      const output = execFileSync("claude", ["--version"], {
         encoding: "utf8",
         timeout: 5000,
         stdio: ["ignore", "pipe", "pipe"],
         env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR },
-      }).match(/^(\d+)\.(\d+)\.(\d+)/);
+      });
 
-      const [major, minor, patch] = version?.slice(1).map(Number) ?? [];
-      extraBodyRuntimeSupported =
-        major !== undefined &&
-        minor !== undefined &&
-        patch !== undefined &&
-        (major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 295))));
+      supported = isSupportedClaudeVersionOutput(output);
+      extraBodyRuntimeSupported = supported;
     } catch {
-      extraBodyRuntimeSupported = false;
+      // Transient spawn/timeout errors are not latched permanently so a subsequent request can retry.
+      supported = false;
     }
   }
 
-  if (!extraBodyRuntimeSupported) {
+  if (!supported) {
     throw new ThinkingValidationError(
       "thinking:false for Haiku 5.5 and Sonnet 5.5 requires Claude Code 2.1.295 or later; runtime version could not be verified",
     );

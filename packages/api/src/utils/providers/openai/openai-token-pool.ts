@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-
 import { getLogger } from "@logtape/logtape";
 
 import { QuotaThresholdExceededError } from "../../../application/qgrid/qgrid.types";
@@ -34,6 +32,31 @@ function quotaMessage(entries: Array<{ name: string; threshold: number }>): stri
     ? `All openai tokens exceeded quota threshold: ${detail}`
     : "All openai tokens exceeded quota threshold";
 }
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"),
+    );
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"),
+      );
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+    void promise.then(resolve, reject).finally(() => {
+      signal.removeEventListener("abort", onAbort);
+    });
+  });
+}
+
+const RATE_LIMIT_LOOKUP_TIMEOUT_MS = 10_000;
 
 /**
  * The OpenAI subscription tokens every OpenAI API surface shares: weighted selection behind the
@@ -277,16 +300,21 @@ export class OpenAITokenPool {
   ): void {
     const old = this.tokenMetadata.get(id);
 
-    // The periodic reconcile re-sends every token. An unchanged one keeps its generation, so its
-    // Responses client, quota cache, and over-threshold state survive.
+    // The periodic reconcile and post-refresh DB NOTIFY echo re-send tokens whose active
+    // accessToken/accountId have not changed. Update stored credentials metadata (e.g. rotated
+    // refreshToken/accessTokenExpiresAt) in place without bumping generation or tearing down live
+    // WebSockets and quota caches.
     if (
       old &&
       old.name === name &&
       old.weight === weight &&
       old.active === active &&
       (old.quotaThreshold ?? null) === (quotaThreshold ?? null) &&
-      isDeepStrictEqual(old.credentials, credentials)
+      old.credentials.accessToken === credentials.accessToken &&
+      old.credentials.accountId === credentials.accountId
     ) {
+      old.credentials = credentials;
+
       return;
     }
 
@@ -332,17 +360,20 @@ export class OpenAITokenPool {
     )
       return cached;
 
-    // TTL 만료 시 조회를 공유한다. 최초 호출자의 abort로 실패해도 isQuotaEligible은 fail-open한다.
+    // TTL 만료 시 조회를 공유한다. 공유 요청은 호출자 signal과 분리해 한 요청의 중단이
+    // 동시 대기 중인 다른 요청의 quota 조회를 끊지 않도록 하고, 개별 호출자만 signal로 레이스한다.
     const pending = this.pendingRateLimits.get(tokenId);
 
-    if (pending?.token === token && pending.generation === generation) return pending.promise;
+    if (pending?.token === token && pending.generation === generation) {
+      return raceWithAbort(pending.promise, signal);
+    }
 
     const fetchPromise = (async () => {
       const result = await readOpenAIQuotaUsage({
         credentials: token.credentials,
         refreshCredentials: () => this.refreshCredentials(tokenId),
         fetch: this.fetchImpl,
-        signal,
+        signal: AbortSignal.timeout(RATE_LIMIT_LOOKUP_TIMEOUT_MS),
       });
 
       if (result.kind === "lookup_failed") throw new Error(result.reason);
@@ -363,7 +394,7 @@ export class OpenAITokenPool {
 
     this.pendingRateLimits.set(tokenId, { token, generation, promise: fetchPromise });
 
-    return fetchPromise;
+    return raceWithAbort(fetchPromise, signal);
   }
 
   async refreshCredentials(tokenId: number) {

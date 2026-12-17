@@ -226,6 +226,24 @@ describe("normalizeGrokEvent / normalizeGrokSSE", () => {
       blocks.push(block);
     expect(blocks).toEqual([{ event: "a", data: "1\n2" }]);
   });
+
+  it("cancels the underlying reader on early exit", async () => {
+    let cancelled = false;
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(sse("response.completed", { response: { id: "r1" } })));
+        controller.enqueue(encoder.encode(sse("response.output_text.delta", { delta: "trailing" })));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const events = await collect(stream);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("completed");
+    expect(cancelled).toBe(true);
+  });
 });
 
 describe("readGrokResponseHeaders", () => {

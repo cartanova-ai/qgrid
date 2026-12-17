@@ -25,6 +25,28 @@ describe("Anthropic usage cache", () => {
     await fetchUsageWithMeta(accessToken);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("deduplicates concurrent usage lookups for the same token", async () => {
+    const fetchMock = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      return new Response(
+        JSON.stringify({ five_hour: { utilization: 25, resets_at: null } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const accessToken = "sk-ant-oat01-dedup-00001";
+
+    const [first, second] = await Promise.all([
+      fetchUsageWithMeta(accessToken),
+      fetchUsageWithMeta(accessToken),
+    ]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(first.data.five_hour?.utilization).toBe(25);
+    expect(second.data.five_hour?.utilization).toBe(25);
+  });
 });
 
 describe("exchangeCodeForTokens", () => {

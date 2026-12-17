@@ -12,17 +12,8 @@
  *    디렉토리와 참조 파일을 지운다.
  * 계약 전체: packages/cli/skills/qgrid/references/antigravity-agy-runtime.md
  */
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 
 import { getLogger } from "@logtape/logtape";
 
@@ -34,6 +25,7 @@ import {
   asObject,
   configureSession,
   isAuthRequired,
+  type OpenedAgySession,
   openSession,
   promptBlock,
   toolName,
@@ -54,6 +46,22 @@ const logger = getLogger(["qgrid", "antigravity-image"]);
 export const AGY_IMAGE_TOOL = "generate_image";
 
 const SESSION_CLOSE_WAIT_MS = 5_000;
+
+const pendingImageCleanups = new Set<Promise<void>>();
+
+function trackImageCleanup(task: Promise<void>): void {
+  pendingImageCleanups.add(task);
+  void task.finally(() => {
+    pendingImageCleanups.delete(task);
+  });
+}
+
+/** 진행 중인 비동기 세션 종료·임시 디렉토리 정리가 끝날 때까지 기다린다(정상 종료용). */
+export async function drainPendingImageCleanups(): Promise<void> {
+  while (pendingImageCleanups.size > 0) {
+    await Promise.allSettled(pendingImageCleanups);
+  }
+}
 
 export const agyImagePool = new AgyAcpPool({
   agent: { name: ANTIGRAVITY_IMAGE_AGENT_NAME, tools: [AGY_IMAGE_TOOL] },
@@ -108,31 +116,78 @@ export async function runAgyImageTurn(
 
   const pool = deps.pool ?? agyImagePool;
   const startedAt = Date.now();
-  const refs = writeReferenceImages(deps.refsDir ?? antigravityImageRefsDir(), req.referenceImages);
+  const deadlineAt = startedAt + req.timeoutMs;
+  const timeoutMessage = `agy session timeout after ${req.timeoutMs / 1000}s`;
+
+  const refs = await writeReferenceImages(
+    deps.refsDir ?? antigravityImageRefsDir(),
+    req.referenceImages,
+  );
+
+  let cleanupScheduled = false;
 
   try {
-    const connection = await pool.acquire(req.home);
-    const sessionId = await openSession(connection, pool, imageSystemPrompt(req, refs.paths));
+    const connection = await pool.acquire(req.home, {
+      abortSignal: req.abortSignal,
+      timeoutMs: Math.max(0, deadlineAt - Date.now()),
+      timeoutMessage,
+    });
+
+    const opened = await openSession(connection, pool, imageSystemPrompt(req, refs.paths), {
+      abortSignal: req.abortSignal,
+      timeoutMs: Math.max(0, deadlineAt - Date.now()),
+      timeoutMessage,
+    });
 
     try {
-      return await promptImageSession(connection, pool, req, sessionId, refs.paths, startedAt);
+      return await promptImageSession(
+        connection,
+        pool,
+        req,
+        opened,
+        refs.paths,
+        startedAt,
+        deadlineAt,
+        timeoutMessage,
+      );
     } finally {
-      connection.detachSession(sessionId);
-
-      // brain 디렉토리는 세션을 닫은 뒤에 지운다. 닫기 전에 지우면 agy 가 세션 파일을 다시 쓸 수 있다.
-      // 닫기 응답이 오지 않아도 요청이 멈추지 않도록 기다림에 상한을 둔다.
-      const closed = connection.request("session/close", { sessionId }).catch((cause: unknown) => {
-        logger.debug(
-          `session/close failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        );
-      });
-
-      await Promise.race([closed, delay(SESSION_CLOSE_WAIT_MS, undefined, { ref: false })]);
-      removeBrainDir(req.home, sessionId);
+      connection.detachSession(opened.sessionId);
+      cleanupScheduled = true;
+      trackImageCleanup(
+        closeImageSessionAndClean(connection, req.home, opened.sessionId, refs.dir),
+      );
     }
   } finally {
-    if (refs.dir) rmSync(refs.dir, { recursive: true, force: true });
+    if (!cleanupScheduled && refs.dir) {
+      trackImageCleanup(removeTempDir(refs.dir));
+    }
   }
+}
+
+async function closeImageSessionAndClean(
+  connection: AgyImageConnection,
+  home: string,
+  sessionId: string,
+  refsDir: string | null,
+): Promise<void> {
+  // brain 디렉토리는 세션을 닫은 뒤에 지운다. 닫기 전에 지우면 agy 가 세션 파일을 다시 쓸 수 있다.
+  // 닫기 응답이 오면 타임아웃 타이머가 즉시 해제되고, 응답이 없어도 상한 뒤 정리를 진행한다.
+  const closeThenCleanBrain = connection
+    .request("session/close", { sessionId }, { timeoutMs: SESSION_CLOSE_WAIT_MS, unref: true })
+    .catch((cause: unknown) => {
+      logger.debug(
+        `session/close failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    })
+    .then(() => removeBrainDir(home, sessionId));
+
+  if (refsDir) {
+    await Promise.all([closeThenCleanBrain, removeTempDir(refsDir)]);
+
+    return;
+  }
+
+  await closeThenCleanBrain;
 }
 
 type AgyImageConnection = Awaited<ReturnType<AgyAcpPool["acquire"]>>;
@@ -141,10 +196,13 @@ async function promptImageSession(
   connection: AgyImageConnection,
   pool: AgyAcpPool,
   req: AgyImageRequest,
-  sessionId: string,
+  opened: OpenedAgySession,
   refPaths: readonly string[],
   startedAt: number,
+  deadlineAt: number,
+  timeoutMessage: string,
 ): Promise<AgyImageResult> {
+  const { sessionId } = opened;
   const expected = { refPaths: new Set(refPaths), aspectRatio: req.aspectRatio };
   let rejected: Error | null = null;
   let toolCallId: string | undefined;
@@ -155,11 +213,21 @@ async function promptImageSession(
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    await configureSession(connection, sessionId, {
-      model: ANTIGRAVITY_IMAGE_DRIVER_MODEL,
-      thought_level: ANTIGRAVITY_IMAGE_DRIVER_EFFORT,
-      mode: "default",
-    });
+    await configureSession(
+      connection,
+      sessionId,
+      {
+        model: ANTIGRAVITY_IMAGE_DRIVER_MODEL,
+        thought_level: ANTIGRAVITY_IMAGE_DRIVER_EFFORT,
+        mode: "default",
+      },
+      {
+        deadlineAt,
+        abortSignal: req.abortSignal,
+        timeoutMessage,
+        initialConfigValues: opened.configValues,
+      },
+    );
 
     // 세션을 여는 동안 끊긴 요청은 이미지를 그리기 전에 멈춘다. abort 리스너는 아래에서야 걸린다.
     if (req.abortSignal?.aborted) throw new Error("aborted");
@@ -203,8 +271,8 @@ async function promptImageSession(
       });
 
       timer = setTimeout(
-        () => stop(new Error(`agy session timeout after ${req.timeoutMs / 1000}s`)),
-        Math.max(0, startedAt + req.timeoutMs - Date.now()),
+        () => stop(new Error(timeoutMessage)),
+        Math.max(0, deadlineAt - Date.now()),
       );
       const onAbort = () => stop(new Error("aborted"));
       req.abortSignal?.addEventListener("abort", onAbort, { once: true });
@@ -249,7 +317,7 @@ async function promptImageSession(
       );
     }
 
-    const image = readGeneratedImage(req.home, sessionId);
+    const image = await readGeneratedImage(req.home, sessionId);
     const usage = asObject(result.usage) ?? {};
 
     const generated: AgyImageResult = {
@@ -378,27 +446,32 @@ const REFERENCE_EXTENSIONS = new Map([
   ["image/webp", "webp"],
 ]);
 
-function writeReferenceImages(refsDir: string, refs: AgyImageFile[]): WrittenReferences {
+async function writeReferenceImages(
+  refsDir: string,
+  refs: AgyImageFile[],
+): Promise<WrittenReferences> {
   if (refs.length === 0) return { dir: null, paths: [] };
 
-  mkdirSync(refsDir, { recursive: true, mode: AGENT_DIR_MODE });
-  const dir = mkdtempSync(path.join(refsDir, "req-"));
-  chmodSync(dir, AGENT_DIR_MODE);
+  await mkdir(refsDir, { recursive: true, mode: AGENT_DIR_MODE });
+  const dir = await mkdtemp(path.join(refsDir, "req-"));
+  await chmod(dir, AGENT_DIR_MODE);
 
   try {
-    const paths = refs.map((ref, index) => {
-      const extension = REFERENCE_EXTENSIONS.get(ref.mediaType);
+    const paths = await Promise.all(
+      refs.map(async (ref, index) => {
+        const extension = REFERENCE_EXTENSIONS.get(ref.mediaType);
 
-      if (!extension) throw new Error(`unsupported reference image type ${ref.mediaType}`);
-      const file = path.join(dir, `ref-${index + 1}.${extension}`);
-      writeFileSync(file, ref.bytes, { mode: AGENT_FILE_MODE });
+        if (!extension) throw new Error(`unsupported reference image type ${ref.mediaType}`);
+        const file = path.join(dir, `ref-${index + 1}.${extension}`);
+        await writeFile(file, ref.bytes, { mode: AGENT_FILE_MODE });
 
-      return file;
-    });
+        return file;
+      }),
+    );
 
     return { dir, paths };
   } catch (e) {
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
     throw e;
   }
 }
@@ -411,7 +484,7 @@ export function agyBrainDir(home: string, sessionId: string): string {
 }
 
 /** agy 가 세션 brain 디렉토리 맨 위에 저장한 이미지 파일 하나를 읽는다. 없거나 여럿이면 실패한다. */
-function readGeneratedImage(home: string, sessionId: string): AgyImageFile {
+async function readGeneratedImage(home: string, sessionId: string): Promise<AgyImageFile> {
   if (!SESSION_ID.test(sessionId)) {
     throw new AgyImageTurnError(
       `agy returned an unexpected session id ${JSON.stringify(sessionId)}`,
@@ -419,14 +492,16 @@ function readGeneratedImage(home: string, sessionId: string): AgyImageFile {
   }
 
   const dir = agyBrainDir(home, sessionId);
-  let files: string[];
+  const files: string[] = [];
 
   try {
-    files = readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && IMAGE_FILE.test(entry.name))
-      .map((entry) => entry.name);
+    const entries = await readdir(dir, { withFileTypes: true });
+
+    for (const entry of entries) {
+      if (entry.isFile() && IMAGE_FILE.test(entry.name)) files.push(entry.name);
+    }
   } catch {
-    files = [];
+    // 디렉토리가 없거나 읽을 수 없으면 files 는 비어 있다.
   }
 
   if (files.length !== 1) {
@@ -435,7 +510,8 @@ function readGeneratedImage(home: string, sessionId: string): AgyImageFile {
     );
   }
 
-  const bytes = new Uint8Array(readFileSync(path.join(dir, files[0]!)));
+  const raw = await readFile(path.join(dir, files[0]!));
+  const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
   const mediaType = sniffImageMediaType(bytes);
 
   if (!mediaType)
@@ -444,14 +520,24 @@ function readGeneratedImage(home: string, sessionId: string): AgyImageFile {
   return { bytes, mediaType };
 }
 
-function removeBrainDir(home: string, sessionId: string): void {
+async function removeBrainDir(home: string, sessionId: string): Promise<void> {
   if (!SESSION_ID.test(sessionId)) return;
 
   try {
-    rmSync(agyBrainDir(home, sessionId), { recursive: true, force: true });
+    await rm(agyBrainDir(home, sessionId), { recursive: true, force: true });
   } catch (cause: unknown) {
     logger.warn(
       `failed to remove agy brain dir for ${sessionId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+  }
+}
+
+async function removeTempDir(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch (cause: unknown) {
+    logger.warn(
+      `failed to remove agy image refs dir ${dir}: ${cause instanceof Error ? cause.message : String(cause)}`,
     );
   }
 }

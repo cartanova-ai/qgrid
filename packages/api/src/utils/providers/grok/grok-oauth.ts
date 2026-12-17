@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 
 
 import { z } from "zod";
 
+import { providerFetch } from "../common/http-client";
 import {
   GROK_AUTH_ISSUER,
   GROK_BUILD_VERSION,
@@ -102,10 +103,12 @@ const DiscoveryDocument = z.looseObject({
 });
 
 let discoveryCache: { endpoints: GrokOAuthEndpoints; fetchedAt: number } | undefined;
+let discoveryInFlight: Promise<GrokOAuthEndpoints> | undefined;
 
 /** Clears the module-level discovery cache (tests and operator resets). */
 export function resetGrokDiscoveryCache(): void {
   discoveryCache = undefined;
+  discoveryInFlight = undefined;
 }
 
 // A discovery document that redirected the token endpoint off xAI would ship refresh tokens to a
@@ -133,16 +136,32 @@ export interface GrokOAuthIo {
 }
 
 /**
- * `GET {issuer}/.well-known/openid-configuration`, cached 24 h. Any failure uses the fallback
- * endpoints without caching them, so the next call retries discovery.
+ * `GET {issuer}/.well-known/openid-configuration`, cached 24 h. Concurrent refreshes share one
+ * in-flight request. Any failure uses the fallback endpoints without caching them, so the next
+ * call retries discovery.
  */
 export async function getGrokOAuthEndpoints(io: GrokOAuthIo = {}): Promise<GrokOAuthEndpoints> {
-  const fetchImpl = io.fetch ?? globalThis.fetch;
+  const fetchImpl = io.fetch ?? providerFetch;
   const now = io.now ?? Date.now;
   const cached = discoveryCache;
 
   if (cached && now() - cached.fetchedAt < GROK_DISCOVERY_TTL_MS) return cached.endpoints;
 
+  if (discoveryInFlight) return discoveryInFlight;
+
+  const task = fetchOAuthDiscovery(fetchImpl, now).finally(() => {
+    if (discoveryInFlight === task) discoveryInFlight = undefined;
+  });
+
+  discoveryInFlight = task;
+
+  return task;
+}
+
+async function fetchOAuthDiscovery(
+  fetchImpl: GrokFetch,
+  now: () => number,
+): Promise<GrokOAuthEndpoints> {
   try {
     const response = await fetchImpl(`${GROK_AUTH_ISSUER}/.well-known/openid-configuration`, {
       method: "GET",
@@ -409,7 +428,7 @@ export interface FinishGrokLoginInput extends GrokOAuthIo {
  * `GET /user?include=subscription`), and builds stored credentials.
  */
 export async function finishGrokLogin(input: FinishGrokLoginInput): Promise<GrokCredentials> {
-  const fetchImpl = input.fetch ?? globalThis.fetch;
+  const fetchImpl = input.fetch ?? providerFetch;
   const now = input.now ?? Date.now;
   const { tokens } = input;
 
@@ -512,7 +531,7 @@ export interface CompleteGrokOAuthInput extends GrokOAuthIo {
 }
 
 export async function completeGrokOAuth(input: CompleteGrokOAuthInput): Promise<GrokCredentials> {
-  const fetchImpl = input.fetch ?? globalThis.fetch;
+  const fetchImpl = input.fetch ?? providerFetch;
   const callback = parseGrokCallbackInput(input.codeOrUrl);
 
   // A bare code carries no state; the caller binds it to the pending login (oidc/login.rs:452-455).
@@ -622,7 +641,7 @@ function deviceHeaders(): Record<string, string> {
 }
 
 export async function startGrokDeviceCode(io: GrokOAuthIo = {}): Promise<GrokDeviceCode> {
-  const fetchImpl = io.fetch ?? globalThis.fetch;
+  const fetchImpl = io.fetch ?? providerFetch;
   let response: Response;
 
   try {
@@ -703,7 +722,7 @@ export interface PollGrokDeviceCodeInput extends GrokOAuthIo {
 export async function pollGrokDeviceCode(
   input: PollGrokDeviceCodeInput,
 ): Promise<GrokDevicePollResult> {
-  const fetchImpl = input.fetch ?? globalThis.fetch;
+  const fetchImpl = input.fetch ?? providerFetch;
   const interval = Math.max(1, Math.ceil(input.interval));
   let response: Response;
 

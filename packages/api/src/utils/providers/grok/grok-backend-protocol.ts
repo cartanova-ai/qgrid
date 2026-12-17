@@ -7,7 +7,7 @@ import {
   isJsonObject,
   type JsonObject,
   type JsonValue,
-  jsonValueSchema,
+  jsonString,
 } from "../common/provider-types";
 import { type GrokReasoningEffort } from "./grok-constants";
 
@@ -163,7 +163,7 @@ export function buildGrokResponsesRequest(options: GrokResponsesOptions): GrokRe
 }
 
 export interface GrokEncodedBody {
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
   contentEncoding: "zstd" | undefined;
 }
 
@@ -175,8 +175,13 @@ export async function encodeGrokRequestBody(
 ): Promise<GrokEncodedBody & { contentEncoding: "zstd" }> {
   const compressed = await zstdCompressAsync(Buffer.from(JSON.stringify(body), "utf8"));
 
+  const bytes =
+    compressed.buffer instanceof ArrayBuffer
+      ? new Uint8Array(compressed.buffer, compressed.byteOffset, compressed.byteLength)
+      : new Uint8Array(compressed);
+
   return {
-    bytes: new Uint8Array(compressed.buffer, compressed.byteOffset, compressed.byteLength),
+    bytes,
     contentEncoding: "zstd",
   };
 }
@@ -258,30 +263,6 @@ const WireUsage = z.object({
     .nullish(),
 });
 
-// Items arrive from JSON.parse, so every extra member is a JSON value.
-const WireItem = z.object({ type: z.string() }).catchall(jsonValueSchema);
-
-const WireResponse = z.looseObject({
-  id: z.string().optional(),
-  model: z.string().optional(),
-  status: z.string().optional(),
-  usage: WireUsage.nullish(),
-  output: z.array(WireItem).optional(),
-  incomplete_details: z.object({ reason: z.string().optional() }).nullish(),
-  error: z.object({ message: z.string().optional(), code: z.string().optional() }).nullish(),
-});
-
-const WireEvent = z.looseObject({
-  type: z.string(),
-  response: WireResponse.optional(),
-  item: WireItem.optional(),
-  item_id: z.string().optional(),
-  delta: z.string().optional(),
-  message: z.string().optional(),
-  code: z.string().nullish(),
-  error: z.object({ message: z.string().optional(), code: z.string().optional() }).nullish(),
-});
-
 export function grokUsageFrom(usage: z.infer<typeof WireUsage>): GrokUsage {
   const inputTokens = usage.input_tokens ?? 0;
   const outputTokens = usage.output_tokens ?? 0;
@@ -318,6 +299,95 @@ export interface GrokRawSSEEvent {
   data: string;
 }
 
+function asOutputItem(value: JsonValue): GrokOutputItem | undefined {
+  if (!isJsonObject(value)) return undefined;
+
+  if (jsonString(value.type) === undefined) return undefined;
+
+  // SAFETY: `value` is a JsonObject whose `type` property was verified to be a string; all nested
+  // fields already came from JSON.parse so they are valid JsonValues without recursive cloning.
+  return value as GrokOutputItem;
+}
+
+function optionalStringField(obj: JsonObject, key: string): string | undefined {
+  const value = obj[key];
+
+  if (value === undefined) return undefined;
+  const text = jsonString(value);
+
+  if (text === undefined) {
+    throw new GrokProtocolError(`Unexpected Grok SSE event shape: ${key} must be a string`);
+  }
+
+  return text;
+}
+
+function nullishStringField(obj: JsonObject, key: string): string | undefined {
+  const value = obj[key];
+
+  if (value === undefined || value === null) return undefined;
+  const text = jsonString(value);
+
+  if (text === undefined) {
+    throw new GrokProtocolError(`Unexpected Grok SSE event shape: ${key} must be a string`);
+  }
+
+  return text;
+}
+
+function optionalObjectField(obj: JsonObject, key: string): JsonObject | undefined {
+  const value = obj[key];
+
+  if (value === undefined || value === null) return undefined;
+
+  if (!isJsonObject(value)) {
+    throw new GrokProtocolError(`Unexpected Grok SSE event shape: ${key} must be an object`);
+  }
+
+  return value;
+}
+
+function parseResponseUsage(response: JsonObject | undefined): GrokUsage | undefined {
+  const rawUsage = response?.usage;
+
+  if (rawUsage === undefined || rawUsage === null) return undefined;
+  const parsed = WireUsage.safeParse(rawUsage);
+
+  if (!parsed.success) {
+    throw new GrokProtocolError(`Unexpected Grok SSE event shape: ${parsed.error.message}`);
+  }
+
+  return grokUsageFrom(parsed.data);
+}
+
+function parseResponseOutput(response: JsonObject | undefined): GrokOutputItem[] | undefined {
+  const rawOutput = response?.output;
+
+  if (rawOutput === undefined) return undefined;
+
+  if (!Array.isArray(rawOutput)) {
+    throw new GrokProtocolError(
+      "Unexpected Grok SSE event shape: response.output must be an array",
+    );
+  }
+
+  const items: GrokOutputItem[] = [];
+
+  for (const entry of rawOutput) {
+    const item = asOutputItem(entry);
+
+    if (!item) {
+      throw new GrokProtocolError(
+        "Unexpected Grok SSE event shape: response.output item must be an object with string type",
+      );
+    }
+
+    items.push(item);
+  }
+
+  return items;
+}
+
 /**
  * Normalizes one SSE block. Returns `undefined` for well-formed events that carry nothing a
  * caller consumes (`response.in_progress`, part/done bookkeeping). Terminal events are
@@ -335,80 +405,129 @@ export function normalizeGrokEvent(raw: GrokRawSSEEvent): GrokNormalizedEvent | 
     throw new GrokProtocolError(`Invalid Grok SSE JSON: ${String(error)}`);
   }
 
+  if (!isJsonObject(json)) {
+    throw new GrokProtocolError("Unexpected Grok SSE event shape: expected object");
+  }
+
   // An SSE `event:` line names the type when the payload object omits it.
-  const withType =
-    isJsonObject(json) && !("type" in json) && raw.event ? { ...json, type: raw.event } : json;
+  const rawType = json.type;
+  const type = rawType === undefined ? raw.event : jsonString(rawType);
 
-  const parsed = WireEvent.safeParse(withType);
+  if (type === undefined) {
+    throw new GrokProtocolError("Unexpected Grok SSE event shape: missing event type");
+  }
 
-  if (!parsed.success)
-    throw new GrokProtocolError(`Unexpected Grok SSE event shape: ${parsed.error.message}`);
-  const event = parsed.data;
-  const response = event.response;
+  switch (type) {
+    case "response.output_text.delta": {
+      const delta = optionalStringField(json, "delta");
 
-  switch (event.type) {
+      if (delta === undefined) return undefined;
+      const itemId = optionalStringField(json, "item_id");
+
+      return itemId
+        ? { type: "text-delta", text: delta, itemId }
+        : { type: "text-delta", text: delta };
+    }
+
+    case "response.reasoning_summary_text.delta": {
+      const delta = optionalStringField(json, "delta");
+
+      if (delta === undefined) return undefined;
+      const itemId = optionalStringField(json, "item_id");
+
+      return itemId
+        ? { type: "reasoning-summary-delta", text: delta, itemId }
+        : { type: "reasoning-summary-delta", text: delta };
+    }
+
+    case "response.in_progress":
+    case "response.content_part.added":
+    case "response.content_part.done":
+    case "response.output_text.done":
+    case "response.reasoning_summary_part.added":
+    case "response.reasoning_summary_part.done":
+    case "response.reasoning_summary_text.done":
+      return undefined;
+
+    case "response.output_item.added":
+    case "response.output_item.done": {
+      const rawItem = json.item;
+
+      if (rawItem === undefined) return undefined;
+      const item = asOutputItem(rawItem);
+
+      if (!item) {
+        throw new GrokProtocolError(
+          "Unexpected Grok SSE event shape: item must be an object with string type",
+        );
+      }
+
+      return {
+        type: "output-item",
+        item,
+        completed: type === "response.output_item.done",
+      };
+    }
+
     case "response.created": {
+      const response = optionalObjectField(json, "response");
       const created: GrokNormalizedEvent = { type: "created" };
+      const responseId = response ? optionalStringField(response, "id") : undefined;
+      const model = response ? optionalStringField(response, "model") : undefined;
 
-      if (response?.id) created.responseId = response.id;
+      if (responseId) created.responseId = responseId;
 
-      if (response?.model) created.model = response.model;
+      if (model) created.model = model;
 
       return created;
     }
 
-    case "response.output_text.delta":
-      if (event.delta === undefined) return undefined;
-
-      return event.item_id
-        ? { type: "text-delta", text: event.delta, itemId: event.item_id }
-        : { type: "text-delta", text: event.delta };
-    case "response.reasoning_summary_text.delta":
-      if (event.delta === undefined) return undefined;
-
-      return event.item_id
-        ? { type: "reasoning-summary-delta", text: event.delta, itemId: event.item_id }
-        : { type: "reasoning-summary-delta", text: event.delta };
-    case "response.output_item.added":
-    case "response.output_item.done":
-      if (!event.item) return undefined;
-
-      return {
-        type: "output-item",
-        item: event.item,
-        completed: event.type === "response.output_item.done",
-      };
     case "response.completed": {
-      const usage = response?.usage ? grokUsageFrom(response.usage) : undefined;
+      const response = optionalObjectField(json, "response");
+      const usage = parseResponseUsage(response);
+      const output = parseResponseOutput(response);
+      const responseId = response ? (optionalStringField(response, "id") ?? "") : "";
+      const model = response ? optionalStringField(response, "model") : undefined;
 
       const completed: GrokNormalizedEvent = {
         type: "completed",
         terminal: true,
-        responseId: response?.id ?? "",
+        responseId,
       };
 
-      if (response?.model) completed.model = response.model;
+      if (model) completed.model = model;
 
       if (usage) completed.usage = usage;
 
-      if (response?.output) completed.output = response.output;
+      if (output) completed.output = output;
 
       return completed;
     }
 
     case "response.incomplete": {
-      const usage = response?.usage ? grokUsageFrom(response.usage) : undefined;
-      const reason = response?.incomplete_details?.reason;
+      const response = optionalObjectField(json, "response");
+      const usage = parseResponseUsage(response);
+
+      const incompleteDetails = response
+        ? optionalObjectField(response, "incomplete_details")
+        : undefined;
+
+      const reason = incompleteDetails
+        ? optionalStringField(incompleteDetails, "reason")
+        : undefined;
+
+      const responseId = response ? (optionalStringField(response, "id") ?? "") : "";
+      const model = response ? optionalStringField(response, "model") : undefined;
 
       const incomplete: GrokNormalizedEvent = {
         type: "incomplete",
         terminal: true,
-        responseId: response?.id ?? "",
+        responseId,
       };
 
       if (reason) incomplete.reason = reason;
 
-      if (response?.model) incomplete.model = response.model;
+      if (model) incomplete.model = model;
 
       if (usage) incomplete.usage = usage;
 
@@ -417,9 +536,20 @@ export function normalizeGrokEvent(raw: GrokRawSSEEvent): GrokNormalizedEvent | 
 
     case "response.failed":
     case "error": {
-      const nested = event.error ?? response?.error ?? undefined;
-      const message = nested?.message ?? event.message ?? `Grok stream ended with ${event.type}`;
-      const code = nested?.code ?? event.code ?? undefined;
+      const response = optionalObjectField(json, "response");
+
+      const nested =
+        optionalObjectField(json, "error") ??
+        (response ? optionalObjectField(response, "error") : undefined);
+
+      const message =
+        (nested ? optionalStringField(nested, "message") : undefined) ??
+        optionalStringField(json, "message") ??
+        `Grok stream ended with ${type}`;
+
+      const code =
+        (nested ? optionalStringField(nested, "code") : undefined) ??
+        nullishStringField(json, "code");
 
       return { type: "error", terminal: true, error: new GrokProtocolError(message, code) };
     }
@@ -429,25 +559,50 @@ export function normalizeGrokEvent(raw: GrokRawSSEEvent): GrokNormalizedEvent | 
   }
 }
 
-function parseSSEBlock(block: string): GrokRawSSEEvent | undefined {
-  const data: string[] = [];
+function parseSSEBlock(
+  source: string,
+  blockStart: number,
+  blockEnd: number,
+): GrokRawSSEEvent | undefined {
+  let firstData: string | undefined;
+  let extraData: string[] | undefined;
   let event: string | undefined;
+  let lineStart = blockStart;
 
-  for (const line of block.split("\n")) {
-    if (line.startsWith(":")) continue;
-    const separator = line.indexOf(":");
-    const field = separator < 0 ? line : line.slice(0, separator);
-    let value = separator < 0 ? "" : line.slice(separator + 1);
+  while (lineStart <= blockEnd) {
+    const nl = source.indexOf("\n", lineStart);
+    const lineEnd = nl === -1 || nl > blockEnd ? blockEnd : nl;
 
-    if (value.startsWith(" ")) value = value.slice(1);
+    if (lineEnd > lineStart && source.charCodeAt(lineStart) !== 0x3a) {
+      // Not a comment line (':').
+      const colon = source.indexOf(":", lineStart);
+      const hasColon = colon !== -1 && colon < lineEnd;
+      const field = source.slice(lineStart, hasColon ? colon : lineEnd);
+      let valueStart = hasColon ? colon + 1 : lineEnd;
 
-    if (field === "data") data.push(value);
-    else if (field === "event") event = value;
+      if (valueStart < lineEnd && source.charCodeAt(valueStart) === 0x20) valueStart++;
+
+      if (field === "data") {
+        const value = source.slice(valueStart, lineEnd);
+
+        if (firstData === undefined) {
+          firstData = value;
+        } else {
+          if (!extraData) extraData = [firstData];
+          extraData.push(value);
+        }
+      } else if (field === "event") {
+        event = source.slice(valueStart, lineEnd);
+      }
+    }
+
+    if (nl === -1 || nl >= blockEnd) break;
+    lineStart = nl + 1;
   }
 
-  if (!data.length) return undefined;
+  if (firstData === undefined) return undefined;
 
-  const parsed: GrokRawSSEEvent = { data: data.join("\n") };
+  const parsed: GrokRawSSEEvent = { data: extraData ? extraData.join("\n") : firstData };
 
   if (event !== undefined) parsed.event = event;
 
@@ -461,9 +616,11 @@ export async function* parseGrokSSE(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let cursor = 0;
   // A trailing CR may be the first half of a CRLF split across chunks; hold it back.
   let pending = "";
   let first = true;
+  let completed = false;
 
   try {
     while (true) {
@@ -481,25 +638,38 @@ export async function* parseGrokSSE(
         chunk = chunk.slice(0, -1);
       }
 
-      buffer += chunk.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+      if (chunk.includes("\r")) {
+        chunk = chunk.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+      }
+
+      buffer += chunk;
       let index: number;
 
-      while ((index = buffer.indexOf("\n\n")) >= 0) {
-        const block = parseSSEBlock(buffer.slice(0, index));
-        buffer = buffer.slice(index + 2);
+      while ((index = buffer.indexOf("\n\n", cursor)) >= 0) {
+        const block = parseSSEBlock(buffer, cursor, index);
+        cursor = index + 2;
 
         if (block) yield block;
       }
 
-      if (done) break;
+      if (cursor > 0) {
+        buffer = cursor < buffer.length ? buffer.slice(cursor) : "";
+        cursor = 0;
+      }
+
+      if (done) {
+        completed = true;
+        break;
+      }
     }
 
     if (buffer.trim()) {
-      const block = parseSSEBlock(buffer);
+      const block = parseSSEBlock(buffer, 0, buffer.length);
 
       if (block) yield block;
     }
   } finally {
+    if (!completed) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }

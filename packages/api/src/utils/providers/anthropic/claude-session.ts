@@ -13,9 +13,11 @@
  *  - stream-json 직렬화 시 SDK envelope(uuid/session_id/parent_tool_use_id) decorate.
  */
 
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { StringDecoder } from "node:string_decoder";
 
 import { type JsonValue, type TokenUsageBreakdown, type UserInput } from "../common/provider-types";
 import { ARGV_SAFE_MAX_UTF8_BYTES } from "../common/schema-validation";
@@ -131,13 +133,50 @@ export function ensureConfigDir(tokenId: number): string {
   return dir;
 }
 
+async function ensureConfigDirAsync(tokenId: number): Promise<string> {
+  const dir = anthropicConfigDir(tokenId);
+  await mkdir(dir, { recursive: true });
+  await Promise.all([
+    writeFile(`${dir}/.claude.json`, "{}"),
+    writeFile(`${dir}/settings.json`, "{}"),
+  ]);
+
+  return dir;
+}
+
 let cwdEnsured = false;
 
-function ensureCwd(): void {
+async function ensureCwdAsync(): Promise<void> {
   if (cwdEnsured) return;
-  mkdirSync(`${ANTHROPIC_CLAUDE_CWD}/.claude`, { recursive: true });
-  writeFileSync(`${ANTHROPIC_CLAUDE_CWD}/.claude/settings.json`, "{}");
+  await mkdir(`${ANTHROPIC_CLAUDE_CWD}/.claude`, { recursive: true });
+  await writeFile(`${ANTHROPIC_CLAUDE_CWD}/.claude/settings.json`, "{}");
   cwdEnsured = true;
+}
+
+function cleanupSpawnFile(filePath: string | undefined): void {
+  if (!filePath) return;
+  void unlink(filePath).catch(() => {});
+}
+
+const SIGKILL_ESCALATION_MS = 5_000;
+
+function terminateChildProcess(child: ChildProcess): void {
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    return;
+  }
+
+  const killTimer = setTimeout(() => {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+  }, SIGKILL_ESCALATION_MS);
+
+  killTimer.unref?.();
+  child.once("exit", () => clearTimeout(killTimer));
 }
 
 // spawn args 구성. 멀티턴/격리/structured 모드 반영.
@@ -230,19 +269,27 @@ export function runClaudeSession(
   const sessionId = randomUUID();
   const workerId = makeAnthropicWorkerId(req.tokenId);
 
-  return withSessionLock(sessionId, () => {
-    ensureCwd();
-    const configDir = ensureConfigDir(req.tokenId);
+  return withSessionLock(sessionId, async () => {
+    if (req.abortSignal?.aborted) {
+      throw new Error("aborted");
+    }
+
+    const [, configDir] = await Promise.all([ensureCwdAsync(), ensureConfigDirAsync(req.tokenId)]);
+
+    if (req.abortSignal?.aborted) {
+      throw new Error("aborted");
+    }
 
     // 시스템 프롬프트를 크기로 분기: 128KB(argv 한계)의 절반을 넘으면 파일로 넘겨 E2BIG 회피.
     // 작은 프롬프트는 파일 I/O 없이 기존 inline 경로를 그대로 쓴다(대부분의 호출).
-    // 실제 파일 쓰기는 abort 체크 이후(Promise 안)로 미뤄, 이미 취소된 요청엔 쓰지 않는다.
     const system = req.system ?? "";
     const useSystemPromptFile = Buffer.byteLength(system, "utf8") > SYSTEM_PROMPT_ARGV_MAX_BYTES;
 
     const systemPromptFile = useSystemPromptFile
       ? `${configDir}/system-prompt-${sessionId}.txt`
       : undefined;
+
+    if (systemPromptFile) await writeFile(systemPromptFile, system);
 
     const args = buildClaudeArgs({
       model,
@@ -264,13 +311,11 @@ export function runClaudeSession(
 
     return new Promise<ClaudeSessionResult>((resolve, reject) => {
       if (req.abortSignal?.aborted) {
+        cleanupSpawnFile(systemPromptFile);
         reject(new Error("aborted"));
 
         return;
       }
-
-      // 대형 시스템 프롬프트는 spawn 직전에 파일로 기록(argv E2BIG 회피). 종료 시 정리한다.
-      if (systemPromptFile) writeFileSync(systemPromptFile, system);
 
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
@@ -299,6 +344,8 @@ export function runClaudeSession(
 
       let settled = false;
       let buffer = "";
+      let scanOffset = 0;
+      const stdoutDecoder = new StringDecoder("utf8");
       const streamState: ClaudeStreamJsonState = {};
       const ttftTracker = createTtftTracker();
       let ttftReported = false;
@@ -322,27 +369,14 @@ export function runClaudeSession(
       });
       const stderrSuffix = () => (stderrBuf.trim() ? ` — stderr: ${stderrBuf.trim()}` : "");
 
-      // spawn 시 쓴 임시 시스템 프롬프트 파일 정리(한 번만). 모든 종료 경로에서 호출한다.
-      // 누락돼도 다음 ensureConfigDir 가 디렉토리를 재사용할 뿐이지만, sessionId 별 파일이라
-      // 쌓이면 디스크가 차므로 settle 시 즉시 지운다.
-      const cleanupSpawnFiles = () => {
-        if (!systemPromptFile) return;
-
-        try {
-          unlinkSync(systemPromptFile);
-        } catch {
-          // 이미 없거나 권한 문제면 무시 — 정리는 best-effort.
-        }
-      };
-
       let cleanupAbort: (() => void) | undefined;
 
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         cleanupAbort?.();
-        cleanupSpawnFiles();
-        child.kill();
+        cleanupSpawnFile(systemPromptFile);
+        terminateChildProcess(child);
         reject(new Error(`Claude session timeout after ${req.timeoutMs / 1000}s`));
       }, req.timeoutMs);
 
@@ -351,7 +385,7 @@ export function runClaudeSession(
         settled = true;
         clearTimeout(timer);
         cleanupAbort?.();
-        cleanupSpawnFiles();
+        cleanupSpawnFile(systemPromptFile);
         resolve({ ...result, sessionId, workerId, ttftMs: ttftTracker.value() });
       };
 
@@ -360,8 +394,8 @@ export function runClaudeSession(
         settled = true;
         clearTimeout(timer);
         cleanupAbort?.();
-        cleanupSpawnFiles();
-        child.kill();
+        cleanupSpawnFile(systemPromptFile);
+        terminateChildProcess(child);
         reject(new Error("aborted"));
       };
 
@@ -370,11 +404,24 @@ export function runClaudeSession(
 
       child.stdout?.on("data", (d: Buffer) => {
         if (settled) return;
-        buffer += d.toString();
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
+        const decoded = stdoutDecoder.write(d);
 
-        for (const line of lines) {
+        if (decoded.length === 0) return;
+        buffer += decoded;
+
+        let newlineIdx = buffer.indexOf("\n", scanOffset);
+
+        if (newlineIdx === -1) {
+          scanOffset = buffer.length;
+
+          return;
+        }
+
+        let lineStart = 0;
+
+        while (newlineIdx !== -1) {
+          const line = buffer.slice(lineStart, newlineIdx);
+
           const result = handleStreamJsonLine(line, onTrackedDelta, {
             state: streamState,
           });
@@ -384,15 +431,34 @@ export function runClaudeSession(
 
             return;
           }
+
+          lineStart = newlineIdx + 1;
+          newlineIdx = buffer.indexOf("\n", lineStart);
         }
+
+        buffer = lineStart === buffer.length ? "" : buffer.slice(lineStart);
+        scanOffset = buffer.length;
       });
 
       child.on("close", () => {
         if (settled) return;
+
+        const tail = buffer + stdoutDecoder.end();
+
+        if (tail.length > 0) {
+          const result = handleStreamJsonLine(tail, onTrackedDelta, { state: streamState });
+
+          if (result) {
+            finish(result);
+
+            return;
+          }
+        }
+
         settled = true;
         clearTimeout(timer);
         cleanupAbort?.();
-        cleanupSpawnFiles();
+        cleanupSpawnFile(systemPromptFile);
         reject(new Error(`Claude session closed without result${stderrSuffix()}`));
       });
       child.on("error", (err) => {
@@ -400,7 +466,7 @@ export function runClaudeSession(
         settled = true;
         clearTimeout(timer);
         cleanupAbort?.();
-        cleanupSpawnFiles();
+        cleanupSpawnFile(systemPromptFile);
         reject(new Error(`Claude session spawn error: ${err.message}`));
       });
 
