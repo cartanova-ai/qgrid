@@ -583,13 +583,12 @@ session replaying the same history read 0. ACP `usage` is per turn, not cumulati
 
 ## Models, Effort, And Cost
 
-Supported base slugs: `gemini-4-hydrogen` (every plan), `gemini-4-neon` and `gemini-4-carbon` (Pro
-and above; https://antigravity.google/docs/models, checked 2026-12-04). Hydrogen came from `agy models`
-(agy 1.2.3, 2026-12-01). The documentation shows `--model gemini-4-neon-xhigh`, so Neon's base slug follows
-the Hydrogen pattern. Carbon's slug `gemini-4-carbon` is inferred from that pattern, because the only
-measured account was Hydrogen-only. The Gemini 3.x slugs captured in September (`gemini-3.8-flash`,
-`3.7-flash`, `3.6-flash`, `3.1-pro`) are gone from the catalog. Enterprise-only models (Argon, Gemini
-3.x Flash, Gemini 3.1 Pro) are not listed.
+Supported base slugs: `gemini-helium` and `gemini-4-hydrogen` (every plan), `gemini-4-neon` and
+`gemini-4-carbon` (Pro and above; https://antigravity.google/docs/models, checked 2026-12-19).
+Unlike the `gemini-4-*` slugs, Gemini Helium omits `-4-`. All four base slugs were verified directly
+in `agy models` and ACP `session/new` `configOptions` on agy 1.5.31 (2026-12-19). The Gemini 3.x
+slugs captured in September (`gemini-3.8-flash`, `3.7-flash`, `3.6-flash`, `3.1-pro`) are gone from
+the catalog. Enterprise-only models (Argon, Gemini 3.x Flash, Gemini 3.1 Pro) are not listed.
 
 The catalog in qgrid is fixed (`ANTIGRAVITY_SUPPORTED_MODELS`). Which of those models an account can
 use depends on its plan, and agy exposes no plan, so qgrid lists every model a connected account might
@@ -605,17 +604,24 @@ account serves.
 
 qgrid always sends the base slug as the session `model` and the effort as `thought_level`; suffixed
 slugs (`-low`, `-medium`, ...) are never used. The per-model table `ANTIGRAVITY_MODEL_EFFORTS` is the
-only effort vocabulary (`gemini-4-hydrogen` and `gemini-4-neon`: `low | medium | high | xhigh`;
-`gemini-4-carbon`: `low | medium | high`); `resolveAntigravityEffort` uses `low` when effort is
-omitted and rejects any other value with the supported list instead of coercing it. The model catalog reads the
-same table. The requested base slug is recorded as both requested and serving model because the CLI
-does not report a separate serving model.
+only effort vocabulary (`gemini-helium`, `gemini-4-hydrogen`, and `gemini-4-neon`:
+`low | medium | high | xhigh`; `gemini-4-carbon`: `low | medium | high`); `resolveAntigravityEffort`
+uses `low` when effort is omitted and rejects any other value with the supported list instead of
+coercing it. Although the public Gemini API exposes a fifth `minimal` thinking level for
+`gemini-helium`, `agy acp` 1.5.31 exposes only `low | medium | high | xhigh` and rejects `minimal`,
+`none`, and `off` with JSON-RPC `-32602` (`Thinking level "minimal" is not offered for model "Gemini
+Helium"`, probed 2026-12-19); `thinking: false` therefore remains unsupported on Antigravity. Live
+ACP turns with `gemini-helium` at `low` and `xhigh` succeeded on agy 1.5.31 (2026-12-19). The model
+catalog reads the same table. The requested base slug is recorded as both requested and serving model
+because the CLI does not report a separate serving model.
 
 Cost uses the public Gemini API Standard table in `model-cost.ts`, per 1M tokens as input / output
-(output includes thinking) / cached input, flat across the context with no >200k tier. Gemini 4
-Hydrogen costs $1.50/$7.50/$0.075 (checked 2026-12-01). Gemini 4 Neon costs $3.00/$15.00/$0.15 and
-Gemini 4 Carbon $4.00/$20.00/$0.20 (https://aistudio.google.com/docs/pricing, checked 2026-12-04). Subscription usage has no real invoice; the number is a comparison aid,
-`costSource = pricing_table`.
+(output includes thinking) / cached input, flat across the context with no >200k tier. Gemini Helium
+costs $1.50/$7.50/$0.075 (https://ai.google.dev/gemini-api/docs/pricing, checked 2026-12-19; 1M
+unified context window, implicit caching only). Gemini 4 Hydrogen costs $1.50/$7.50/$0.075 (checked
+2026-12-01). Gemini 4 Neon costs $3.00/$15.00/$0.15 and Gemini 4 Carbon $4.00/$20.00/$0.20
+(https://aistudio.google.com/docs/pricing, checked 2026-12-04). Subscription usage has no real
+invoice; the number is a comparison aid, `costSource = pricing_table`.
 
 ## Measured Deviations From The Original Brief
 

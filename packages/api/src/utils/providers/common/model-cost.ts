@@ -404,6 +404,8 @@ export function grokReportedCost(reportedTicks: number | undefined): GrokMediaCo
 // Output includes thinking tokens (ACP outputTokens already counts them). Context caching is implicit only.
 const ANTIGRAVITY_COSTS = new Map<string, ModelCosts>(
   Object.entries({
+    // Gemini Helium: Standard paid tier table, verified 2026-12-19. Flat across 1M context, implicit caching only.
+    "gemini-helium": { inputTokens: 1.5, outputTokens: 7.5, cachedInputTokens: 0.075 },
     "gemini-4-hydrogen": { inputTokens: 1.5, outputTokens: 7.5, cachedInputTokens: 0.075 },
     // Neon·Carbon: same Standard paid tier table, verified 2026-12-04. No >200k tier.
     "gemini-4-neon": { inputTokens: 3, outputTokens: 15, cachedInputTokens: 0.15 },

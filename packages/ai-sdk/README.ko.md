@@ -808,6 +808,7 @@ type QgridSupportedModel =
   | "anthropic/claude-opus-5-5"
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
+  | "antigravity/gemini-helium"
   | "antigravity/gemini-4-hydrogen"
   | "antigravity/gemini-4-neon"
   | "antigravity/gemini-4-carbon"
@@ -818,11 +819,11 @@ type QgridSupportedModel =
 요청은 다른 provider처럼 활성 계정 사이에서 weight로 라우팅되고, `tokenName`은 활성 Antigravity 계정 하나를
 이름으로 지정합니다(예: `antigravity/local`, `antigravity/<name>`). `sessionKey`는 다음 턴을 같은 `agy` 세션에 잇습니다([위](#멀티턴-prompt-cache-sessionkey) 참조). 텍스트 입력만 받으며 `thinking: false`, 이미지 생성, 웹 검색은 거부합니다. Antigravity 계정으로 이미지를 만들 때는 `qgrid.image("antigravity/nano-banana")`를 쓰세요([Antigravity 이미지](#antigravity-이미지-antigravitynano-banana) 참조).
 
-계정이 쓸 수 있는 Gemini 모델은 Antigravity 플랜에 따라 다릅니다. `gemini-4-hydrogen`은 모든 플랜에서,
-`gemini-4-neon`과 `gemini-4-carbon`은 Pro 이상에서 쓸 수 있습니다. qgrid는 계정 플랜을 알 수 없어 세 모델을 모두
-나열하고 계정별 모델을 추적하지 않습니다. 요청이 간 계정의 플랜에 그 모델이 없으면 해당 계정 이름을 담은 HTTP
-400으로 실패하므로, `tokenName`으로 그 모델을 포함한 플랜의 계정을 지정하세요. Enterprise 전용 모델(Argon,
-Gemini 3.x Flash, Gemini 3.1 Pro)은 나열하지 않습니다.
+계정이 쓸 수 있는 Gemini 모델은 Antigravity 플랜에 따라 다릅니다. `gemini-helium`과 `gemini-4-hydrogen`은
+모든 플랜에서, `gemini-4-neon`과 `gemini-4-carbon`은 Pro 이상에서 쓸 수 있습니다. qgrid는 계정 플랜을 알 수
+없어 네 모델을 모두 나열하고 계정별 모델을 추적하지 않습니다. 요청이 간 계정의 플랜에 그 모델이 없으면 해당
+계정 이름을 담은 HTTP 400으로 실패하므로, `tokenName`으로 그 모델을 포함한 플랜의 계정을 지정하세요.
+Enterprise 전용 모델(Argon, Gemini 3.x Flash, Gemini 3.1 Pro)은 나열하지 않습니다.
 
 SDK 3.3.0에서 구독 경로가 더 이상 제공하지 않는 id를 타입에서 뺐습니다: `openai/gpt-5.5`(대체 `openai/gpt-6.1-sol` 또는 `openai/gpt-6-luna`), `openai/gpt-5.4`와 `openai/gpt-5.4-mini`(대체 `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`), `openai/gpt-5.3-codex`, `openai/gpt-5.3-codex-spark`, `openai/gpt-5.2`, `anthropic/claude-sonnet-4-5`(대체 `anthropic/claude-sonnet-5-5`), `anthropic/claude-sonnet-4`, `anthropic/claude-opus-4-1`, `anthropic/claude-opus-4`, 그리고 Anthropic 카탈로그에 없던 `anthropic/claude-sonnet-4-7`. 이 id로 보낸 요청은 이미 백엔드에서 실패하고 있었습니다. Grok 텍스트 id(`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`)는 별도 타입 `QgridGrokModel`입니다. [Grok 사용](#grok-사용)을 참고하세요.
 

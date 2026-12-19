@@ -1423,8 +1423,54 @@ describe("qgrid AI SDK provider", () => {
 
   it("lists every Antigravity Gemini model a connected account might serve", () => {
     expectTypeOf<QgridAntigravityModel>().toEqualTypeOf<
-      "antigravity/gemini-4-hydrogen" | "antigravity/gemini-4-neon" | "antigravity/gemini-4-carbon"
+      | "antigravity/gemini-helium"
+      | "antigravity/gemini-4-hydrogen"
+      | "antigravity/gemini-4-neon"
+      | "antigravity/gemini-4-carbon"
     >();
+  });
+
+  it("forwards antigravity/gemini-helium and effort through generate and stream", async () => {
+    const sent: Array<{ url: string; args: Record<string, unknown> }> = [];
+    const response = {
+      text: "ok",
+      model: "gemini-helium",
+      tokenName: "antigravity/local",
+      usage,
+      durationMs: 1,
+      costUsd: 0,
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/queryStream")) {
+        return new Response(sseDone(response), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      sent.push({ url, args: JSON.parse(String(init?.body)).args });
+      return Response.json(url.includes("/prepareStream") ? { streamId: "helium-stream" } : response);
+    }));
+    const { serverUrl } = await serveStubbedFetch();
+    const model = qgrid("antigravity/gemini-helium", { serverUrl });
+    const prompt = [{ role: "user", content: [{ type: "text", text: "hi" }] }];
+    const providerOptions = { qgrid: { effort: "xhigh" } };
+
+    const generated = await model.doGenerate({ prompt, providerOptions } as never);
+    const { stream } = await model.doStream({ prompt, providerOptions } as never);
+    const parts: unknown[] = [];
+    for await (const part of stream) parts.push(part);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.args).toMatchObject({ model: "antigravity/gemini-helium", effort: "xhigh" });
+    expect(sent[1]?.args).toMatchObject({ model: "antigravity/gemini-helium", effort: "xhigh" });
+    expect(generated.response?.modelId).toBe("gemini-helium");
+    expect(
+      parts.some(
+        (p) =>
+          (p as { type?: string; modelId?: string }).type === "response-metadata" &&
+          (p as { modelId?: string }).modelId === "gemini-helium",
+      ),
+    ).toBe(true);
   });
 
   it("exposes image controls only on the image model options", () => {

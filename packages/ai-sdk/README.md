@@ -832,6 +832,7 @@ type QgridSupportedModel =
   | "anthropic/claude-opus-5-5"
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
+  | "antigravity/gemini-helium"
   | "antigravity/gemini-4-hydrogen"
   | "antigravity/gemini-4-neon"
   | "antigravity/gemini-4-carbon"
@@ -846,12 +847,12 @@ the same `agy` session (see [above](#multi-turn-prompt-cache-sessionkey)). The r
 search. For images on Antigravity accounts, use `qgrid.image("antigravity/nano-banana")` (see
 [Antigravity images](#antigravity-images-antigravitynano-banana)).
 
-Which Gemini models an account can use depends on its Antigravity plan: `gemini-4-hydrogen` is on
-every plan, while `gemini-4-neon` and `gemini-4-carbon` need Pro or above. qgrid cannot see an
-account's plan, so it lists all three and does not track models per account. If the account a
-request lands on does not include the model, the request fails with HTTP 400 naming that account;
-use `tokenName` to target an account whose plan includes it. Enterprise-only models (Argon, Gemini
-3.x Flash, Gemini 3.1 Pro) are not listed.
+Which Gemini models an account can use depends on its Antigravity plan: `gemini-helium` and
+`gemini-4-hydrogen` are on every plan, while `gemini-4-neon` and `gemini-4-carbon` need Pro or above.
+qgrid cannot see an account's plan, so it lists all four and does not track models per account. If
+the account a request lands on does not include the model, the request fails with HTTP 400 naming
+that account; use `tokenName` to target an account whose plan includes it. Enterprise-only models
+(Argon, Gemini 3.x Flash, Gemini 3.1 Pro) are not listed.
 
 SDK 3.3.0 removed the ids the subscription routes no longer serve: `openai/gpt-5.5` (use `openai/gpt-6.1-sol` or `openai/gpt-6-luna`), `openai/gpt-5.4` and `openai/gpt-5.4-mini` (use `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`), `openai/gpt-5.3-codex`, `openai/gpt-5.3-codex-spark`, `openai/gpt-5.2`, `anthropic/claude-sonnet-4-5` (use `anthropic/claude-sonnet-5-5`), `anthropic/claude-sonnet-4`, `anthropic/claude-opus-4-1`, `anthropic/claude-opus-4`, and `anthropic/claude-sonnet-4-7`, which was never in Anthropic's catalog. Requests for them already failed at the backend. Grok text ids (`grok/grok-4.7`, `grok/grok-4.7-build-fast`, `grok/grok-4.6`, `grok/grok-4.5`) are a separate type, `QgridGrokModel`; see [Using Grok](#using-grok).
 

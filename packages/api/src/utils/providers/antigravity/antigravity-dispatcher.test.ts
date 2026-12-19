@@ -236,10 +236,25 @@ describe("AntigravityDispatcher", () => {
     expect(runAgyAcpTurnMock.mock.calls[1]?.[0]).toMatchObject({ effort: "low" });
   });
 
-  it("effort 표는 모델마다 다르다: Neon 은 xhigh 를 받고 Carbon 은 400 으로 거부한다", async () => {
+  it("effort 표는 모델마다 다르다: Helium·Neon 은 xhigh 를 받고 Carbon 은 400 으로 거부한다", async () => {
     const d = ready();
+    await d.generate(baseReq({ model: "antigravity/gemini-helium", effort: "xhigh" }));
+    expect(runAgyAcpTurnMock.mock.calls[0]?.[0]).toMatchObject({ effort: "xhigh", model: "gemini-helium" });
+
+    await expect(
+      d.generate(baseReq({ model: "antigravity/gemini-helium", effort: "minimal" })),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringContaining(
+        'effort "minimal" is not supported for antigravity/gemini-helium (supported: low, medium, high, xhigh)',
+      ),
+    });
+    await expect(d.generate(baseReq({ model: "antigravity/gemini-helium-low" }))).rejects.toThrow(
+      /Unsupported antigravity model/,
+    );
+
     await d.generate(baseReq({ model: "antigravity/gemini-4-neon", effort: "xhigh" }));
-    expect(runAgyAcpTurnMock.mock.calls[0]?.[0]).toMatchObject({ effort: "xhigh", model: "gemini-4-neon" });
+    expect(runAgyAcpTurnMock.mock.calls[1]?.[0]).toMatchObject({ effort: "xhigh", model: "gemini-4-neon" });
 
     const error = await d
       .generate(baseReq({ model: "antigravity/gemini-4-carbon", effort: "xhigh" }))
@@ -248,7 +263,7 @@ describe("AntigravityDispatcher", () => {
     expect(error.message).toContain(
       'effort "xhigh" is not supported for antigravity/gemini-4-carbon (supported: low, medium, high)',
     );
-    expect(runAgyAcpTurnMock).toHaveBeenCalledTimes(1);
+    expect(runAgyAcpTurnMock).toHaveBeenCalledTimes(2);
   });
 
   it("계정 플랜에 없는 모델은 query·stream 모두 계정 이름을 담은 400 으로 돌려주고 계정을 건드리지 않는다", async () => {

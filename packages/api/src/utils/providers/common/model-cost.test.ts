@@ -469,6 +469,15 @@ describe("voice cost", () => {
 });
 
 describe("Antigravity(Gemini via agy) 단가", () => {
+  it("Gemini Helium 은 $1.50/$7.50, cache read $0.075 를 적용한다", () => {
+    const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 500_000 };
+
+    expect(calculateCostUsd("antigravity/gemini-helium", usage)).toBeCloseTo(0.75 + 0.0375 + 7.5, 6);
+    expect(calculateCostUsd("google/gemini-helium", usage)).toBeCloseTo(0.75 + 0.0375 + 7.5, 6);
+    expect(getModelCosts("gemini-helium").longContext).toBeUndefined();
+    expect(getModelCosts("gemini-helium").cacheCreationInputTokens).toBeUndefined();
+  });
+
   it("Gemini 4 Hydrogen 은 $1.50/$7.50, cache read $0.075 를 적용한다", () => {
     expect(
       calculateCostUsd("antigravity/gemini-4-hydrogen", {

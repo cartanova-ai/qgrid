@@ -310,6 +310,7 @@ export type QgridSupportedModel =
   | "anthropic/claude-haiku-5-5"
   // Antigravity(agy CLI) 가 서비스하는 Gemini base slug. effort 는 providerOptions.qgrid.effort 로 고른다.
   // Neon·Carbon 은 Pro 이상 플랜 전용이다. 고른 계정의 플랜에 없으면 서버가 400 으로 거부한다.
+  | "antigravity/gemini-helium"
   | "antigravity/gemini-4-hydrogen"
   | "antigravity/gemini-4-neon"
   | "antigravity/gemini-4-carbon"
