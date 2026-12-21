@@ -276,8 +276,9 @@ Models requiring CLI `[1m]` suffix:
 - `claude-sonnet-4-6`
 - `claude-opus-4-6`
 
-Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354 or newer for native 1M. On 2.1.296 they run as
-`unrecognized_model` with `contextWindow: 200000` (probed 2026-12-22). The Docker image pins
+Claude Code 2.1.354 or newer is recommended for Opus 5.6 and Sonnet 5.6 requests over 200K tokens.
+On 2.1.296 short requests succeed, but the CLI reports `unrecognized_model` and
+`contextWindow: 200000` (probed 2026-12-22; requests over 200K were not tested). The Docker image pins
 `CLAUDE_VERSION`; check that pin whenever a Claude model is added.
 
 Unsupported `[1m]` suffixes throw early.
