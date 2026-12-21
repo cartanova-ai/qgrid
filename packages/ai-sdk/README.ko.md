@@ -249,7 +249,7 @@ Thinking 비활성화 정책 스냅샷(2026-10-10, Claude Code 조사 기준 2.1
 | OpenAI | `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` |
 | Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-haiku-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5` |
 
-위 ID에 평소처럼 `openai/` 또는 `anthropic/` prefix를 붙입니다. 백엔드가 명시적으로 거부한 모델은 `gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5`, `claude-fable-5-1`, `claude-opus-5-5`입니다. Haiku 5.5와 Sonnet 5.5의 네이티브 전달은 Claude Code 2.1.295에서 검증했습니다. off 요청에서 서버는 CLI 버전을 확인하며 2.1.295 미만이거나 확인할 수 없으면 입력 오류를 반환합니다. 나머지 모델도 off 미확인으로 구분하며 모델 접근 실패를 thinking 강제의 근거로 보지 않습니다. 이 제한은 명시적 false에만 적용됩니다.
+위 ID에 평소처럼 `openai/` 또는 `anthropic/` prefix를 붙입니다. 백엔드가 명시적으로 거부한 모델은 `gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5`, `claude-fable-5-1`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5-6`입니다(마지막 둘은 2026-12-22 확인). Haiku 5.5와 Sonnet 5.5의 네이티브 전달은 Claude Code 2.1.295에서 검증했습니다. off 요청에서 서버는 CLI 버전을 확인하며 2.1.295 미만이거나 확인할 수 없으면 입력 오류를 반환합니다. 나머지 모델도 off 미확인으로 구분하며 모델 접근 실패를 thinking 강제의 근거로 보지 않습니다. 이 제한은 명시적 false에만 적용됩니다.
 
 AI SDK 최상위 `timeout`은 전체 클라이언트 제한시간이며 custom provider 실행 전에
 `AbortSignal`로 변환됩니다. 따라서 그 숫자 자체는 qgrid에 전달되지 않습니다. qgrid 서버의
@@ -805,7 +805,9 @@ type QgridSupportedModel =
   | "anthropic/claude-opus-4-7"
   | "anthropic/claude-opus-4-8"
   | "anthropic/claude-opus-5"
+  | "anthropic/claude-opus-5-6"
   | "anthropic/claude-opus-5-5"
+  | "anthropic/claude-sonnet-5-6"
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
   | "antigravity/gemini-helium"
@@ -864,6 +866,8 @@ Qgrid 비용 추정에는 [표준 API 단가](https://developers.openai.com/api/
 `anthropic/claude-fable-5-1`(2026-09-01 출시)은 Fable 5와 같은 1M context, 128K 최대 출력, 항상 켜진 adaptive thinking, input $10 / output $50 단가를 공유합니다. cache read만 Fable 5의 $1 대신 1M tokens당 $0.25(input의 0.025x)로 과금되며, cache write는 $12.50(5분)/$20(1시간)으로 같습니다. Fable 5.1의 API 수준 파괴적 변경(forced `tool_choice` 거부, 모델에 귀속된 thinking 블록)은 qgrid에 영향을 주지 않습니다. qgrid는 도구를 끈 Claude Code를 fresh 프로세스로 실행하고 히스토리를 텍스트로 평탄화해 전달하기 때문입니다.
 
 `anthropic/claude-opus-5`는 기본 1M context와 128K 최대 출력을 지원합니다. 1M tokens당 단가는 input $5, cache read $0.50, 5분 cache write $6.25, 1시간 cache write $10, output $25입니다. thinking 옵션을 생략하면 qgrid는 Opus 5의 기본 adaptive thinking을 유지합니다. `thinking: false`는 effort를 무시하고 내부적으로 low와 disabled를 사용합니다.
+
+`anthropic/claude-opus-5-6`과 `anthropic/claude-sonnet-5-6`(2026-12-21 출시)은 1M context와 128K 최대 출력을 지원하며 단가는 각각 5.5 모델과 같습니다. 1M tokens당 Opus 5.6은 input $4, cache read $0.20, 5분 cache write $5, 1시간 cache write $8, output $20이고, Sonnet 5.6은 같은 순서로 $2, $0.10, $2.50, $4, $10입니다. 두 모델 모두 adaptive thinking이 항상 켜져 있습니다. Sonnet 5.6은 Sonnet 5.5와 달리 `between_tools`도 거부하므로 qgrid는 두 모델의 `thinking: false` 요청을 실행 전에 거부합니다. thinking을 최소화하려면 `effort: "low"`를 쓰세요. API 기본 effort는 `medium`이지만 qgrid는 항상 effort를 지정해 보냅니다(SDK 기본 `low`). 서버에는 Claude Code 2.1.354 이상이 필요합니다. 2.1.296에서도 실행되지만 컨텍스트를 200K로 처리합니다.
 
 `anthropic/claude-opus-5-5`(2026-09-22 출시)는 1M context와 128K 최대 출력을 지원합니다. 1M tokens당 단가는 input $4, cache read $0.20(input의 0.05x), 5분 cache write $5, 1시간 cache write $8, output $20입니다. adaptive thinking이 항상 켜져 있고 끌 수 없으므로 qgrid는 Fable과 같이 이를 보존하고 `effort`로 추론 깊이를 조절합니다. Opus 5.5의 API 수준 파괴적 변경(forced `tool_choice` 거부, 모델에 귀속된 thinking 블록)은 Fable 5.1과 같은 이유로 qgrid에 영향을 주지 않습니다. Opus 5 단가는 변동이 없습니다.
 

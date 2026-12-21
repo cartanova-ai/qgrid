@@ -60,7 +60,7 @@ install -d -m 700 -o node -g node /home/node/.qgrid /home/node/.qgrid/antigravit
 EOF
 ENV QGRID_ANTIGRAVITY_HOME_DIR=/home/node/.qgrid/antigravity
 
-ARG CLAUDE_VERSION=2.1.296
+ARG CLAUDE_VERSION=2.1.354
 RUN --mount=type=cache,target=/root/.npm \
     npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_VERSION}"
 

@@ -305,7 +305,9 @@ export type QgridSupportedModel =
   | "anthropic/claude-opus-4-7"
   | "anthropic/claude-opus-4-8"
   | "anthropic/claude-opus-5"
+  | "anthropic/claude-opus-5-6"
   | "anthropic/claude-opus-5-5"
+  | "anthropic/claude-sonnet-5-6"
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
   // Antigravity(agy CLI) 가 서비스하는 Gemini base slug. effort 는 providerOptions.qgrid.effort 로 고른다.

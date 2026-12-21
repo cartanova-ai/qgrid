@@ -251,7 +251,7 @@ Thinking-off policy snapshot (2026-10-10; Claude Code investigation baseline 2.1
 | OpenAI | `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` |
 | Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-haiku-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5` |
 
-Use the usual `openai/` or `anthropic/` prefix with these IDs. Explicitly rejected by the backend: `gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5`, `claude-fable-5-1`, and `claude-opus-5-5`. Native delivery for Haiku 5.5 and Sonnet 5.5 was verified with Claude Code 2.1.295. For their off requests, the server checks the CLI version and returns an input error if it is older than 2.1.295 or cannot be determined. Other model IDs are unverified for off; model-access failures do not prove mandatory thinking. These restrictions apply only to explicit false.
+Use the usual `openai/` or `anthropic/` prefix with these IDs. Explicitly rejected by the backend: `gpt-6-astra`, `gpt-6.1-sol`, `claude-fable-5`, `claude-fable-5-1`, `claude-opus-5-5`, `claude-opus-5-6`, and `claude-sonnet-5-6` (the last two checked on 2026-12-22). Native delivery for Haiku 5.5 and Sonnet 5.5 was verified with Claude Code 2.1.295. For their off requests, the server checks the CLI version and returns an input error if it is older than 2.1.295 or cannot be determined. Other model IDs are unverified for off; model-access failures do not prove mandatory thinking. These restrictions apply only to explicit false.
 
 AI SDK's top-level `timeout` remains the overall client-side budget and is converted to an
 `AbortSignal` before the custom provider runs. It does not expose the numeric timeout to qgrid.
@@ -829,7 +829,9 @@ type QgridSupportedModel =
   | "anthropic/claude-opus-4-7"
   | "anthropic/claude-opus-4-8"
   | "anthropic/claude-opus-5"
+  | "anthropic/claude-opus-5-6"
   | "anthropic/claude-opus-5-5"
+  | "anthropic/claude-sonnet-5-6"
   | "anthropic/claude-sonnet-5-5"
   | "anthropic/claude-haiku-5-5"
   | "antigravity/gemini-helium"
@@ -894,6 +896,8 @@ Qgrid uses [Standard API pricing](https://developers.openai.com/api/docs/pricing
 `anthropic/claude-fable-5-1` (released 2026-09-01) shares Fable 5's 1M context window, 128K max output, always-on adaptive thinking, and $10 input / $50 output pricing. Its cache reads cost $0.25 per 1M tokens (0.025x the input price) instead of Fable 5's $1; cache writes stay at $12.50 (5m) and $20 (1h). Fable 5.1's API-level breaking changes (forced `tool_choice` rejection, model-bound thinking blocks) do not affect qgrid, which runs Claude Code with tools disabled and replays history as flattened text in a fresh process.
 
 `anthropic/claude-opus-5` has a default 1M context window and 128K max output. Its prices per 1M tokens are $5 input, $0.50 cache read, $6.25 five-minute cache write, $10 one-hour cache write, and $25 output. Omitting thinking preserves Opus 5's default adaptive behavior. `thinking: false` ignores effort and internally uses low with disabled thinking.
+
+`anthropic/claude-opus-5-6` and `anthropic/claude-sonnet-5-6` (released 2026-12-21) have a 1M context window and 128K max output at the same prices as their 5.5 predecessors. Per 1M tokens, Opus 5.6 costs $4 input, $0.20 cache read, $5 five-minute cache write, $8 one-hour cache write, and $20 output; Sonnet 5.6 costs $2, $0.10, $2.50, $4, and $10. Adaptive thinking is always on for both. Unlike Sonnet 5.5, Sonnet 5.6 also rejects `between_tools`, so qgrid rejects `thinking: false` for both before spawning; use `effort: "low"` to minimize thinking. The API default effort is `medium`, but qgrid always sends an effort (SDK default `low`). The server needs Claude Code 2.1.354 or newer: 2.1.296 runs these models but treats them as having a 200K context window.
 
 `anthropic/claude-opus-5-5` (released 2026-09-22) has a 1M context window and 128K max output. Its prices per 1M tokens are $4 input, $0.20 cache read (0.05x the input price), $5 five-minute cache write, $8 one-hour cache write, and $20 output. Adaptive thinking is always on and cannot be disabled, so qgrid preserves it and uses `effort` to control depth, as it does for Fable. Opus 5.5's API-level breaking changes (forced `tool_choice` rejection, model-bound thinking blocks) do not affect qgrid for the same reason as Fable 5.1. Opus 5 pricing did not change.
 

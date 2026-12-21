@@ -216,9 +216,11 @@ describe("calculateCostUsd", () => {
     ["claude-opus-5", 5, 25, 0.5, 10],
     // Opus 5.5 는 cache read 만 0.05x 특례($0.20), cache write 배율은 표준(5m $5 / 1h $8).
     ["claude-opus-5-5", 4, 20, 0.2, 8],
+    ["claude-opus-5-6", 4, 20, 0.2, 8],
     ["claude-sonnet-5", 2, 10, 0.2, 4],
     // Sonnet 5.5 는 2026-10-07 부터 cache read 0.05x($0.10), cache write 배율은 표준(5m $2.50 / 1h $4).
     ["claude-sonnet-5-5", 2, 10, 0.1, 4],
+    ["claude-sonnet-5-6", 2, 10, 0.1, 4],
     ["claude-haiku-5-5", 0.1, 0.5, 0.01, 0.2],
   ])(
     "%s official Anthropic rates for 5m/1h cache writes",

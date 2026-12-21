@@ -224,12 +224,18 @@ const ANTHROPIC_COSTS = new Map<string, ModelCosts>(
     "claude-opus-4-7": anthropicCosts(5, 25),
     "claude-opus-4-8": anthropicCosts(5, 25),
     "claude-opus-5": anthropicCosts(5, 25),
+    // Opus 5.6 (2026-12-21 출시): 모든 단가가 Opus 5.5 와 같다. 1M 컨텍스트, adaptive thinking 상시(끌 수 없음).
+    // @see https://platform.claude.com/docs/en/models/opus-5-6/overview (2026-12-22 확인)
+    "claude-opus-5-6": anthropicCosts(4, 20, { cachedInputTokens: 0.2 }),
     // Opus 5.5 (2026-09-22 출시): $4/$20. cache read 는 0.05x($0.20) 특례, cache write 는 표준 배율($5/$8).
     // @see https://platform.claude.com/docs/en/models/opus-5-5/overview
     "claude-opus-5-5": anthropicCosts(4, 20, { cachedInputTokens: 0.2 }),
     // Sonnet 5 의 introductory $2/$10 이 정식 단가로 확정됐다. 2026-09-01 에 예정됐던 $3/$15 인상은
     // 취소됐으므로 날짜 분기 없이 고정 단가로 계산한다.
     "claude-sonnet-5": anthropicCosts(2, 10),
+    // Sonnet 5.6 (2026-12-21 출시): 모든 단가가 Sonnet 5.5 와 같다. Sonnet 5.5 와 달리 thinking 을 끌 수 없다.
+    // @see https://platform.claude.com/docs/en/models/sonnet-5-6/overview (2026-12-22 확인)
+    "claude-sonnet-5-6": anthropicCosts(2, 10, { cachedInputTokens: 0.1 }),
     // Sonnet 5.5 (2026-09-28 출시): Sonnet 5 와 같은 $2/$10. cache read 는 출시 시 표준 0.1x($0.20)였다가
     // 2026-10-07 Haiku 5.5 출시와 함께 Opus 5.5 와 같은 0.05x($0.10)로 인하됐다(API 릴리스 노트). 비용은 요청 시점
     // 단가로 기록되므로 날짜 분기 없이 현행 단가만 둔다. cache write 는 표준 배율($2.50/$4).

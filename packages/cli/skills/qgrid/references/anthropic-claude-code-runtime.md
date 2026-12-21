@@ -96,8 +96,8 @@ Important details:
 - Large system prompts over 64 KiB are written to a temporary file to avoid argv `E2BIG` — this
   same branch absorbs large injected schema contracts, so the old 64 KiB schema argv limit no
   longer applies (only the global 512 KiB caller-schema complexity limit remains).
-- One policy resolves the CLI thinking flag and effort before spawning. Omission preserves the existing model policy: Fable 5/5.1/5.2, Opus 5/5.5, Sonnet 5.5 and Haiku 5.5 keep adaptive defaults; other models use `--thinking disabled`. Explicit `true` uses `--thinking adaptive` and the normal effort resolution. Explicit `false` uses `--thinking disabled --effort low` only on supported models, ignoring caller/default effort. `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` and `MAX_THINKING_TOKENS` are no longer sent. Do not reintroduce overlapping suppressors or inherit `CLAUDE_CODE_EFFORT_LEVEL`.
-- The 2026-10-10 off policy includes Haiku 4.5/5.5, Sonnet 4.5/4.6/5/5.5, and Opus 4.5/4.6/4.7/4.8/5. Fable 5/5.1 and Opus 5.5 reject disabled thinking at the backend; Fable 5.2 (added 2026-11-23) is documented as always-on adaptive and is rejected by the same pre-spawn check, not by a live backend probe. Off requests for unverified models fail before spawning instead of changing models or silently enabling thinking.
+- One policy resolves the CLI thinking flag and effort before spawning. Omission preserves the existing model policy: Fable 5/5.1/5.2, Opus 5/5.5/5.6, Sonnet 5.5/5.6 and Haiku 5.5 keep adaptive defaults; other models use `--thinking disabled`. Explicit `true` uses `--thinking adaptive` and the normal effort resolution. Explicit `false` uses `--thinking disabled --effort low` only on supported models, ignoring caller/default effort. `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` and `MAX_THINKING_TOKENS` are no longer sent. Do not reintroduce overlapping suppressors or inherit `CLAUDE_CODE_EFFORT_LEVEL`.
+- The 2026-10-10 off policy includes Haiku 4.5/5.5, Sonnet 4.5/4.6/5/5.5, and Opus 4.5/4.6/4.7/4.8/5. Fable 5/5.1 and Opus 5.5 reject disabled thinking at the backend; Fable 5.2 (added 2026-11-23) is documented as always-on adaptive and is rejected by the same pre-spawn check, not by a live backend probe. Opus 5.6 and Sonnet 5.6 (added 2026-12-22) reject both `disabled` and `between_tools` (the latter probed on Sonnet 5.6 only) with a backend 400, so do not extend the Sonnet 5.5 body override to them. The CLI accepts `--thinking disabled` for them without an error, so the pre-spawn check is what reports the unsupported request. Off requests for unverified models fail before spawning instead of changing models or silently enabling thinking.
 - Haiku 5.5 and Sonnet 5.5 require Claude Code 2.1.295 or newer for explicit false. Cache the result of `claude --version`; unknown or older versions return an input error. The policy computes `CLAUDE_CODE_EXTRA_BODY` containing only `thinking: {type: "disabled"}` for Haiku or `thinking: {type: "between_tools"}` for Sonnet, alongside `--thinking disabled --effort low`. Native delivery was verified on 2.1.295; invalid-type and Sonnet-disabled negative controls confirmed that the CLI applied the body field. `between_tools` disables pre-answer thinking but may emit thinking blocks between tools. Never inherit this env variable or expose arbitrary body overrides to callers.
 - Legacy environment suppression versus CLI-only disabled was compared on Sonnet 4.6 and Opus 4.8: both completed with zero thinking tokens in the short-text baseline. The comparison supports removing the duplicate suppressors without changing the omitted-option policy.
 
@@ -261,7 +261,9 @@ qgrid's exact 1M support set currently includes:
 - `claude-fable-5-1`
 - `claude-fable-5`
 - `claude-opus-5`
+- `claude-opus-5-6`
 - `claude-opus-5-5`
+- `claude-sonnet-5-6`
 - `claude-sonnet-5-5`
 - `claude-sonnet-5`
 - `claude-haiku-5-5`
@@ -273,5 +275,9 @@ Models requiring CLI `[1m]` suffix:
 
 - `claude-sonnet-4-6`
 - `claude-opus-4-6`
+
+Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354 or newer for native 1M. On 2.1.296 they run as
+`unrecognized_model` with `contextWindow: 200000` (probed 2026-12-22). The Docker image pins
+`CLAUDE_VERSION`; check that pin whenever a Claude model is added.
 
 Unsupported `[1m]` suffixes throw early.

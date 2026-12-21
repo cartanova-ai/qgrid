@@ -34,8 +34,10 @@ describe("Anthropic 1M context policy", () => {
     expect(supports1MContext("claude-fable-5-1")).toBe(true);
     expect(supports1MContext("claude-fable-5")).toBe(true);
     expect(supports1MContext("claude-opus-5")).toBe(true);
+    expect(supports1MContext("claude-opus-5-6")).toBe(true);
     expect(supports1MContext("claude-opus-5-5")).toBe(true);
     expect(supports1MContext("claude-sonnet-5")).toBe(true);
+    expect(supports1MContext("claude-sonnet-5-6")).toBe(true);
     expect(supports1MContext("claude-sonnet-5-5")).toBe(true);
     expect(supports1MContext("claude-haiku-5-5")).toBe(true);
     expect(supports1MContext("claude-sonnet-4-6")).toBe(true);
@@ -52,8 +54,10 @@ describe("Anthropic 1M context policy", () => {
     expect(needsCli1mSuffix("claude-fable-5-1")).toBe(false);
     expect(needsCli1mSuffix("claude-fable-5")).toBe(false);
     expect(needsCli1mSuffix("claude-opus-5")).toBe(false);
+    expect(needsCli1mSuffix("claude-opus-5-6")).toBe(false);
     expect(needsCli1mSuffix("claude-opus-5-5")).toBe(false);
     expect(needsCli1mSuffix("claude-sonnet-5")).toBe(false);
+    expect(needsCli1mSuffix("claude-sonnet-5-6")).toBe(false);
     expect(needsCli1mSuffix("claude-sonnet-5-5")).toBe(false);
     expect(needsCli1mSuffix("claude-haiku-5-5")).toBe(false);
     expect(needsCli1mSuffix("claude-sonnet-4-6")).toBe(true);
@@ -85,7 +89,7 @@ describe("Anthropic 1M context policy", () => {
 });
 
 describe("Anthropic thinking policy", () => {
-  it("Fable 5/5.1, Opus 5, Opus 5.5, Sonnet 5.5, Haiku 5.5 는 adaptive thinking 을 보존한다", () => {
+  it("Fable 5/5.1, Opus 5/5.5/5.6, Sonnet 5.5/5.6, Haiku 5.5 는 adaptive thinking 을 보존한다", () => {
     expect(usesAdaptiveThinking("claude-fable-5-2")).toBe(true);
     expect(usesAdaptiveThinking("claude-fable-5-1")).toBe(true);
     expect(usesAdaptiveThinking("anthropic/claude-fable-5-1")).toBe(true);
@@ -93,8 +97,10 @@ describe("Anthropic thinking policy", () => {
     expect(usesAdaptiveThinking("anthropic/claude-fable-5")).toBe(true);
     expect(usesAdaptiveThinking("claude-opus-5")).toBe(true);
     expect(usesAdaptiveThinking("anthropic/claude-opus-5")).toBe(true);
+    expect(usesAdaptiveThinking("claude-opus-5-6")).toBe(true);
     expect(usesAdaptiveThinking("claude-opus-5-5")).toBe(true);
     expect(usesAdaptiveThinking("anthropic/claude-opus-5-5[1m]")).toBe(true);
+    expect(usesAdaptiveThinking("claude-sonnet-5-6")).toBe(true);
     expect(usesAdaptiveThinking("claude-sonnet-5-5")).toBe(true);
     expect(usesAdaptiveThinking("anthropic/claude-sonnet-5-5[1m]")).toBe(true);
     expect(usesAdaptiveThinking("claude-haiku-5-5")).toBe(true);

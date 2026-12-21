@@ -200,7 +200,7 @@ describe("buildClaudeArgs (멀티턴/격리/structured)", () => {
     expect(args[args.indexOf("--effort") + 1]).toBe("low");
   });
 
-  it.each(["claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-4-1", "unknown"])(
+  it.each(["claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-4-1", "unknown"])(
     "thinking false rejects %s instead of silently changing its model or thinking mode", (model) => {
       expect(() => buildClaudeArgs({model, sessionId: "u", thinking: false})).toThrow(`anthropic/${model}`);
     },
