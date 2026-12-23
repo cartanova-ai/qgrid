@@ -20,6 +20,7 @@ import { getCacheManagerRef } from "sonamu/cache";
 import { z } from "zod";
 
 import { type LocalizedString, SD } from "../../i18n/sd.generated";
+import { AntigravityCapacityError } from "../../utils/providers/antigravity/agy-agent";
 import {
   agyCliCheckToError,
   AntigravityAuthRequiredError,
@@ -851,6 +852,10 @@ function throwGrokCallerError(cause: unknown): never {
 
   if (cause instanceof GrokCapacityError) {
     throw new ServiceUnavailableException(SD("qgrid.grokCapacity"));
+  }
+
+  if (cause instanceof AntigravityCapacityError) {
+    throw new ServiceUnavailableException(SD("qgrid.antigravityImageCapacity"));
   }
 
   if (cause instanceof GrokRateLimitedError) throw grokRateLimited(cause);

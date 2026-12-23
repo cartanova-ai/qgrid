@@ -384,6 +384,8 @@ const { image } = await generateImage({
   Gemini API 단가(1K 이미지 $0.0336)와 구동 모델 토큰 비용을 더한 값이며, 요청 로그에는 둘을 나눠
   기록합니다.
 - `providerOptions.qgrid`는 `background`, `tokenName`(`antigravity/<name>`), `logger`를 받습니다.
+- Google 이미지 모델의 용량이 부족하면 몇 초 안에 HTTP 503으로 실패합니다. 계정 문제가 아니니 잠시 뒤
+  다시 시도하세요.
 - 요청 하나에 10~40초쯤 걸리고, 계정의 첫 이미지 요청은 agy가 뜨는 동안 더 걸립니다.
 
 ## Grok 사용

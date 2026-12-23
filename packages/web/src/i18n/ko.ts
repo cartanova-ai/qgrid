@@ -60,6 +60,8 @@ export default {
     `${provider} dispatcher 기동 중입니다. 잠시 후 다시 시도해주세요`,
   "qgrid.grokCapabilityUnavailable": (detail: string) =>
     `Grok 기능을 사용할 수 없습니다: ${detail}`,
+  "qgrid.antigravityImageCapacity":
+    "Google의 이미지 모델 용량이 일시적으로 부족합니다. 잠시 후 다시 시도해주세요",
   "qgrid.grokCapacity": "모든 Grok 토큰이 동시 요청 한도에 도달했습니다. 잠시 후 다시 시도해주세요",
   "qgrid.grokContentPolicy": (detail: string) =>
     `콘텐츠 정책 위반으로 Grok 생성이 차단되었습니다: ${detail}`,

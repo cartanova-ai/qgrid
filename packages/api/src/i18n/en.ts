@@ -54,6 +54,8 @@ export default {
   "qgrid.dispatcherStarting": (provider: string) =>
     `${provider} dispatcher is starting up. Please retry shortly`,
   "qgrid.grokCapabilityUnavailable": (detail: string) => `Grok capability unavailable: ${detail}`,
+  "qgrid.antigravityImageCapacity":
+    "Google's image model is temporarily out of capacity. Please retry shortly",
   "qgrid.grokCapacity": "All Grok tokens are at their in-flight request cap. Please retry shortly",
   "qgrid.grokContentPolicy": (detail: string) =>
     `Grok generation blocked by content policy: ${detail}`,

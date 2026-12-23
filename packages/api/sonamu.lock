@@ -9,7 +9,7 @@
   },
   {
     "path": "api/src/application/qgrid/qgrid.frame.ts",
-    "checksum": "a561c3b39b6bee91da219e9b7646c2ff36edb233"
+    "checksum": "7dd7766f8b9ffb8ff36201d10819f81b59e8599c"
   },
   {
     "path": "api/src/application/qgrid/qgrid.types.ts",
@@ -93,11 +93,11 @@
   },
   {
     "path": "api/src/i18n/en.ts",
-    "checksum": "f5e95c43fde596ca0a8ac4a9aef6ea94416f7ce5"
+    "checksum": "807cb6c00d7c15579cd35b102092048c24286624"
   },
   {
     "path": "api/src/i18n/ko.ts",
-    "checksum": "3f01d37bdf77aa728b6fb52068d73e29e23ec580"
+    "checksum": "56cbc799ce7058164fbf27752146dd1b73521595"
   },
   {
     "path": "api/src/i18n/sd.generated.ts",
@@ -109,11 +109,11 @@
   },
   {
     "path": "web/src/i18n/en.ts",
-    "checksum": "af95112ddad33c769aeaafdc9081e4bb3e5915fe"
+    "checksum": "5aaae6f39f544ba682521ff5ccd7b5e86f4a75d4"
   },
   {
     "path": "web/src/i18n/ko.ts",
-    "checksum": "e33f7ba3ca0296104500ff7bac650ae068c9c717"
+    "checksum": "e2a22b62cc2c27eb1fdf54c510744cfc52caf72e"
   },
   {
     "path": "web/src/i18n/sd.generated.ts",

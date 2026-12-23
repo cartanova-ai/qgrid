@@ -493,8 +493,11 @@ four prompts at 1:1: 12/12 transparent PNGs with the line, 12/12 with a long con
 without either (opaque JPEGs). Clear glass came out opaque, and alpha up to 13/255 remained at
 the image border.
 
-Failures: no tool call or a non-`completed` tool status is `AgyImageTurnError` with agy's reply
-excerpt; a quota-pattern RPC error marks `quotaExhausted` (snapshot invalidated, as on text); auth
+Failures: no tool call is `AgyImageTurnError` with agy's reply excerpt. A non-`completed` tool status
+carries the tool's own error, read from `rawOutput` of the failed `tool_call_update` (the driver
+replies `done` even then, measured on agy 1.6.2). If it says Google's image model has no capacity
+(HTTP 503, 11 of 39 calls on 2026-12-23), it is `AntigravityCapacityError`, answered as 503; qgrid
+does not retry it. Any other tool error is `AgyImageTurnError`; a quota-pattern RPC error marks `quotaExhausted` (snapshot invalidated, as on text); auth
 failures follow the text route.
 
 Measured: generation 11–19 s, a 16:9 reference edit 21–39 s; outputs 1024×1024 (1:1) and 1344×756
@@ -531,7 +534,8 @@ Each condition fails with a distinct message:
 | Model not on the account's plan (400) | `antigravity/gemini-4-neon is not available on account antigravity/<name> (its Antigravity plan does not include this model); target an account whose plan includes it with tokenName` |
 | Tool attempt or permission request | `agy attempted to call tool "run_command"; qgrid model calls must not use tools` |
 | Image: reference path outside the request | `agy tried to read "/etc/hosts" as a reference image; only the request's reference images are allowed` |
-| Image: no tool call or failed tool | `antigravity image error (<account>): agy did not call generate_image (agy replied: ...)` |
+| Image: Google's image model out of capacity (503) | caller: `Google's image model is temporarily out of capacity. Please retry shortly`; request log: `antigravity image model has no capacity, retry shortly: ...` |
+| Image: no tool call or failed tool | `antigravity image error (<account>): agy did not call generate_image (agy replied: ...)` / `... generate_image ended with status failed: <tool error>` |
 | Image: driver deviated from the request | `antigravity image error (<account>): agy passed 0 of the request's 1 reference images to generate_image` / `... agy passed AspectRatio 1:1 instead of 16:9` |
 | Image: option agy cannot carry (400) | `antigravity/nano-banana does not support option(s): n, quality; ...` / `... aspectRatio must be one of ...` / `... reference images must be PNG, JPEG, or WebP data URLs whose bytes match the declared type` |
 | Quota gate (every account over threshold) | `All antigravity tokens exceeded quota threshold: antigravity/a (threshold N%), antigravity/b (threshold M%)` |

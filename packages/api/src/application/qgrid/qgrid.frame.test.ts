@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SD } from "../../i18n/sd.generated";
 import { handleServerError } from "../../server-error-handler";
 import { AntigravityAuthRequiredError } from "../../utils/providers/antigravity/agy-cli";
+import { AntigravityCapacityError } from "../../utils/providers/antigravity/agy-agent";
 import { AgyLoginError } from "../../utils/providers/antigravity/agy-login";
 import { mapRequestBodyTooLarge, QgridFrame } from "./qgrid.frame";
 import { QgridDispatcher, QgridDispatcherClass } from "./qgrid.dispatcher";
@@ -2187,6 +2188,14 @@ describe("QgridFrame Grok media and voice (U11)", () => {
       expect(out.images[0]).toMatchObject({ mimeType: mediaType, transparent });
       const step = appendStepMock.mock.calls[0]![1] as Record<string, unknown>;
       expect(JSON.parse(step.tool_args as string)).toMatchObject({ prompt: "a cat", requestedOptions: { background: "transparent" } });
+    });
+
+    it("answers an image model capacity failure as a retryable 503", async () => {
+      generateImage.mockRejectedValueOnce(new AntigravityCapacityError("HTTP 503: No capacity available"));
+      const error = await QgridFrame.generateImages({ model: "antigravity/nano-banana", prompt: "x" }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ServiceUnavailableException);
+      expect(error).toMatchObject({ statusCode: 503, message: SD("qgrid.antigravityImageCapacity") });
     });
 
     it.each([

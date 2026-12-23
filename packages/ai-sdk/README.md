@@ -388,6 +388,8 @@ const { image } = await generateImage({
   API price for the output resolution ($0.0336 for a 1K image) plus the driver model's tokens. The
   request log records the two separately.
 - `providerOptions.qgrid` takes `background`, `tokenName` (`antigravity/<name>`), and `logger`.
+- When Google's image model is out of capacity, the request fails within a few seconds with HTTP 503.
+  The account is fine; retry shortly.
 - A request takes about 10 to 40 seconds, longer on an account's first image request while agy starts.
 
 ## Using Grok

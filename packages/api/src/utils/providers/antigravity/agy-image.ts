@@ -31,7 +31,12 @@ import {
   promptBlock,
   toolName,
 } from "./agy-acp";
-import { AGENT_DIR_MODE, AGENT_FILE_MODE, AntigravityIsolationError } from "./agy-agent";
+import {
+  AGENT_DIR_MODE,
+  AGENT_FILE_MODE,
+  AntigravityCapacityError,
+  AntigravityIsolationError,
+} from "./agy-agent";
 import { AntigravityAuthRequiredError } from "./agy-cli";
 import { AGY_QUOTA_EXHAUSTED_RE, toAgyUsageBreakdown } from "./agy-result";
 import {
@@ -45,6 +50,9 @@ import {
 const logger = getLogger(["qgrid", "antigravity-image"]);
 
 export const AGY_IMAGE_TOOL = "generate_image";
+
+/** 측정 agy 1.6.2: `transport error (Unavailable, HTTP 503): No capacity available for model gemini-nano-banana-3 ...` */
+const AGY_CAPACITY_RE = /HTTP 503|\bUNAVAILABLE\b|No capacity available/;
 
 const SESSION_CLOSE_WAIT_MS = 5_000;
 
@@ -217,6 +225,7 @@ async function promptImageSession(
   let toolCallId: string | undefined;
   let toolPrompt: string | undefined;
   let toolStatus: string | undefined;
+  let toolOutput: string | undefined;
   let text = "";
   let cleanupAbort: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -276,6 +285,7 @@ async function promptImageSession(
           const args = toolArgs(update);
           toolPrompt ??= jsonString(args?.Prompt);
           toolStatus = jsonString(update.status) ?? toolStatus;
+          toolOutput = jsonString(update.rawOutput) ?? toolOutput;
         },
         onPermissionRequest: (toolCall) =>
           fail(
@@ -333,11 +343,18 @@ async function promptImageSession(
     if (stopReason !== "end_turn")
       throw new AgyImageTurnError(`agy stopped the turn: ${stopReason}`);
 
-    if (toolCallId === undefined || toolStatus !== "completed") {
+    if (toolCallId === undefined) {
+      throw new AgyImageTurnError(`agy did not call ${AGY_IMAGE_TOOL}${replyExcerpt(text)}`);
+    }
+
+    if (toolStatus !== "completed") {
+      // 도구 오류는 실패 알림의 rawOutput 에만 있다. 구동 모델은 실패해도 "done" 이라고만 답한다(측정 agy 1.6.2).
+      const reason = toolOutput?.trim().slice(0, 300);
+
+      if (reason && AGY_CAPACITY_RE.test(reason)) throw new AntigravityCapacityError(reason);
+
       throw new AgyImageTurnError(
-        toolCallId === undefined
-          ? `agy did not call ${AGY_IMAGE_TOOL}${replyExcerpt(text)}`
-          : `${AGY_IMAGE_TOOL} ended with status ${toolStatus ?? "unknown"}${replyExcerpt(text)}`,
+        `${AGY_IMAGE_TOOL} ended with status ${toolStatus ?? "unknown"}${reason ? `: ${reason}` : replyExcerpt(text)}`,
       );
     }
 

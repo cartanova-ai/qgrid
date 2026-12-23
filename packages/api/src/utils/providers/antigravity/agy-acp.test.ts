@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AgyAcpPool, AgyAcpProtocolError, runAgyAcpTurn, warmAgyAcp } from "./agy-acp";
 import { AntigravityAuthRequiredError } from "./agy-cli";
-import { AntigravityIsolationError, AntigravityModelUnavailableError } from "./agy-agent";
+import { AntigravityCapacityError, AntigravityIsolationError, AntigravityModelUnavailableError } from "./agy-agent";
 import {
   AGY_IMAGE_TOOL,
   agyBrainDir,
@@ -921,6 +921,25 @@ describe("runAgyImageTurn", () => {
     expect(error).toBeInstanceOf(AgyImageTurnError);
     expect(error.message).toBe("agy did not call generate_image (agy replied: I can't draw that.)");
     expect(error.quotaExhausted).toBe(false);
+  });
+
+  it.each([
+    ["용량 부족", "image failed to generate: transport error (Unavailable, HTTP 503): No capacity available for model gemini-nano-banana-3 on the server", AntigravityCapacityError, "No capacity available for model gemini-nano-banana-3"],
+    ["그 밖의 오류", 'failed to read image file "/x.png"', AgyImageTurnError, 'generate_image ended with status failed: failed to read image file "/x.png"'],
+  ])("도구가 실패하면 rawOutput 의 이유를 담는다 (%s)", async (_label, rawOutput, errorClass, expected) => {
+    const { pool } = imagePool(
+      acpServer((msg, server) => {
+        const call = { toolCallId: "call-1", name: AGY_IMAGE_TOOL, rawInput: { Prompt: "x", ImageName: "x", AspectRatio: "16:9" } };
+        server.update(SID, { sessionUpdate: "tool_call", ...call, status: "in_progress" });
+        server.update(SID, { sessionUpdate: "tool_call_update", ...call, status: "failed", rawOutput });
+        server.update(SID, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } });
+        server.reply(msg, { stopReason: "end_turn", usage: {} });
+      }),
+    );
+    const error = await runAgyImageTurn({ ...imageReq, referenceImages: [], home }, { pool, refsDir }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(errorClass);
+    expect(error.message).toContain(expected);
   });
 
   it("quota 문구의 RPC 오류는 quotaExhausted 로 실패한다", async () => {

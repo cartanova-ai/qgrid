@@ -46,6 +46,15 @@ export class AntigravityModelUnavailableError extends Error {
   }
 }
 
+/** Google 쪽 이미지 모델 용량이 부족하다. 요청이나 계정 문제가 아니라 잠시 뒤 다시 하면 되므로 503 으로 응답한다. */
+export class AntigravityCapacityError extends Error {
+  readonly code = "ANTIGRAVITY_CAPACITY" as const;
+  constructor(readonly agyMessage: string) {
+    super(`antigravity image model has no capacity, retry shortly: ${agyMessage}`);
+    this.name = "AntigravityCapacityError";
+  }
+}
+
 /**
  * 상주 ACP 프로세스의 base agent. 기본 프롬프트 섹션과 내장 도구를 빼고 도구 목록도 비운다. ACP 턴은 도구 없이도
  * end_turn 으로 끝나고(측정 agy 1.5.22), 도구 없음 서문 없이도 도구를 부추기는 프롬프트에서 도구 호출이
