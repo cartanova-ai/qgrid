@@ -271,7 +271,10 @@ export type QgridGrokMediaProviderOptions = QgridTokenProviderOptions;
 export type QgridOpenAIMediaProviderOptions = QgridTokenProviderOptions;
 
 /** `providerOptions.qgrid` accepted by `qgrid.image("antigravity/nano-banana")`. */
-export type QgridAntigravityImageProviderOptions = QgridTokenProviderOptions;
+export type QgridAntigravityImageProviderOptions = QgridTokenProviderOptions & {
+  /** Asks for a transparent PNG in the prompt. Best effort: a miss returns the image with a warning. */
+  background?: "transparent";
+};
 
 /** Any non-null, non-array object; field validation happens in the option schemas. */
 const providerOptionsObjectSchema = z.looseObject({});
@@ -634,7 +637,12 @@ const generateImagesOutputSchema = z.object({
   model: z.string(),
   tokenName: z.string(),
   images: z.array(
-    z.object({ b64: z.string(), mimeType: z.string(), revisedPrompt: z.string().optional() }),
+    z.object({
+      b64: z.string(),
+      mimeType: z.string(),
+      revisedPrompt: z.string().optional(),
+      transparent: z.boolean().optional(),
+    }),
   ),
   usage: z.object({ imageCount: z.number(), costInUsdTicks: z.number().optional() }),
   costUsd: z.number().optional(),
@@ -799,6 +807,10 @@ const ANTIGRAVITY_IMAGE_ASPECT_RATIOS = [
   "16:9",
 ] as const;
 
+const antigravityBackgroundSchema = z.object({
+  background: z.literal("transparent", { message: "background must be transparent" }).optional(),
+});
+
 /**
  * One image per call through the account's agy `generate_image` tool. agy takes only a prompt, an
  * aspect ratio, and reference images, so size and seed are reported as unsupported. References must
@@ -854,6 +866,16 @@ function createAntigravityImage(
         label,
       );
 
+      const parsedBackground = antigravityBackgroundSchema.safeParse(
+        options.providerOptions.qgrid ?? {},
+      );
+
+      if (!parsedBackground.success) {
+        throw new Error(`${label}: ${parsedBackground.error.issues[0]?.message}`);
+      }
+
+      const { background } = parsedBackground.data;
+
       const referenceImages = files.map((file) => {
         const ref = toImageRef(file, label);
 
@@ -884,6 +906,8 @@ function createAntigravityImage(
 
       if (aspectRatio !== undefined) params.aspectRatio = aspectRatio;
 
+      if (background !== undefined) params.background = background;
+
       if (referenceImages.length) params.referenceImages = referenceImages;
 
       if (projectName) params.projectName = projectName;
@@ -908,6 +932,17 @@ function createAntigravityImage(
         );
       }
 
+      // A server older than this option ignores it and reports no `transparent` value.
+      if (background !== undefined && image.transparent !== true) {
+        warnings.push({
+          type: "other",
+          message:
+            image.transparent === false
+              ? `${modelId} returned an image without a transparent background; agy cannot guarantee one. Retry if you need it.`
+              : "The qgrid server did not apply providerOptions.qgrid.background; update the qgrid server.",
+        });
+      }
+
       // generateImage() keeps only `providerMetadata.qgrid.images` when it merges batched calls, so
       // the call's cost and log id ride on its image entry too.
       const callInfo: JSONObject = { tokenName: data.tokenName };
@@ -921,6 +956,8 @@ function createAntigravityImage(
       const imageInfo: JSONObject = { mediaType: image.mimeType, ...callInfo };
 
       if (image.revisedPrompt) imageInfo.revisedPrompt = image.revisedPrompt;
+
+      if (image.transparent !== undefined) imageInfo.transparent = image.transparent;
 
       return {
         images: [image.b64],

@@ -371,8 +371,13 @@ const { image } = await generateImage({
 
 - `aspectRatio` accepts `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, and `16:9`; other values fail
   before the request. agy chooses the size (about 1K: 1024×1024 at 1:1, 1344×756 at 16:9 in tests).
-  `size` and `seed` return `unsupported` warnings, and masks fail. Ask for transparency, colors,
-  or fonts in the prompt.
+  `size` and `seed` return `unsupported` warnings, and masks fail. Ask for colors or fonts in the
+  prompt.
+- `providerOptions.qgrid.background: "transparent"` asks for a transparent PNG. agy has no setting
+  for it, so the server adds one line to the prompt and then checks the returned image. If the image
+  is not transparent, you still get it, with a warning and
+  `providerMetadata.qgrid.images[].transparent: false`. Clear glass comes out opaque, and faint
+  alpha can remain in the background, so trim with a threshold rather than `alpha > 0`.
 - Up to five reference images, as bytes or data URLs. URLs fail because the server does not fetch
   them for agy.
 - `n` greater than 1 runs one request per image.
@@ -382,7 +387,7 @@ const { image } = await generateImage({
 - `providerMetadata.qgrid.images[].costUsd` is an estimate for comparison: the Nano Banana 3 Gemini
   API price for the output resolution ($0.0336 for a 1K image) plus the driver model's tokens. The
   request log records the two separately.
-- `providerOptions.qgrid` takes `tokenName` (`antigravity/<name>`) and `logger`.
+- `providerOptions.qgrid` takes `background`, `tokenName` (`antigravity/<name>`), and `logger`.
 - A request takes about 10 to 40 seconds, longer on an account's first image request while agy starts.
 
 ## Using Grok

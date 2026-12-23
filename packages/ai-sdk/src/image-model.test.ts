@@ -1,7 +1,7 @@
 import { generateImage } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { qgrid, type QgridImageProviderOptions } from "./index";
+import { qgrid, type QgridAntigravityImageProviderOptions, type QgridImageProviderOptions } from "./index";
 import { type QueryOutput } from "./index.types";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==";
@@ -407,6 +407,27 @@ describe("qgrid.image with antigravity/nano-banana", () => {
     expect(result.responses[0]).toMatchObject({ modelId: "antigravity/nano-banana" });
   });
 
+  it.each([
+    [true, []],
+    [false, [{ type: "other", message: expect.stringContaining("without a transparent background") }]],
+    [undefined, [{ type: "other", message: expect.stringContaining("update the qgrid server") }]],
+  ])("sends background and warns unless the server reports a transparent image (%s)", async (transparent, warnings) => {
+    const fetchMock = vi.fn(async () =>
+      Response.json(antigravityOutput({ images: [{ b64: png, mimeType: "image/png", transparent }] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await generateImage({
+      model: qgrid.image("antigravity/nano-banana", { serverUrl: "https://s.example" }),
+      prompt: "A cat sticker",
+      providerOptions: { qgrid: { background: "transparent" } satisfies QgridAntigravityImageProviderOptions },
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).params).toMatchObject({ prompt: "A cat sticker", background: "transparent" });
+    expect(result.warnings).toEqual(warnings);
+    expect((result.providerMetadata.qgrid!.images[0] as { transparent?: boolean }).transparent).toBe(transparent);
+  });
+
   it("batches n as one call per image and rejects URL references, other ratios, and foreign tokens before transport", async () => {
     const fetchMock = vi.fn(async () => Response.json(antigravityOutput()));
     vi.stubGlobal("fetch", fetchMock);
@@ -423,6 +444,8 @@ describe("qgrid.image with antigravity/nano-banana", () => {
       .rejects.toThrow("aspectRatio must be one of 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9");
     await expect(generateImage({ model, prompt: "A square", providerOptions: { qgrid: { tokenName: "grok/main" } }, maxRetries: 0 }))
       .rejects.toThrow("antigravity/ prefix");
+    await expect(generateImage({ model, prompt: "A square", providerOptions: { qgrid: { background: "opaque" } }, maxRetries: 0 }))
+      .rejects.toThrow("background must be transparent");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

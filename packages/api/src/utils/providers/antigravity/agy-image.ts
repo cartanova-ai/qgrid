@@ -17,6 +17,7 @@ import path from "node:path";
 
 import { getLogger } from "@logtape/logtape";
 
+import { hasTransparentBackground, parsePngAsync } from "../common/png-alpha";
 import { type ProviderTokenUsageBreakdown } from "../common/provider-dispatcher";
 import { type JsonObject, jsonNumber, jsonString } from "../common/provider-types";
 import {
@@ -591,6 +592,21 @@ export function sniffImageMediaType(bytes: Uint8Array): string | undefined {
   if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
 
   return undefined;
+}
+
+const MAX_ALPHA_CHECK_PIXELS = 4096 * 4096;
+
+/** 배경이 실제로 투명한 PNG 인지. PNG 가 아니거나 디코딩할 수 없거나 너무 크면 확인하지 못한 것이라 false 다. */
+export async function isTransparentPng(bytes: Uint8Array): Promise<boolean> {
+  const size = pngDimensions(bytes);
+
+  if (!size || size.width * size.height > MAX_ALPHA_CHECK_PIXELS) return false;
+
+  try {
+    return hasTransparentBackground(await parsePngAsync(Buffer.from(bytes)));
+  } catch {
+    return false;
+  }
 }
 
 export interface ImageSize {

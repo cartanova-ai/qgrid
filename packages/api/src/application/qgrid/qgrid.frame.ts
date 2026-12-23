@@ -26,13 +26,18 @@ import {
   checkAgyCli,
   probeAgyUsage,
 } from "../../utils/providers/antigravity/agy-cli";
-import { pngDimensions, sniffImageMediaType } from "../../utils/providers/antigravity/agy-image";
+import {
+  isTransparentPng,
+  pngDimensions,
+  sniffImageMediaType,
+} from "../../utils/providers/antigravity/agy-image";
 import { agyLogins } from "../../utils/providers/antigravity/agy-login";
 import {
   ANTIGRAVITY_FIVE_HOUR_WINDOW_MINS,
   ANTIGRAVITY_IMAGE_ASPECT_RATIOS,
   ANTIGRAVITY_IMAGE_DRIVER_MODEL,
   ANTIGRAVITY_IMAGE_MODEL,
+  ANTIGRAVITY_TRANSPARENT_BACKGROUND_PROMPT,
   ANTIGRAVITY_PROVIDER,
   ANTIGRAVITY_TOKEN_NAME,
   ANTIGRAVITY_WEEKLY_WINDOW_MINS,
@@ -1293,7 +1298,7 @@ function parseAntigravityImageDataUrl(
 
 /**
  * antigravity/nano-banana: 계정의 이미지 전용 agy 프로세스가 generate_image 를 한 번 부른다. agy 도구가 받는
- * 값은 프롬프트·비율·참조 이미지뿐이라 나머지 옵션은 400 으로 거부한다. 서버가 호출자 대신 URL 을 받으러 가지
+ * 값은 프롬프트·비율·참조 이미지뿐이라 나머지 옵션은 400 으로 거부한다. 투명 배경은 프롬프트로 요청한다. 서버가 호출자 대신 URL 을 받으러 가지
  * 않도록 참조 이미지는 data URL 만 받는다.
  */
 async function generateAntigravityImages(
@@ -1360,7 +1365,10 @@ async function generateAntigravityImages(
 
   return runMediaEndpoint(start, async (signal, requestLogId) => {
     const dispatched = await dispatcher.generateImage({
-      prompt: input.prompt,
+      prompt:
+        input.background === "transparent"
+          ? `${input.prompt}\n${ANTIGRAVITY_TRANSPARENT_BACKGROUND_PROMPT}`
+          : input.prompt,
       aspectRatio,
       referenceImages,
       timeoutMs: ANTIGRAVITY_IMAGE_TIMEOUT_MS,
@@ -1375,6 +1383,11 @@ async function generateAntigravityImages(
     const image: GeneratedImage = { b64, mimeType: result.mediaType };
 
     if (result.revisedPrompt !== undefined) image.revisedPrompt = result.revisedPrompt;
+
+    // 투명 배경은 프롬프트로만 요청하므로 보장되지 않는다. 이미 쓴 생성이라 실패시키지 않고 결과를 알린다.
+    if (input.background === "transparent") {
+      image.transparent = await isTransparentPng(result.bytes);
+    }
 
     // 호출자가 보는 비용은 이미지 추정과 구동 모델 토큰의 합이다. 요청 로그에는 둘을 나눠 기록한다.
     const output: GenerateImagesOutput = {
@@ -1393,7 +1406,7 @@ async function generateAntigravityImages(
       kind: "image",
       prompt: input.prompt,
       model: route,
-      requestedOptions: { aspectRatio },
+      requestedOptions: { aspectRatio, background: input.background },
       imageCount: 1,
       driverModel: `${ANTIGRAVITY_PROVIDER}/${ANTIGRAVITY_IMAGE_DRIVER_MODEL}`,
       costSource: cost.costSource,
@@ -3042,6 +3055,12 @@ class QgridFrameClass extends BaseFrameClass {
     const input = parseMediaInput(GenerateImagesInput, params);
 
     if (input.model.startsWith(`${ANTIGRAVITY_PROVIDER}/`)) return generateAntigravityImages(input);
+
+    if (input.background !== undefined) {
+      throw new BadRequestException(
+        SD("error.detail")(`${input.model} does not support option(s): background`),
+      );
+    }
 
     const media = grokMedia();
     const selection = await resolveGrokTokenSelection(input.tokenName);

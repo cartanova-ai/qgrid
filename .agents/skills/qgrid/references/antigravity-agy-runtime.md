@@ -484,12 +484,21 @@ Turn (measured on agy 1.5.27, 2026-12-09):
    conversation `.db` is left to housekeeping).
 7. If the tool's `Prompt` differs from the request text, it is returned as `revisedPrompt`.
 
+Transparent background: `generate_image` still has no transparency argument (agy 1.6.2, 2026-12-23), so
+`background: "transparent"` appends `Transparent background.` on its own line to the request text.
+`isTransparentPng` then checks for both fully transparent and visible pixels, and the result goes out
+as `images[].transparent`; a miss returns the image, because the generation is already spent. The
+request log keeps the caller's prompt and records `background` in `requestedOptions`. Measured with
+four prompts at 1:1: 12/12 transparent PNGs with the line, 12/12 with a long constraint text, 0/4
+without either (opaque JPEGs). Clear glass came out opaque, and alpha up to 13/255 remained at
+the image border.
+
 Failures: no tool call or a non-`completed` tool status is `AgyImageTurnError` with agy's reply
 excerpt; a quota-pattern RPC error marks `quotaExhausted` (snapshot invalidated, as on text); auth
 failures follow the text route.
 
 Measured: generation 11–19 s, a 16:9 reference edit 21–39 s; outputs 1024×1024 (1:1) and 1344×756
-(16:9) PNG with real alpha when transparency was asked for. The frame's timeout is 240 s, under the
+(16:9) PNG with real alpha when transparency was asked for (opaque results were JPEG on agy 1.6.2). The frame's timeout is 240 s, under the
 SDK fetch's default 300 s header wait, so the server's timeout error reaches the caller first.
 
 Cost (`model-cost.ts` `antigravityImageCost`): the image is priced at the Nano Banana 3 Gemini API

@@ -1,7 +1,8 @@
-import { PNG } from "pngjs";
+import { type PNG } from "pngjs";
 import { z } from "zod";
 
 import { ImageGenerationMetadata } from "../../../application/qgrid/qgrid.types";
+import { hasTransparentBackground, parsePngAsync } from "../common/png-alpha";
 import { isJsonObject, type JsonValue, jsonString } from "../common/provider-types";
 import {
   CHATGPT_CODEX_RESPONSES_URL,
@@ -155,15 +156,6 @@ const standaloneImageResponseSchema = z.object({
   usage: ImageGenerationMetadata.shape.usage,
 });
 
-function parsePngAsync(bytes: Buffer): Promise<PNG> {
-  return new Promise((resolve, reject) => {
-    new PNG().parse(bytes, (error, data) => {
-      if (error || !data) reject(error ?? new Error("invalid PNG"));
-      else resolve(data);
-    });
-  });
-}
-
 async function inspectGeneratedPng(
   base64: string,
   requireTransparency: boolean,
@@ -202,16 +194,8 @@ async function inspectGeneratedPng(
   }
 
   if (!requireTransparency) return { width: image.width, height: image.height };
-  // An alpha channel alone can still be fully opaque or have no visible content.
-  let transparent = false;
-  let visible = false;
 
-  for (let i = 3; i < image.data.length; i += 4) {
-    transparent ||= image.data[i] === 0;
-    visible ||= image.data[i]! > 0;
-
-    if (transparent && visible) return { width: image.width, height: image.height };
-  }
+  if (hasTransparentBackground(image)) return { width: image.width, height: image.height };
 
   throw new OpenAIProtocolError(
     "Image generation did not return visible content on a transparent background",

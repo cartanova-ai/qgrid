@@ -505,6 +505,8 @@ export const GenerateImagesInput = z
     resolution: z.string().min(1).max(16).optional(),
     quality: z.string().min(1).max(16).optional(),
     outputFormat: z.enum(["png", "jpeg", "webp"]).optional(),
+    // antigravity/nano-banana only: asked for in the prompt, so check images[].transparent.
+    background: z.literal("transparent").optional(),
     // Present: /images/edits with these references; absent: /images/generations.
     referenceImages: z.array(MediaImageRef).min(1).max(MEDIA_MAX_REFERENCE_IMAGES).optional(),
     ...MediaCallOptions,
@@ -529,6 +531,8 @@ export const GenerateImagesOutput = z.object({
       b64: z.string(),
       mimeType: z.string(),
       revisedPrompt: z.string().optional(),
+      // Only when background was requested: whether the PNG really has transparent pixels.
+      transparent: z.boolean().optional(),
     }),
   ),
   usage: z.object({

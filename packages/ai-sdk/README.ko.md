@@ -368,7 +368,12 @@ const { image } = await generateImage({
 
 - `aspectRatio`는 `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`만 받고, 다른 값은 요청 전에
   실패합니다. 크기는 agy가 정합니다(테스트에서 약 1K: 1:1은 1024×1024, 16:9는 1344×756). `size`와
-  `seed`는 `unsupported` 경고를 내고 mask는 실패합니다. 투명 배경·색·글꼴은 프롬프트로 요청하세요.
+  `seed`는 `unsupported` 경고를 내고 mask는 실패합니다. 색·글꼴은 프롬프트로 요청하세요.
+- `providerOptions.qgrid.background: "transparent"`는 투명 PNG를 요청합니다. agy에는 이 설정이 없어서
+  서버가 프롬프트에 한 줄을 덧붙이고, 받은 이미지가 실제로 투명한지 검사합니다. 투명하지 않아도 이미지는
+  돌려주며, 경고와 함께 `providerMetadata.qgrid.images[].transparent`가 `false`가 됩니다. 투명한 유리는
+  불투명하게 나오고 배경에 아주 옅은 알파가 남을 수 있으니, 여백을 자를 때는 `alpha > 0` 대신 임계값을
+  쓰세요.
 - 참조 이미지는 최대 5장이며 바이트나 data URL로 보냅니다. 서버가 agy 대신 URL을 받아 오지 않으므로
   URL은 실패합니다.
 - `n`이 1보다 크면 이미지마다 요청을 하나씩 보냅니다.
@@ -378,7 +383,7 @@ const { image } = await generateImage({
 - `providerMetadata.qgrid.images[].costUsd`는 비교용 추정치입니다. 출력 해상도에 따른 Nano Banana 3
   Gemini API 단가(1K 이미지 $0.0336)와 구동 모델 토큰 비용을 더한 값이며, 요청 로그에는 둘을 나눠
   기록합니다.
-- `providerOptions.qgrid`는 `tokenName`(`antigravity/<name>`)과 `logger`를 받습니다.
+- `providerOptions.qgrid`는 `background`, `tokenName`(`antigravity/<name>`), `logger`를 받습니다.
 - 요청 하나에 10~40초쯤 걸리고, 계정의 첫 이미지 요청은 agy가 뜨는 동안 더 걸립니다.
 
 ## Grok 사용

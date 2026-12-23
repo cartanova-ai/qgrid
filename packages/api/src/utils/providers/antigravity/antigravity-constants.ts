@@ -84,6 +84,12 @@ export const ANTIGRAVITY_IMAGE_ASPECT_RATIOS = [
 
 export type AntigravityImageAspectRatio = (typeof ANTIGRAVITY_IMAGE_ASPECT_RATIOS)[number];
 
+/**
+ * `background: "transparent"` 요청의 프롬프트 끝에 붙인다. `generate_image` 에 투명도 인자가 없어(agy 1.6.2)
+ * 프롬프트로만 요청할 수 있다. 이 한 줄로 12/12, 문구 없이는 0/4 가 투명 PNG 였다(2026-12-23 실측).
+ */
+export const ANTIGRAVITY_TRANSPARENT_BACKGROUND_PROMPT = "Transparent background.";
+
 /** 참조 이미지를 요청마다 파일로 써 두는 곳. 격리 cwd 아래라 서버 작업 폴더를 노출하지 않는다. */
 export function antigravityImageRefsDir(cwd: string = ANTIGRAVITY_CWD): string {
   return path.join(cwd, "image-refs");

@@ -796,6 +796,7 @@ Content-Type: application/json
     "resolution": "RESOLUTION",
     "quality": "QUALITY",
     "outputFormat": "png",
+    "background": "transparent",
     "referenceImages": [
       "REFERENCEIMAGES"
     ],

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import Fastify, { type FastifyError } from "fastify";
+import { PNG } from "pngjs";
 import { BadRequestException, ServiceUnavailableException, Sonamu } from "sonamu";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -2062,6 +2063,7 @@ describe("QgridFrame Grok media and voice (U11)", () => {
 
   it.each([
     [{ model: "openai/gpt-image-2", prompt: "x" }, "model"],
+    [{ model: "grok/grok-imagine-image", prompt: "x", background: "transparent" as const }, "does not support option(s): background"],
     [{ model: "grok/grok-imagine-image", prompt: "x", referenceImages: ["http://example.com/a.png"] }, "https"],
     [{ model: "grok/grok-imagine-image", prompt: "x", referenceImages: ["data:image/gif;base64,R0lG"] }, "image/png"],
     [
@@ -2158,6 +2160,33 @@ describe("QgridFrame Grok media and voice (U11)", () => {
           image_cost_method: "catalog:antigravity/nano-banana:1k",
         }),
       );
+    });
+
+    it.each([
+      ["transparent PNG", [0, 255], "image/png", true],
+      ["RGBA PNG without a transparent pixel", [255, 255], "image/png", false],
+      ["JPEG", null, "image/jpeg", false],
+    ] as const)("background: asks in the prompt and reports whether the result is transparent (%s)", async (_label, alphas, mediaType, transparent) => {
+      const png = new PNG({ width: 2, height: 1 });
+      alphas?.forEach((alpha, i) => png.data.set([200, 30, 30, alpha], i * 4));
+      const bytes = new Uint8Array(alphas ? PNG.sync.write(png) : [0xff, 0xd8, 0xff]);
+      generateImage.mockResolvedValueOnce({
+        result: {
+          bytes,
+          mediaType,
+          usage: { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 },
+          durationMs: 1,
+        },
+        tokenId: 5,
+        tokenName: "antigravity/main",
+      });
+
+      const out = await QgridFrame.generateImages({ model: "antigravity/nano-banana", prompt: "a cat", background: "transparent" });
+
+      expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ prompt: "a cat\nTransparent background." }));
+      expect(out.images[0]).toMatchObject({ mimeType: mediaType, transparent });
+      const step = appendStepMock.mock.calls[0]![1] as Record<string, unknown>;
+      expect(JSON.parse(step.tool_args as string)).toMatchObject({ prompt: "a cat", requestedOptions: { background: "transparent" } });
     });
 
     it.each([

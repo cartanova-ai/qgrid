@@ -38,7 +38,8 @@ Main files:
 - One image per call (`maxImagesPerCall: 1`); AI SDK batches `n`. The server rejects `n > 1`, `resolution`, `quality`, and `outputFormat` with 400.
 - `aspectRatio` is the agy enum (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`); anything else fails in the SDK and again on the server. `size` and `seed` are `unsupported` warnings; a mask throws.
 - At most five references, inline only (bytes or PNG/JPEG/WebP data URLs). HTTPS references throw in the SDK and are 400 on the server: the server writes references to files for agy and never fetches URLs for it. The server also returns 400 when a reference's bytes are not the declared image type.
-- `providerOptions.qgrid` takes `tokenName` (`antigravity/` prefix) and `logger` (`QgridAntigravityImageProviderOptions`).
+- `providerOptions.qgrid` takes `background`, `tokenName` (`antigravity/` prefix), and `logger` (`QgridAntigravityImageProviderOptions`).
+- `background` accepts only `"transparent"`. The server appends one line to the prompt and reports the pixel check as `images[].transparent`, copied to `providerMetadata.qgrid.images[0].transparent`. Anything but `true` adds an `other` warning and still returns the image: `false` means agy missed, a missing value means the server predates the option. Grok models reject `background` with 400 on the server.
 - `providerMetadata.qgrid.images[0]` carries `mediaType`, `tokenName`, `requestLogId`, `costUsd`, `costSource`, and `revisedPrompt` when the driver passed a different prompt to the tool. `costUsd` is the image estimate plus driver tokens; standard `usage` stays unknown.
 
 ## Provider config
