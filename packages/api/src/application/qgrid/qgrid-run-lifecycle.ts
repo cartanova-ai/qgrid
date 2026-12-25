@@ -118,7 +118,8 @@ export type RunLifecycleResult = {
  * logger-enabled query/stream 응답 전후에 호출.
  *
  * 1) beforeQuery: run 생성/계속 + tool result 완료 + stale tool-wait cleanup
- * 2) afterQuery: generate step + tool-call step + finish/keep-open
+ * 2) afterQuery: generate step + tool-call step + 매 turn 마감. tool-calls turn 뒤에 결과가 오면
+ *    beforeQuery가 같은 run을 다시 연다.
  */
 export async function beforeQuery(args: QueryInput): Promise<{
   requestLogId: number;
@@ -272,55 +273,52 @@ export async function afterQuery(
     ? 0
     : estimateImageGenerationCostMicroUsd(result, args.imageGenerationOptions);
 
-  // A tool-calls step ends without a response, so only then do its steps keep the image bytes.
-  const imagesInResponse = result.finishReason !== "tool-calls";
+  const callsTools = result.finishReason === "tool-calls";
 
-  const imageSteps = buildImageGenerationToolSteps(args, imageParts, stepIndex, imagesInResponse);
+  // The next turn's response replaces a tool-calls turn's, so only there do steps keep image bytes.
+  const imageSteps = buildImageGenerationToolSteps(args, imageParts, stepIndex, !callsTools);
 
-  if (result.finishReason === "tool-calls") {
-    const toolSteps = result.content.flatMap((part) => (part.type === "tool-call" ? [part] : []));
+  const toolCalls = callsTools
+    ? result.content.flatMap((part) => (part.type === "tool-call" ? [part] : []))
+    : [];
 
-    const extraSteps = [
-      ...imageSteps,
-      ...toolSteps.map((tc, i) => ({
-        step_index: stepIndex,
-        type: "tool_call" as const,
-        tool_call_index: imageParts.length + i,
-        tool_call_id: tc.toolCallId,
-        tool_name: tc.toolName,
-        tool_args: tc.input,
-      })),
-    ];
+  const extraSteps = [
+    ...imageSteps,
+    ...toolCalls.map((tc, i) => ({
+      step_index: stepIndex,
+      type: "tool_call" as const,
+      tool_call_index: imageParts.length + i,
+      tool_call_id: tc.toolCallId,
+      tool_name: tc.toolName,
+      tool_args: tc.input,
+    })),
+  ];
 
-    if (extraSteps.length > 1 && RequestLogModel.appendSteps) {
-      await RequestLogModel.appendSteps(requestLogId, extraSteps);
-    } else {
-      for (const step of extraSteps) {
-        await RequestLogModel.appendStep(requestLogId, step);
-      }
-    }
-
-    return { runContext: { requestLogId } };
-  }
-
-  if (imageSteps.length > 1 && RequestLogModel.appendSteps) {
-    await RequestLogModel.appendSteps(requestLogId, imageSteps);
+  if (extraSteps.length > 1 && RequestLogModel.appendSteps) {
+    await RequestLogModel.appendSteps(requestLogId, extraSteps);
   } else {
-    for (const step of imageSteps) {
+    for (const step of extraSteps) {
       await RequestLogModel.appendStep(requestLogId, step);
     }
   }
 
-  // finishReason === "stop" → run 종료 (전체 step usage 합산)
+  // tool-calls turn도 바로 마감한다. 후속 요청 없이 끝나는 호출자가 있어, 결과를 기다리면 완료된
+  // run이 stale error로 남는다. 합계는 매번 전체 step에서 다시 구하므로 중복되지 않는다.
   const agg = await RequestLogModel.aggregateStepUsage(requestLogId);
-  const responseText = formatResponseForLog(result);
+
+  const responseText = formatResponseForLog(
+    callsTools
+      ? { ...result, content: result.content.filter((part) => part.type !== "image") }
+      : result,
+  );
 
   const finishParams: Parameters<typeof RequestLogModel.finishRun>[1] = {
     status: "succeeded",
     response: responseText,
     // structured 요청만 판정한다. deti 배치의 broken JSON 류를 목록에서 바로
     // 구별하기 위한 기록이며, 비structured 요청은 null 로 남는다.
-    response_json_ok: args.jsonSchema ? isParseableJson(responseText) : null,
+    // tool-calls turn에는 아직 최종 답변이 없다.
+    response_json_ok: args.jsonSchema && !callsTools ? isParseableJson(responseText) : null,
     token_name: result.tokenName,
     input_tokens: agg.input_tokens,
     output_tokens: agg.output_tokens,
@@ -329,20 +327,24 @@ export async function afterQuery(
     cache_creation_5m_tokens: agg.cache_creation_5m_tokens,
     cache_creation_1h_tokens: agg.cache_creation_1h_tokens,
     duration_ms: agg.duration_ms,
-    // multi-step run 부모의 모델은 최종 turn을 서빙한 모델이다.
+    // multi-step run 부모의 모델은 마지막으로 끝난 turn을 서빙한 모델이다.
     requested_model_name: requestedModelName,
     model_name: servedModelName,
     fallback_count: agg.fallback_count,
     service_tier: args.model?.startsWith("openai/") ? (args.serviceTier ?? null) : null,
     cost_usd: agg.cost_usd,
     cost_source: agg.cost_source,
-    image_cost_usd: imageCostMicroUsd,
-    image_cost_method: imageCostIncluded
+  };
+
+  // A continued turn without images keeps the image cost an earlier turn recorded.
+  if (imageParts.length > 0 || stepIndex === 0) {
+    finishParams.image_cost_usd = imageCostMicroUsd;
+    finishParams.image_cost_method = imageCostIncluded
       ? "included:grok-provider-cost"
       : imageCostMicroUsd !== null
         ? imageGenerationCostMethod(args.imageGenerationOptions, result)
-        : null,
-  };
+        : null;
+  }
 
   if (stepIndex > 0) {
     finishParams.history = filterHistoryForStorage(args.history);
@@ -355,7 +357,7 @@ export async function afterQuery(
   if (imageParts.length > 0) finishParams.is_image_generation = true;
   await RequestLogModel.finishRun(requestLogId, finishParams);
 
-  return {};
+  return callsTools ? { runContext: { requestLogId } } : {};
 }
 
 export async function finishRunWithError(

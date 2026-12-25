@@ -4,6 +4,8 @@ import { Client, type ClientConfig } from "pg";
 import { Sonamu } from "sonamu";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { afterQuery, finishRunAborted, finishRunWithError } from "../qgrid/qgrid-run-lifecycle";
+import { type QueryOutput } from "../qgrid/qgrid.types";
 import { providerOfModelName, RequestLogModel, UNKNOWN_MEDIA_COST_PREDICATE } from "./request-log.model";
 
 describe("request-log provider inference", () => {
@@ -785,6 +787,15 @@ describe("RequestLogModel run lifecycle", () => {
     );
   });
 
+  it.each(["error", "aborted"])("never reopens a run that ended as %s", async (status) => {
+    const chain = mockQueryBuilder([{ status }]);
+    const raw = vi.fn(async () => undefined);
+    mockTransactionalWritePuri({ knex: { raw }, from: vi.fn(() => chain) });
+
+    await expect(
+      RequestLogModel.continueToolRun(7, [{ toolCallId: "call-1", output: "sunny" }]),
+    ).rejects.toThrow(`request log run 7 is already ${status}`);
+  });
 });
 
 describe("RequestLogModel cost provenance", () => {
@@ -1096,6 +1107,173 @@ describe("RequestLogModel PostgreSQL", () => {
         await client.end().catch(() => {});
       }
     }
+  });
+
+  describe("tool run settled per turn", () => {
+    const args = { prompt: "go", model: "openai/gpt-6-sol" };
+    const ids: number[] = [];
+
+    afterEach(async () => {
+      await RequestLogModel.del(ids.splice(0));
+    });
+
+    function turn(finishReason: "tool-calls" | "stop", toolCallId?: string): QueryOutput {
+      return {
+        text: "",
+        content: toolCallId
+          ? [{ type: "tool-call", toolCallId, toolName: "lookup", input: "{}" }]
+          : [{ type: "text", text: "done" }],
+        finishReason,
+        tokenName: "openai/test",
+        model: "gpt-6-sol",
+        usage: {
+          input_tokens: 100,
+          output_tokens: 10,
+          reasoning_tokens: 0,
+          cache_creation_input_tokens: 5,
+          cache_read_input_tokens: 20,
+        },
+        durationMs: 1_000,
+        ttftMs: toolCallId === "call-0" ? 40 : 90,
+        costUsd: 0.002,
+        costSource: "pricing_table",
+      };
+    }
+
+    async function startSettledRun(): Promise<number> {
+      const id = await RequestLogModel.createRun({
+        user_prompt: "go",
+        requested_model_name: args.model,
+      });
+      ids.push(id);
+      await afterQuery(id, 0, args, turn("tool-calls", "call-0"));
+
+      return id;
+    }
+
+    function readRun(id: number) {
+      return RequestLogModel.getPuri("w")
+        .from("request_logs")
+        .select({
+          status: "status",
+          error_message: "error_message",
+          response: "response",
+          model_name: "model_name",
+          input_tokens: "input_tokens",
+          output_tokens: "output_tokens",
+          cache_read_tokens: "cache_read_tokens",
+          cache_creation_tokens: "cache_creation_tokens",
+          cost_usd: "cost_usd",
+          duration_ms: "duration_ms",
+          ttft_ms: "ttft_ms",
+          tool_call_count: "tool_call_count",
+        })
+        .where("id", id)
+        .first();
+    }
+
+    /** What the parent must hold after `turns` identical turns of which `toolCalls` called a tool. */
+    function totals(turns: number, toolCalls: number) {
+      return {
+        model_name: "openai/gpt-6-sol",
+        input_tokens: 100 * turns,
+        output_tokens: 10 * turns,
+        cache_read_tokens: 20 * turns,
+        cache_creation_tokens: 5 * turns,
+        cost_usd: 2_000 * turns,
+        duration_ms: 1_000 * turns,
+        ttft_ms: 40,
+        tool_call_count: toolCalls,
+      };
+    }
+
+    it("settles every turn and reopens between them without double-counting", async () => {
+      const id = await startSettledRun();
+      expect(await readRun(id)).toMatchObject({ status: "succeeded", ...totals(1, 1) });
+
+      const second = await RequestLogModel.continueToolRun(id, [
+        { toolCallId: "call-0", output: "a" },
+      ]);
+      expect(second).toBe(1);
+      expect(await readRun(id)).toMatchObject({ status: "running", ...totals(1, 1) });
+      await afterQuery(id, second, args, turn("tool-calls", "call-1"));
+      expect(await readRun(id)).toMatchObject({ status: "succeeded", ...totals(2, 2) });
+
+      const third = await RequestLogModel.continueToolRun(id, [
+        { toolCallId: "call-1", output: "b" },
+      ]);
+      expect(third).toBe(2);
+      await afterQuery(id, third, args, turn("stop"));
+      expect(await readRun(id)).toMatchObject({
+        status: "succeeded",
+        response: "done",
+        ...totals(3, 2),
+      });
+    });
+
+    it.each([
+      ["error", (id: number) => finishRunWithError(id, "provider failed", args)],
+      ["aborted", (id: number) => finishRunAborted(id, args)],
+    ] as const)("keeps completed usage when a reopened run ends as %s", async (status, finish) => {
+      const id = await startSettledRun();
+      await RequestLogModel.continueToolRun(id, [{ toolCallId: "call-0", output: "a" }]);
+      await finish(id);
+
+      expect(await readRun(id)).toMatchObject({ status, ...totals(1, 1) });
+      await expect(
+        RequestLogModel.continueToolRun(id, [{ toolCallId: "call-0", output: "a" }]),
+      ).rejects.toThrow(`already ${status}`);
+    });
+
+    it("does not reopen a settled run for results it already consumed or never asked for", async () => {
+      const id = await startSettledRun();
+
+      for (const results of [[], [{ toolCallId: "unknown", output: "x" }]]) {
+        await expect(RequestLogModel.continueToolRun(id, results)).rejects.toThrow(
+          "already succeeded",
+        );
+      }
+
+      const next = await RequestLogModel.continueToolRun(id, [
+        { toolCallId: "call-0", output: "a" },
+      ]);
+      await afterQuery(id, next, args, turn("tool-calls", "call-1"));
+      const settled = await readRun(id);
+
+      await expect(
+        RequestLogModel.continueToolRun(id, [{ toolCallId: "call-0", output: "again" }]),
+      ).rejects.toThrow("already succeeded");
+      expect(await readRun(id)).toEqual(settled);
+    });
+
+    it("counts each turn once when two follow-ups for the same result overlap", async () => {
+      const id = await startSettledRun();
+      const followUp = [{ toolCallId: "call-0", output: "a" }];
+
+      const steps = await Promise.all([
+        RequestLogModel.continueToolRun(id, followUp),
+        RequestLogModel.continueToolRun(id, followUp),
+      ]);
+      expect(steps).toEqual([1, 1]);
+      await Promise.all(steps.map((step) => afterQuery(id, step, args, turn("stop"))));
+
+      expect(await readRun(id)).toMatchObject({ status: "succeeded", ...totals(3, 1) });
+    });
+
+    it("leaves settled runs alone and still expires a run left running by an older server", async () => {
+      const settled = await startSettledRun();
+      const legacy = await startSettledRun();
+      await RequestLogModel.getPuri("w")
+        .from("request_logs")
+        .where("id", legacy)
+        .update({ status: "running" });
+
+      const expired = await RequestLogModel.expireStaleToolWaitingRuns(-60_000, "stale");
+      expect(expired).toContain(legacy);
+      expect(expired).not.toContain(settled);
+      expect(await readRun(legacy)).toMatchObject({ status: "error", ...totals(1, 1) });
+      expect(await readRun(settled)).toMatchObject({ status: "succeeded", error_message: null });
+    });
   });
 
   it("aggregates totalCostByToken, providerStatsSince, and deduplicated continueToolRun batches in PostgreSQL", async () => {

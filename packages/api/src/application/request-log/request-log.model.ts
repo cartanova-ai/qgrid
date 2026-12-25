@@ -964,7 +964,8 @@ class RequestLogModelClass extends BaseModelClass<
 
   /**
    * Applies a native qgrid tool follow-up and computes its next step index while
-   * holding the per-run advisory lock shared with stale cleanup.
+   * holding the per-run advisory lock shared with stale cleanup. A run settled by its
+   * tool-calls turn is reopened; its recorded totals stay until the next turn settles.
    */
   @transactional({ dbPreset: "w" })
   async continueToolRun(
@@ -985,8 +986,39 @@ class RequestLogModelClass extends BaseModelClass<
 
     if (!run) throw new Error(`request log run ${requestLogId} not found`);
 
+    const latest = await wdb
+      .from("request_log_steps")
+      .select({ max_step: Puri.max("step_index") })
+      .where("request_log_id", requestLogId)
+      .first();
+
+    const latestStepIndex = latest?.max_step ?? -1;
+
     if (run.status !== "running") {
-      throw new Error(`request log run ${requestLogId} is already ${run.status}`);
+      // Only a result the latest turn still waits for reopens a settled run; a repeated follow-up
+      // or one sent after the final answer must not.
+      const awaited =
+        run.status === "succeeded" &&
+        (await wdb
+          .from("request_log_steps")
+          .select({ id: "id" })
+          .where("request_log_id", requestLogId)
+          .where("step_index", latestStepIndex)
+          .where("type", "tool_call")
+          .whereIn(
+            "tool_call_id",
+            toolResults.map((result) => result.toolCallId),
+          )
+          .where("tool_result", null)
+          .where("error", null)
+          .first());
+
+      if (!awaited) throw new Error(`request log run ${requestLogId} is already ${run.status}`);
+
+      await wdb
+        .from("request_logs")
+        .where("id", requestLogId)
+        .update({ status: "running", error_message: null });
     }
 
     if (toolResults.length === 1) {
@@ -1037,13 +1069,7 @@ class RequestLogModelClass extends BaseModelClass<
       }
     }
 
-    const row = await wdb
-      .from("request_log_steps")
-      .select({ max_step: Puri.max("step_index") })
-      .where("request_log_id", requestLogId)
-      .first();
-
-    return (row?.max_step ?? -1) + 1;
+    return latestStepIndex + 1;
   }
 
   /**

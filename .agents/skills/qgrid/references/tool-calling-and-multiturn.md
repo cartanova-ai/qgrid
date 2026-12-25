@@ -67,7 +67,7 @@ On the next AI SDK call, if prompt history contains tool results for all pending
 2. Match result IDs against the pending run registry.
 3. Send the matched run's previous `runContext` when the server returned one.
 4. Send `toolResults`.
-5. Keep the call's `logger` setting. The server decides from the context and finish reason whether the request-log parent remains open.
+5. Keep the call's `logger` setting. The server reopens the request-log parent for the follow-up and settles it again when the turn ends.
 
 If tool results do not match any pending run, qgrid warns and sends the request without stale `runContext`.
 The registry is keyed per pending run so concurrent `generateText(...tools...)` calls on the same qgrid model instance can finish in any order.
@@ -352,9 +352,9 @@ Request logging defaults to enabled, and the server infers the tool-run lifecycl
 - `beforeQuery` creates or continues a request log run.
 - A generate step is recorded after every LLM turn.
 - When `finishReason` is `tool-calls`, qgrid appends pending tool-call step rows.
-- The follow-up request fills tool-call results or errors.
-- The final `stop` response aggregates step usage and finishes the run.
-- Stale runs with unresolved tool-call steps are marked error after 30 minutes; long provider calls without pending tools are not swept solely for being `running`.
+- Every turn, `tool-calls` or `stop`, aggregates step usage and settles the run as `succeeded`. A run whose caller never sends the tool result stays `succeeded`.
+- The follow-up request reopens the run to `running` and fills tool-call results or errors.
+- Runs still `running` with unresolved tool-call steps are marked error after 30 minutes; long provider calls without pending tools are not swept solely for being `running`.
 - `providerOptions.qgrid.logger: false` creates no parent or step rows, while the SDK still executes tools and correlates follow-ups locally.
 
 Use `projectName` for tool-heavy workloads so request logs can be filtered by task/workflow and metrics remain interpretable.

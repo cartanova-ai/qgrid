@@ -388,7 +388,6 @@ describe("qgrid run lifecycle TTFT", () => {
         ttft_ms: 0,
       }),
     );
-    expect(finishRunMock).not.toHaveBeenCalled();
   });
 
   it("does not pass ttft into finishRun params because the model derives the run value", async () => {
@@ -469,7 +468,11 @@ describe("qgrid run lifecycle TTFT", () => {
     );
 
     expect(first).toEqual({ runContext: { requestLogId: 10 } });
-    expect(finishRunMock).not.toHaveBeenCalled();
+    // The tool turn has no structured answer yet, so it must not be judged as broken JSON.
+    expect(finishRunMock).toHaveBeenLastCalledWith(
+      10,
+      expect.objectContaining({ status: "succeeded", response: "", response_json_ok: null }),
+    );
     expect(appendStepMock).toHaveBeenCalledWith(
       10,
       expect.objectContaining({
@@ -504,13 +507,100 @@ describe("qgrid run lifecycle TTFT", () => {
         finish_reason: "stop",
       }),
     );
-    expect(finishRunMock).toHaveBeenCalledWith(
+    expect(finishRunMock).toHaveBeenLastCalledWith(
       10,
       expect.objectContaining({
         status: "succeeded",
         response: '{"result":"found"}',
+        response_json_ok: true,
       }),
     );
+  });
+
+  it("settles a tool-calls turn with the aggregated usage, cost, and serving model", async () => {
+    aggregateStepUsageMock.mockResolvedValueOnce({
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_tokens: 10,
+      cache_creation_tokens: 4,
+      cache_creation_5m_tokens: 4,
+      duration_ms: 300,
+      fallback_count: 1,
+      cost_usd: 2_500,
+      cost_source: "provider",
+      first_ttft_ms: 44,
+    });
+
+    const lifecycle = await afterQuery(
+      10,
+      1,
+      {
+        prompt: "view",
+        model: "openai/gpt-6-sol",
+        serviceTier: "fast",
+        history: JSON.stringify([{ type: "message", role: "user", content: "prior" }]),
+      },
+      queryOutput({
+        model: "gpt-6-sol",
+        finishReason: "tool-calls",
+        content: [
+          { type: "tool-call", toolCallId: "call-1", toolName: "view_photos", input: "{}" },
+        ],
+      }),
+    );
+
+    expect(lifecycle).toEqual({ runContext: { requestLogId: 10 } });
+    expect(finishRunMock).toHaveBeenCalledOnce();
+    expect(finishRunMock).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        status: "succeeded",
+        token_name: "tok-A",
+        input_tokens: 100,
+        output_tokens: 20,
+        cache_read_tokens: 10,
+        cache_creation_tokens: 4,
+        cache_creation_5m_tokens: 4,
+        duration_ms: 300,
+        ttft_ms: 44,
+        fallback_count: 1,
+        cost_usd: 2_500,
+        cost_source: "provider",
+        requested_model_name: "openai/gpt-6-sol",
+        model_name: "openai/gpt-6-sol",
+        service_tier: "fast",
+        history: [{ type: "message", role: "user", content: "prior" }],
+      }),
+    );
+  });
+
+  it("keeps image bytes of a tool-calls turn in its step and its cost on the continued run", async () => {
+    const args = { prompt: "draw", model: "grok/grok-4.7", imageGeneration: true as const };
+    await afterQuery(
+      10,
+      0,
+      args,
+      queryOutput({
+        finishReason: "tool-calls",
+        content: [
+          { type: "tool-call", toolCallId: "call-1", toolName: "lookup", input: "{}" },
+          { type: "image", data: "/9j/4AAQ", mediaType: "image/jpeg" },
+        ],
+      }),
+    );
+
+    const settled = finishRunMock.mock.calls[0]![1];
+    expect(settled).toMatchObject({ response: "", is_image_generation: true, image_cost_usd: 0 });
+    const imageStep = appendStepMock.mock.calls.find(
+      ([, step]) => step.tool_name === "image_generation",
+    )?.[1];
+    expect(imageStep.tool_result).toContain("/9j/4AAQ");
+
+    await afterQuery(10, 1, args, queryOutput());
+    const finished = finishRunMock.mock.calls[1]![1];
+    // A null here would erase the first turn's image cost and count the run as unpriced.
+    expect(finished.image_cost_usd).toBeUndefined();
+    expect(finished.image_cost_method).toBeUndefined();
   });
 
   it("finishes runs with image data-url img tags in response", async () => {

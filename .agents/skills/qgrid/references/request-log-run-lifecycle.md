@@ -24,10 +24,16 @@ For every logger-enabled initial qgrid query or stream, the server owns the life
 1. Create one parent request log with `status = running` before provider execution.
 2. Execute the provider call.
 3. Append the generate step and any pending tool-call steps.
-4. If the provider finishes with tool calls, keep the parent running and return its request-log id in `runContext`.
-5. If the provider finishes normally, aggregate the steps and finish the same parent row.
+4. Aggregate all generate steps of the run and settle the parent as `succeeded`, whether the provider finished normally or with tool calls.
+5. If it finished with tool calls, also return the request-log id in `runContext` so a follow-up can continue the run.
 
-A tool-result follow-up carries the returned `runContext` and tool results. The server completes the pending tool steps, appends the next generate step, and again decides from the provider finish reason whether to keep the run open or finish it. Callers do not select a single-request or run mode.
+A `tool-calls` turn settles immediately because many runs end there: a terminal tool such as `answer(...)`, or a caller that starts a new prompt instead of sending the result. Its row has the usage, cost, and serving model of every turn so far, a `response` without tool calls or image bytes (normally empty), and `response_json_ok = NULL`. A `succeeded` row can therefore hold `tool_call` steps whose `tool_result` is `NULL`; that means qgrid received no result, not that the run failed.
+
+A tool-result follow-up carries the returned `runContext` and tool results. `RequestLogModel.continueToolRun` reopens the settled parent (`succeeded` → `running`) and completes the pending tool steps in one transaction, then the turn appends its generate step and settles the parent again. Callers do not select a single-request or run mode.
+
+- Reopening requires a supplied result that a tool call of the run's latest step still waits for. A repeated follow-up, or one sent after the final answer, is rejected with `already succeeded`. `error` and `aborted` runs are never reopened.
+- A parent that is already `running` accepts the follow-up without that check. This covers rows left open by servers that did not settle `tool-calls` turns, live sessions, and two overlapping follow-ups for the same result. Overlapping follow-ups share a step index, each records its own generate step, and the last one to finish sets the status.
+- Reopening keeps the recorded totals. Each settle recomputes them from the generate steps instead of adding to the parent, and `tool_call_count` grows only in the transaction that inserts tool steps, so nothing is counted twice. A continued turn without images leaves the image cost of an earlier turn unchanged.
 
 Errors and client aborts finish the same parent as `error` or `aborted` and roll up usage, cost, fallback count, and cost provenance from every generate step that completed before termination (backfilling `model_name` from the latest completed generate step when not already set). Error formatting (`formatErrorMessage`) unwraps `AggregateError` sub-errors, `cause`, `code`, and `Error.name` so `error_message` is never persisted as an empty string. SSE client closure is authoritative regardless of the provider's abort error text; if a provider result arrives after closure, record its step usage and then leave the parent `aborted` without publishing `done`.
 
@@ -35,7 +41,7 @@ While the provider runs, dispatchers report facts as soon as they are known thro
 
 Creating the initial `running` row is a precondition for a logger-enabled provider call. Once the provider has succeeded, however, a failure while appending or finalizing logs is best-effort: report the logging error and preserve the generated text/stream result instead of making logging failure replace a successful model result.
 
-Stale cleanup must target old runs that still have unresolved tool-call steps; a long provider request with no pending tool call is not stale merely because its parent row is still running. Cleanup and arriving tool follow-ups share a PostgreSQL transaction advisory lock per request-log id and recheck the unresolved step after acquiring it, so cleanup cannot overwrite an in-flight follow-up across server processes.
+Stale cleanup applies only to `running` parents: rows left open by servers that did not settle `tool-calls` turns, pending media steps such as video jobs, and reopened runs that received only some of their tool results. It must target old runs that still have unresolved tool-call steps; a long provider request with no pending tool call is not stale merely because its parent row is still running. Cleanup and arriving tool follow-ups share a PostgreSQL transaction advisory lock per request-log id and recheck the unresolved step after acquiring it, so cleanup cannot overwrite an in-flight follow-up across server processes.
 Candidate discovery is only a hint, ordering oldest stale runs first (`request_logs.id ASC`, default batch cap `100` per pass); each candidate is rechecked and finalized in its own short Sonamu `@transactional` write operation. Use `getPuri("w")` throughout that operation so the advisory lock, aggregate reads, and terminal update stay on the same transaction connection. Expiry backfills `model_name` from the latest completed generate step (and passes the resolved model into pricing fallback when step cost provenance is absent) so expired tool-waiting runs do not remain `model_name: null`.
 
 ## Tool-call loop
@@ -52,10 +58,10 @@ Tool calls are produced through qgrid structured-output emulation, not native pr
 
 New request logs store routed model identity in the existing model fields; they do not add a separate provider column:
 
-- While the parent is running, `requested_model_name` is the full requested id such as `openai/gpt-5.6-terra` and `model_name` is `NULL`.
+- While the parent is running, `requested_model_name` is the full requested id such as `openai/gpt-5.6-terra` and `model_name` is `NULL`. A reopened tool run keeps the values of its last settled turn until the next turn reports its own.
 - Completed parent and generate-step model values use full `provider/model` ids.
 - `requested_model_name` preserves the exact requested route, including modifiers such as Anthropic `[1m]`; `model_name` is the actual canonical serving route. They differ after a Fable refusal fallback, for example requested Fable versus serving Opus.
-- A completed multi-step parent uses the final turn's requested and serving models. It never stores the literal model value `mixed`; usage and cost still aggregate across steps, and `cost_source` may be `mixed`.
+- A settled multi-step parent uses the latest settled turn's requested and serving models. It never stores the literal model value `mixed`; usage and cost still aggregate across steps, and `cost_source` may be `mixed`.
 - Public qgrid `QueryOutput.model` and AI SDK response model metadata continue to report the provider runtime model without changing their response contract. Do not copy that prefixless response value directly into server-native storage.
 - `createQgridLogger` combines the telemetry model provider and model id for the requested value, and qualifies the observed step/final response model with that provider. AI SDK adapter ids such as `openai.responses` and `anthropic.messages` are normalized to their base provider before storage. Avoid duplicating a prefix when the model id already starts with the same provider.
 
@@ -65,7 +71,7 @@ Provider-qualified ids widen `model_name` and `requested_model_name` from 50 to 
 
 ## Requested service tier (2.10.7+)
 
-Native OpenAI query/stream logs store the requested `serviceTier` in nullable `request_logs.service_tier`: `fast`, `flex`, or `NULL` when omitted. Other providers and external telemetry logger calls leave it `NULL`. Creation records the initial turn's tier; successful completion replaces it with the final turn's tier alongside the final model. Pending tool runs and error/aborted runs retain the initial tier; this is not a per-step tier history.
+Native OpenAI query/stream logs store the requested `serviceTier` in nullable `request_logs.service_tier`: `fast`, `flex`, or `NULL` when omitted. Other providers and external telemetry logger calls leave it `NULL`. Creation records the initial turn's tier; every settled turn, including a `tool-calls` turn, replaces it with that turn's tier alongside its model. Error/aborted runs retain the last recorded tier; this is not a per-step tier history.
 
 The list and detail subsets expose this field. Show a filled lightning icon in `#1877F2` after the model display only when the stored value is `fast`, with the accessible label and tooltip `Fast 모드`. Do not mark `flex` or `NULL` as fast.
 
@@ -118,7 +124,7 @@ Structured output requests (those carrying a `jsonSchema`) persist three related
 
 - `json_schema`: the raw JSON Schema text of the request contract. Stored at `createRun`, exposed only through the server-side `responseTypeTs` conversion API (compact `type` declaration + reconstructed zod expression); the detail subset does not carry the raw text. For cold-spawn routes (`anthropic/*` and `antigravity/*`), `beforeQuery` also stores the composed `composeSystemWithSchemaContract` text (schema and/or client tool protocol) in `request_logs.system_prompt`.
 - `is_structured`: boolean written at `createRun` from `json_schema` presence. Exists so the list subset can distinguish structured vs plain rows without shipping schema text; it is denormalized, so any future path that writes `json_schema` must set it too.
-- `response_json_ok`: tri-state verdict written at the succeeded `finishRun`. `true`/`false` = structured response parsed/failed `JSON.parse`; `null` = non-structured request, error/aborted run, or a row written before the column existed. The list keeps the `broken` badge for explicit `false` but exposes no dedicated filter.
+- `response_json_ok`: tri-state verdict written at the succeeded `finishRun`. `true`/`false` = structured response parsed/failed `JSON.parse`; `null` = non-structured request, a run last settled by a `tool-calls` turn, error/aborted run, or a row written before the column existed. The list keeps the `broken` badge for explicit `false` but exposes no dedicated filter.
 
 Reconstructed zod output cannot contain `refine`/`transform` logic — those are lost when the client serializes the schema. Rows written by servers older than 2.7.2 have all three fields empty/false/null.
 

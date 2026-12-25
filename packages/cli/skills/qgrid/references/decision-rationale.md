@@ -73,9 +73,10 @@ Key decisions:
   Malformed envelopes fail instead of being rescued as text.
 - AI SDK `toolChoice` remains outside qgrid's wire contract. Do not imply that
   qgrid transports or enforces it.
-- Tool-call request logs are a multi-step run: create run, append generate/tool steps, then finish run. This makes AI SDK multi-step behavior visible in the dashboard instead of logging only one opaque completion.
+- Tool-call request logs are a multi-step run: create run, append generate/tool steps, then settle the run after every turn. This makes AI SDK multi-step behavior visible in the dashboard instead of logging only one opaque completion.
 - Tool results update the existing `tool_call` step by `request_log_id + tool_call_id`. They are not logged as a second unrelated completion row.
-- The server infers single-turn completion versus an open tool run from context and finish reason. The removed caller-selected `logMode` contract must not be recreated.
+- A `tool-calls` turn settles its run as `succeeded` at once, and a follow-up reopens it (user decision 2026-12-25). Before that the run stayed `running` until its follow-up, so runs ending on a terminal tool showed zero usage and turned into `error` after 30 minutes. No new status was added: the server cannot know whether a result will come, and a separate waiting state would leave finished runs open again.
+- The server infers single-turn completion versus a continued tool run from context and finish reason. The removed caller-selected `logMode` contract must not be recreated.
 - `runContext.requestLogId` is intentionally direct. qgrid SDK and server are in the same product boundary, so an opaque indirection was not worth the complexity.
 - Lifecycle endpoints remain public because `createQgridLogger` records non-qgrid AI SDK calls into qgrid logs without forcing those calls through the qgrid provider.
 - Structured-output failures should fail honestly. Especially on Claude Code, partial or invalid structured output must not be rescued into a fake success.
@@ -273,7 +274,7 @@ Key decisions:
 - The dashboard/logging layer is a core qgrid value, not an incidental web UI. It lets operators see cost, cache, TTFT, token routing, tool steps, and project-level workloads.
 - `createQgridLogger` exists so teams can keep using native AI SDK providers while still recording those calls in qgrid request logs. It should not throw into user code.
 - New log model identities use the existing `requested_model_name` and `model_name` fields in `provider/model` form, including external-provider telemetry logs. There is no separate provider column and no backfill of legacy prefixless rows.
-- A running parent has no confirmed serving model. Store its requested route separately, leave `model_name` null, and make dashboard running-state rendering depend on `status` rather than placeholder model text.
+- A running parent has no confirmed serving model for its current turn. Store its requested route separately, leave `model_name` null on a new run, and make dashboard running-state rendering depend on `status` rather than placeholder model text.
 - Request-log TTFT is the first generate-step TTFT. It intentionally measures generation responsiveness, not queue time or full request latency.
 - Cache-hit metrics must be derived consistently from normalized provider accounting. Keep metric logic centralized when possible.
 - Request-log list queries should avoid large text/blob columns unless the UI needs them. The list view is for scanning, not payload archival.
