@@ -2,6 +2,7 @@ import { getLogger } from "@logtape/logtape";
 import { z } from "zod";
 
 import { type GenerateProgress } from "../../utils/providers/common/provider-dispatcher";
+import { formatErrorMessage } from "../request-log/format-error-message";
 import { RequestLogModel, type RunProgressUpdate } from "../request-log/request-log.model";
 import {
   estimateImageGenerationCostMicroUsd,
@@ -15,6 +16,8 @@ import {
 } from "./qgrid-response-format";
 import { type QgridRunContext, type QueryInput, type QueryOutput } from "./qgrid.types";
 import { composeSystemWithSchemaContract, isColdSpawnModel } from "./schema-prompt";
+
+export { formatErrorMessage };
 
 const logger = getLogger(["qgrid", "run-lifecycle"]);
 const STALE_RUN_THRESHOLD_MS = 30 * 60 * 1000;
@@ -182,9 +185,7 @@ export function runProgressRecorder(
         try {
           await RequestLogModel.recordRunProgress(requestLogId, batch);
         } catch (e) {
-          logger.warn(
-            `run progress update failed for ${requestLogId}: ${e instanceof Error ? e.message : String(e)}`,
-          );
+          logger.warn(`run progress update failed for ${requestLogId}: ${formatErrorMessage(e)}`);
         }
       }
     } finally {
@@ -359,11 +360,11 @@ export async function afterQuery(
 
 export async function finishRunWithError(
   requestLogId: number,
-  errorMessage: string,
+  cause: unknown,
   args?: QueryInput,
   completedStep?: { stepIndex: number; result: QueryOutput },
 ): Promise<void> {
-  await finishTerminalRun(requestLogId, "error", errorMessage, args, completedStep);
+  await finishTerminalRun(requestLogId, "error", formatErrorMessage(cause), args, completedStep);
 }
 
 export async function finishRunAborted(
@@ -387,7 +388,7 @@ async function finishTerminalRun(
         await appendGenerateStep(requestLogId, completedStep.stepIndex, args, completedStep.result);
       } catch (e) {
         logger.error(
-          `appendGenerateStep failed while finishing ${status}: ${e instanceof Error ? e.message : String(e)}`,
+          `appendGenerateStep failed while finishing ${status}: ${formatErrorMessage(e)}`,
         );
       }
     }
@@ -397,9 +398,7 @@ async function finishTerminalRun(
     try {
       aggregate = await RequestLogModel.aggregateStepUsage(requestLogId);
     } catch (e) {
-      logger.error(
-        `aggregateStepUsage failed while finishing ${status}: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      logger.error(`aggregateStepUsage failed while finishing ${status}: ${formatErrorMessage(e)}`);
     }
 
     const finishParams: Parameters<typeof RequestLogModel.finishRun>[1] = {
@@ -430,13 +429,15 @@ async function finishTerminalRun(
       finishParams.fallback_count = aggregate.fallback_count;
       finishParams.cost_usd = aggregate.cost_usd;
       finishParams.cost_source = aggregate.cost_source;
+
+      if (!finishParams.model_name && aggregate.last_model_name) {
+        finishParams.model_name = aggregate.last_model_name;
+      }
     }
 
     await RequestLogModel.finishRun(requestLogId, finishParams);
   } catch (e) {
-    logger.error(
-      `finishTerminalRun(${status}) failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
+    logger.error(`finishTerminalRun(${status}) failed: ${formatErrorMessage(e)}`);
   }
 }
 
@@ -475,6 +476,6 @@ async function performStaleRunCleanup(): Promise<void> {
       logger.info(`cleaned up ${cleanedCount} stale running request logs`);
     }
   } catch (e) {
-    logger.error(`stale cleanup failed: ${e instanceof Error ? e.message : String(e)}`);
+    logger.error(`stale cleanup failed: ${formatErrorMessage(e)}`);
   }
 }

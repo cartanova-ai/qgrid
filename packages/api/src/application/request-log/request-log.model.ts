@@ -28,6 +28,7 @@ import {
   type RequestLogSubsetMapping,
 } from "../sonamu.generated";
 import { requestLogLoaderQueries, requestLogSubsetQueries } from "../sonamu.generated.sso";
+import { formatErrorMessage } from "./format-error-message";
 import { renderJsonSchemaZodText, renderParsedJsonSchemaTypeText } from "./json-schema-type-text";
 import {
   MICRO_USD,
@@ -146,12 +147,14 @@ type RequestLogStepAggregate = {
   cost_usd: number;
   cost_source?: string;
   first_ttft_ms?: number | null;
+  last_model_name?: string | null;
 };
 
 const STEP_AGGREGATE_SELECT = {
   id: "id",
   step_index: "step_index",
   ttft_ms: "ttft_ms",
+  model_name: "model_name",
   input_tokens: "input_tokens",
   output_tokens: "output_tokens",
   cache_read_tokens: "cache_read_tokens",
@@ -166,7 +169,7 @@ const STEP_AGGREGATE_SELECT = {
 
 type StepAggregateNumberField = Exclude<
   keyof typeof STEP_AGGREGATE_SELECT,
-  "cost_source" | "id" | "step_index" | "ttft_ms"
+  "cost_source" | "id" | "step_index" | "ttft_ms" | "model_name"
 >;
 
 type StepAggregateRow = { [K in StepAggregateNumberField]: number | null } & {
@@ -174,6 +177,7 @@ type StepAggregateRow = { [K in StepAggregateNumberField]: number | null } & {
   step_index: number;
   ttft_ms: number | null;
   cost_source: string | null;
+  model_name?: string | null;
 };
 
 function aggregateGenerateStepRows(rows: StepAggregateRow[]): RequestLogStepAggregate {
@@ -188,16 +192,26 @@ function aggregateGenerateStepRows(rows: StepAggregateRow[]): RequestLogStepAggr
   ];
 
   let firstTtftRow: StepAggregateRow | undefined;
+  let lastModelRow: StepAggregateRow | undefined;
 
   for (const row of rows) {
-    if (row.ttft_ms === null) continue;
-
     if (
-      !firstTtftRow ||
-      row.step_index < firstTtftRow.step_index ||
-      (row.step_index === firstTtftRow.step_index && row.id < firstTtftRow.id)
+      row.ttft_ms !== null &&
+      (!firstTtftRow ||
+        row.step_index < firstTtftRow.step_index ||
+        (row.step_index === firstTtftRow.step_index && row.id < firstTtftRow.id))
     ) {
       firstTtftRow = row;
+    }
+
+    if (
+      row.model_name &&
+      row.model_name.trim().length > 0 &&
+      (!lastModelRow ||
+        row.step_index > lastModelRow.step_index ||
+        (row.step_index === lastModelRow.step_index && row.id > lastModelRow.id))
+    ) {
+      lastModelRow = row;
     }
   }
 
@@ -212,6 +226,7 @@ function aggregateGenerateStepRows(rows: StepAggregateRow[]): RequestLogStepAggr
     fallback_count: sum("fallback_count"),
     cost_usd: sum("cost_usd"),
     first_ttft_ms: firstTtftRow?.ttft_ms ?? null,
+    last_model_name: lastModelRow?.model_name ?? null,
   };
 
   if (costSources.length > 0) {
@@ -737,6 +752,14 @@ class RequestLogModelClass extends BaseModelClass<
 
     for (const key of fields) copyDefined(update, params, key);
 
+    if (
+      update.status === "error" &&
+      update.error_message !== undefined &&
+      update.error_message.trim().length === 0
+    ) {
+      update.error_message = formatErrorMessage(update.error_message);
+    }
+
     if (params.history !== undefined) update.history = params.history;
     update.ttft_ms = params.ttft_ms ?? (await this.firstGenerateStepTtft(requestLogId)) ?? 0;
 
@@ -812,7 +835,7 @@ class RequestLogModelClass extends BaseModelClass<
   async expireStaleToolWaitingRuns(
     thresholdMs: number,
     errorMessage: string,
-    limit: number = 10,
+    limit: number = 100,
   ): Promise<number[]> {
     const threshold = new Date(Date.now() - thresholdMs);
     const candidateIds = await this.findStaleToolWaitingRunCandidates(threshold, limit);
@@ -838,6 +861,7 @@ class RequestLogModelClass extends BaseModelClass<
       .where("request_log_steps.created_at", "<", threshold)
       .where("request_log_steps.tool_result", null)
       .where("request_log_steps.error", null)
+      .orderBy("request_logs.id", "asc")
       .limit(limit);
 
     return rows.map(({ id }) => id);
@@ -882,12 +906,16 @@ class RequestLogModelClass extends BaseModelClass<
 
     const expiry: Partial<RequestLogSaveParams> = {
       status: "error",
-      error_message: errorMessage,
+      error_message: formatErrorMessage(errorMessage),
       input_tokens: aggregate.input_tokens,
       output_tokens: aggregate.output_tokens,
       cache_read_tokens: aggregate.cache_read_tokens,
       cache_creation_tokens: aggregate.cache_creation_tokens,
     };
+
+    if (aggregate.last_model_name) {
+      expiry.model_name = aggregate.last_model_name;
+    }
 
     if (aggregate.cache_creation_5m_tokens !== undefined) {
       expiry.cache_creation_5m_tokens = aggregate.cache_creation_5m_tokens;
@@ -911,12 +939,14 @@ class RequestLogModelClass extends BaseModelClass<
         .where("id", requestLogId)
         .first();
 
+      const resolvedModelName = aggregate.last_model_name ?? (run?.model_name || null);
+
       Object.assign(
         expiry,
         resolvePricingCost({
           ...aggregate,
           token_name: run?.token_name,
-          model_name: run?.model_name,
+          model_name: resolvedModelName,
         }),
       );
     }

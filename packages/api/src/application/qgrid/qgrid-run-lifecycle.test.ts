@@ -919,4 +919,66 @@ describe("qgrid run lifecycle terminal rollup", () => {
       history: undefined,
     });
   });
+
+  it("formats AggregateError and blank-message errors so error_message is never empty", async () => {
+    await finishRunWithError(
+      10,
+      new AggregateError(
+        [new Error("connect ECONNREFUSED 127.0.0.1:443"), new Error("connect ECONNREFUSED ::1:443")],
+        "",
+      ),
+    );
+
+    expect(finishRunMock).toHaveBeenLastCalledWith(
+      10,
+      expect.objectContaining({
+        status: "error",
+        error_message:
+          "AggregateError: connect ECONNREFUSED 127.0.0.1:443; connect ECONNREFUSED ::1:443",
+      }),
+    );
+
+    await finishRunWithError(10, new TypeError(""));
+    expect(finishRunMock).toHaveBeenLastCalledWith(
+      10,
+      expect.objectContaining({
+        status: "error",
+        error_message: "TypeError",
+      }),
+    );
+
+    await finishRunWithError(10, "");
+    expect(finishRunMock).toHaveBeenLastCalledWith(
+      10,
+      expect.objectContaining({
+        status: "error",
+        error_message: "Unknown error",
+      }),
+    );
+  });
+
+  it("backfills model_name from aggregated generate steps on terminal error when completedStep is absent", async () => {
+    aggregateStepUsageMock.mockResolvedValueOnce({
+      input_tokens: 120,
+      output_tokens: 30,
+      cache_read_tokens: 20,
+      cache_creation_tokens: 40,
+      duration_ms: 900,
+      fallback_count: 0,
+      cost_usd: 7_500,
+      cost_source: "pricing_table",
+      last_model_name: "openai/gpt-6-luna",
+    });
+
+    await finishRunWithError(10, "follow-up failed");
+
+    expect(finishRunMock).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        status: "error",
+        error_message: "follow-up failed",
+        model_name: "openai/gpt-6-luna",
+      }),
+    );
+  });
 });

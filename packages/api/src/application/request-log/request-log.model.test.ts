@@ -169,6 +169,26 @@ describe("RequestLogModel TTFT", () => {
     expect(updateChain.update).toHaveBeenCalledWith(expect.objectContaining({ ttft_ms: 240 }));
     expect(derived).not.toHaveBeenCalled();
   });
+
+  it("replaces a blank error_message with a non-empty fallback during finishRun", async () => {
+    const updateChain = { where: vi.fn(), update: vi.fn(async () => 1) };
+    updateChain.where.mockReturnValue(updateChain);
+    const from = vi.fn(() => updateChain);
+    vi.spyOn(RequestLogModel, "firstGenerateStepTtft").mockResolvedValue(null);
+    vi.spyOn(
+      RequestLogModel as unknown as { getPuri: () => { from: typeof from } },
+      "getPuri",
+    ).mockReturnValue({ from });
+
+    await RequestLogModel.finishRun(7, { status: "error", error_message: "" });
+
+    expect(updateChain.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "error",
+        error_message: "Unknown error",
+      }),
+    );
+  });
 });
 
 describe("RequestLogModel toolsView", () => {
@@ -395,12 +415,14 @@ describe("RequestLogModel run lifecycle", () => {
       join: vi.fn(),
       select: vi.fn(),
       where: vi.fn(),
+      orderBy: vi.fn(),
       limit: vi.fn(async () => [{ id: 7 }]),
     };
     candidateChain.distinct.mockReturnValue(candidateChain);
     candidateChain.join.mockReturnValue(candidateChain);
     candidateChain.select.mockReturnValue(candidateChain);
     candidateChain.where.mockReturnValue(candidateChain);
+    candidateChain.orderBy.mockReturnValue(candidateChain);
     const from = vi.fn(() => candidateChain);
     vi.spyOn(
       RequestLogModel as unknown as { getPuri: () => { from: typeof from } },
@@ -409,7 +431,7 @@ describe("RequestLogModel run lifecycle", () => {
 
     const threshold = new Date("2026-07-23T00:00:00.000Z");
     await expect(
-      RequestLogModel.findStaleToolWaitingRunCandidates(threshold, 10),
+      RequestLogModel.findStaleToolWaitingRunCandidates(threshold, 100),
     ).resolves.toEqual([7]);
 
     expect(candidateChain.distinct).toHaveBeenCalledWith("request_logs.id");
@@ -427,6 +449,8 @@ describe("RequestLogModel run lifecycle", () => {
     );
     expect(candidateChain.where).toHaveBeenCalledWith("request_log_steps.tool_result", null);
     expect(candidateChain.where).toHaveBeenCalledWith("request_log_steps.error", null);
+    expect(candidateChain.orderBy).toHaveBeenCalledWith("request_logs.id", "asc");
+    expect(candidateChain.limit).toHaveBeenCalledWith(100);
   });
 
   it("closes only live and stt runs still running past the threshold", async () => {
@@ -464,7 +488,7 @@ describe("RequestLogModel run lifecycle", () => {
     ).resolves.toEqual([7]);
 
     const threshold = new Date("2026-07-23T00:59:00.000Z");
-    expect(findCandidates).toHaveBeenCalledWith(threshold, 10);
+    expect(findCandidates).toHaveBeenCalledWith(threshold, 100);
     expect(tryExpire).toHaveBeenNthCalledWith(1, 7, threshold, "stale tool run");
     expect(tryExpire).toHaveBeenNthCalledWith(2, 8, threshold, "stale tool run");
   });
@@ -548,6 +572,160 @@ describe("RequestLogModel run lifecycle", () => {
         cost_usd: 250,
         cost_source: "provider",
         ttft_ms: 15,
+      }),
+    );
+  });
+
+  it("backfills model_name from the latest completed generate step when expiring a stale run", async () => {
+    const unresolvedChain = {
+      select: vi.fn(),
+      where: vi.fn(),
+      first: vi.fn(async () => ({ id: 101 })),
+    };
+    unresolvedChain.select.mockReturnValue(unresolvedChain);
+    unresolvedChain.where.mockReturnValue(unresolvedChain);
+
+    const aggregateChain = {
+      select: vi.fn(),
+      where: vi.fn(),
+    };
+    aggregateChain.select.mockReturnValue(aggregateChain);
+    aggregateChain.where.mockReturnValueOnce(aggregateChain).mockResolvedValueOnce([
+      {
+        id: 2,
+        step_index: 2,
+        model_name: "openai/gpt-6-luna",
+        input_tokens: 20,
+        output_tokens: 5,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_creation_5m_tokens: null,
+        cache_creation_1h_tokens: null,
+        duration_ms: 80,
+        ttft_ms: 12,
+        fallback_count: 0,
+        cost_usd: 100,
+        cost_source: "pricing_table",
+      },
+      {
+        id: 1,
+        step_index: 0,
+        model_name: "openai/gpt-6-sol",
+        input_tokens: 10,
+        output_tokens: 3,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_creation_5m_tokens: null,
+        cache_creation_1h_tokens: null,
+        duration_ms: 50,
+        ttft_ms: 10,
+        fallback_count: 0,
+        cost_usd: 50,
+        cost_source: "pricing_table",
+      },
+    ]);
+
+    const updateChain = {
+      where: vi.fn(),
+      update: vi.fn(async () => 1),
+    };
+    updateChain.where.mockReturnValue(updateChain);
+
+    const from = vi
+      .fn()
+      .mockReturnValueOnce(unresolvedChain)
+      .mockReturnValueOnce(aggregateChain)
+      .mockReturnValueOnce(updateChain);
+    const raw = vi.fn(async () => ({ rows: [{ acquired: true }] }));
+    mockTransactionalWritePuri({ knex: { raw }, from });
+
+    await expect(
+      RequestLogModel.tryExpireStaleToolWaitingRun(
+        7,
+        new Date("2026-07-23T00:00:00.000Z"),
+        "stale tool run",
+      ),
+    ).resolves.toBe(true);
+
+    expect(updateChain.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "error",
+        model_name: "openai/gpt-6-luna",
+        ttft_ms: 10,
+      }),
+    );
+  });
+
+  it("uses backfilled step model_name for pricing fallback when parent model_name is null", async () => {
+    const unresolvedChain = {
+      select: vi.fn(),
+      where: vi.fn(),
+      first: vi.fn(async () => ({ id: 101 })),
+    };
+    unresolvedChain.select.mockReturnValue(unresolvedChain);
+    unresolvedChain.where.mockReturnValue(unresolvedChain);
+
+    const aggregateChain = {
+      select: vi.fn(),
+      where: vi.fn(),
+    };
+    aggregateChain.select.mockReturnValue(aggregateChain);
+    aggregateChain.where.mockReturnValueOnce(aggregateChain).mockResolvedValueOnce([
+      {
+        id: 1,
+        step_index: 0,
+        model_name: "anthropic/claude-sonnet-4-6",
+        input_tokens: 1_000,
+        output_tokens: 1_000,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_creation_5m_tokens: null,
+        cache_creation_1h_tokens: null,
+        duration_ms: 50,
+        ttft_ms: 10,
+        fallback_count: 0,
+        cost_usd: 0,
+        cost_source: null,
+      },
+    ]);
+
+    const parentRunChain = {
+      select: vi.fn(),
+      where: vi.fn(),
+      first: vi.fn(async () => ({ token_name: "anthropic/test", model_name: null })),
+    };
+    parentRunChain.select.mockReturnValue(parentRunChain);
+    parentRunChain.where.mockReturnValue(parentRunChain);
+
+    const updateChain = {
+      where: vi.fn(),
+      update: vi.fn(async () => 1),
+    };
+    updateChain.where.mockReturnValue(updateChain);
+
+    const from = vi
+      .fn()
+      .mockReturnValueOnce(unresolvedChain)
+      .mockReturnValueOnce(aggregateChain)
+      .mockReturnValueOnce(parentRunChain)
+      .mockReturnValueOnce(updateChain);
+    const raw = vi.fn(async () => ({ rows: [{ acquired: true }] }));
+    mockTransactionalWritePuri({ knex: { raw }, from });
+
+    await expect(
+      RequestLogModel.tryExpireStaleToolWaitingRun(
+        7,
+        new Date("2026-07-23T00:00:00.000Z"),
+        "stale tool run",
+      ),
+    ).resolves.toBe(true);
+
+    expect(updateChain.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "error",
+        model_name: "anthropic/claude-sonnet-4-6",
+        cost_usd: 18_000,
+        cost_source: "pricing_table",
       }),
     );
   });
