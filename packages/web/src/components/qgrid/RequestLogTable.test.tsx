@@ -19,6 +19,7 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children }: { children: unknown }) => children,
   useNavigate: () => vi.fn(),
+  useRouter: () => ({ buildLocation: vi.fn() }),
 }));
 
 vi.mock("@/services/services.generated", () => {

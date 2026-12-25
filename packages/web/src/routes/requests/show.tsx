@@ -1,19 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import JsonView from "@uiw/react-json-view";
 import { lightTheme } from "@uiw/react-json-view/light";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { z } from "zod";
-import ArrowLeftIcon from "~icons/lucide/arrow-left";
 import ChevronDownIcon from "~icons/lucide/chevron-down";
 import XIcon from "~icons/lucide/x";
 import ZapIcon from "~icons/lucide/zap";
 
 import { CodePanel, CopyButton, highlightCode } from "@/components/qgrid/CodePanel";
+import { RequestLogNavigation } from "@/components/qgrid/RequestLogNavigation";
 import { TimedPlayer, type TimedWord } from "@/components/qgrid/TimedPlayer";
 import { cacheHitRate, formatMicroUsd } from "@/lib/cost";
+import { requestDetailSearchSchema } from "@/lib/request-log-list";
 import { requestModelDisplay } from "@/lib/request-model";
 import { type ToolDefinitions, type ToolView } from "@/services/request-log/request-log.types";
 import { RequestLogService, RequestLogStepService } from "@/services/services.generated";
@@ -27,19 +28,21 @@ type RequestLog = RequestLogSubsetMapping["A"];
 
 type RequestLogStep = RequestLogStepSubsetMapping["T"];
 
-const showSearchSchema = z.object({
-  id: z.number(),
-});
-
 export const Route = createFileRoute("/requests/show")({
-  validateSearch: showSearchSchema,
+  validateSearch: requestDetailSearchSchema,
   component: RequestShowPage,
 });
 
 function RequestShowPage() {
-  const { id } = Route.useSearch();
+  const search = Route.useSearch();
 
-  return <RequestDetail id={id} />;
+  return (
+    <div className="mx-auto max-w-[120rem] space-y-4">
+      <RequestLogNavigation search={search} />
+      {/* key 로 로그마다 새로 마운트해 펼침·보기 모드 같은 상태가 다음 로그로 넘어가지 않게 한다. */}
+      <RequestDetail key={search.id} id={search.id} />
+    </div>
+  );
 }
 
 function formatNum(n: number): string {
@@ -179,6 +182,7 @@ function ImageAwareContent({
       )}
       {viewerSrc && (
         <div
+          data-image-viewer
           className="fixed inset-0 z-50 bg-black/70 p-4 flex items-center justify-center"
           onClick={(e) => {
             // Only a click on the backdrop closes; clicks on the image keep the viewer open.
@@ -1339,6 +1343,11 @@ function ResponseTypeSection({ id }: { id: number }) {
 }
 
 function RequestDetail({ id }: { id: number }) {
+  // 로그마다 새로 마운트되므로, 앞 로그에서 내려 둔 스크롤을 여기서 한 번만 되돌린다.
+  useLayoutEffect(() => {
+    document.querySelector("main")?.scrollTo({ top: 0 });
+  }, []);
+
   // Token, serving model, and TTFT are recorded while the request runs; poll until it finishes.
   const { data, isLoading, error, isError } = useQuery({
     ...RequestLogService.getRequestLogQueryOptions("A", id),
@@ -1373,13 +1382,6 @@ function RequestDetail({ id }: { id: number }) {
   if (isError || isStepsError || !data) {
     return (
       <div className="max-w-6xl mx-auto">
-        <Link
-          to="/logs"
-          className="flex items-center gap-1 text-[13px] text-sand-500 hover:text-sienna-500 mb-4"
-        >
-          <ArrowLeftIcon className="size-3.5" />
-          Back to Logs
-        </Link>
         <p role="alert" className="text-danger-500 text-sm">
           {isError
             ? isSonamuError(error) && error.code === 404
@@ -1446,14 +1448,6 @@ function RequestDetail({ id }: { id: number }) {
 
   return (
     <div className={`mx-auto space-y-4 ${hasSteps ? "max-w-[120rem]" : "max-w-6xl"}`}>
-      <Link
-        to="/logs"
-        className="inline-flex items-center gap-1 text-[13px] text-sand-500 hover:text-sienna-500 transition-colors"
-      >
-        <ArrowLeftIcon className="size-3.5" />
-        Back to Logs
-      </Link>
-
       <HeaderBar data={data} />
 
       {data.error_message && <ErrorPanel message={data.error_message} />}

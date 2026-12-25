@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import ChevronLeftIcon from "~icons/lucide/chevron-left";
 import ChevronRightIcon from "~icons/lucide/chevron-right";
@@ -7,15 +7,17 @@ import RefreshIcon from "~icons/lucide/refresh-cw";
 import ZapIcon from "~icons/lucide/zap";
 
 import { cacheHitRate, formatRequestCost, formatUsd } from "@/lib/cost";
+import {
+  type LogsSearch,
+  PAGE_SIZE,
+  requestLogFilters,
+  requestLogPageParams,
+  UNASSIGNED,
+} from "@/lib/request-log-list";
 import { requestModelDisplay } from "@/lib/request-model";
-import { type LogsSearch } from "@/routes/logs";
-import { type RequestLogListParams } from "@/services/request-log/request-log.types";
 import { QgridService, RequestLogService, TokenService } from "@/services/services.generated";
 import { RequestLogOrderBy, type RequestLogSubsetP } from "@/services/sonamu.generated";
 import { useRefreshable } from "@/services/sonamu.shared";
-
-const PAGE_SIZE = 50;
-const UNASSIGNED = "__unassigned__";
 
 function formatDateTime(value: Date): string {
   const d = new Date(value);
@@ -137,6 +139,7 @@ interface RequestLogTableProps {
 
 export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps) {
   const navigate = useNavigate();
+  const router = useRouter();
   const page = search.page ?? 1;
   const tokenFilter = search.token ?? "";
   const projectFilter = search.project ?? "";
@@ -151,21 +154,8 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
   const { data: modelData } = QgridService.useModelNames();
   const modelNames = modelData?.names ?? [];
 
-  const projectFilterParam = (() => {
-    if (projectFilter === UNASSIGNED) return { project_name_is_null: true as const };
-
-    if (projectFilter) return { project_name: projectFilter };
-
-    return {};
-  })();
-
   // 목록과 비용이 같은 필터를 보도록 한 객체를 공유한다.
-  const listFilters: Partial<RequestLogListParams> = {};
-
-  if (tokenFilter) listFilters.token_name = tokenFilter;
-  Object.assign(listFilters, projectFilterParam);
-
-  if (modelFilter) listFilters.model_name = modelFilter;
+  const listFilters = requestLogFilters(search);
 
   const sort = search.sort ?? "id-desc";
   const separator = sort.lastIndexOf("-");
@@ -174,17 +164,9 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
 
   // 행은 COUNT 없이(list) 먼저 받고, 건수는 별도 요청으로 채운다 — 대량 로그에서 COUNT 가
   // 행 표시를 1초 넘게 막았다. 건수 키에는 페이지·정렬을 넣지 않아 페이지 이동 때 재사용된다.
-  const listParams = {
-    num: PAGE_SIZE,
-    page,
-    orderBy: sort,
-    queryMode: "list" as const,
-    ...listFilters,
-  };
-
   const { data, isLoading, isError, refresh, isRefreshing } = useRefreshable(
     useQuery({
-      ...RequestLogService.getRequestLogsQueryOptions("P", listParams),
+      ...RequestLogService.getRequestLogsQueryOptions("P", requestLogPageParams(search)),
       refetchInterval: (query) =>
         query.state.data?.rows.some((row) => row.status === "running") ? RUNNING_REFRESH_MS : false,
     }),
@@ -388,18 +370,23 @@ export function RequestLogTable({ search, onSearchChange }: RequestLogTableProps
                     className="transition-colors duration-150 hover:bg-sand-100/60 cursor-pointer"
                     onClick={(e) => {
                       if (e.metaKey || e.ctrlKey) {
-                        window.open(`/requests/show?id=${row.id}`, "_blank");
+                        const { href } = router.buildLocation({
+                          to: "/requests/show",
+                          search: { ...search, id: row.id },
+                        });
+
+                        window.open(href, "_blank");
 
                         return;
                       }
 
-                      navigate({ to: "/requests/show", search: { id: row.id } });
+                      navigate({ to: "/requests/show", search: { ...search, id: row.id } });
                     }}
                   >
                     <td className="px-4 py-1.5 whitespace-nowrap">
                       <Link
                         to="/requests/show"
-                        search={{ id: row.id }}
+                        search={{ ...search, id: row.id }}
                         onClick={(e) => e.stopPropagation()}
                         className="text-xs text-sand-500 tabular-nums hover:text-sienna-500"
                       >
