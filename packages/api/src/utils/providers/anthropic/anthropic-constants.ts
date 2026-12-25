@@ -2,9 +2,9 @@
  * Anthropic(Claude) provider 상수.
  *
  * Claude Code CLI 플래그/env 계약을 Anthropic dispatcher 용으로 고정한다:
- *  - `--no-session-persistence` 제거 (멀티턴 필수).
  *  - `--input-format stream-json` 추가 (stdin 으로 입력 어댑터 JSONL 흘림).
- *  - Anthropic 경로는 매 호출 `--session-id` 로 fresh session 을 발급한다.
+ *  - Anthropic 경로는 매 호출 `--session-id` 로 fresh session 을 발급하고, `--no-session-persistence` 로
+ *    transcript 를 남기지 않는다(history 는 매번 입력으로 재생한다).
  */
 
 // CC --model 플래그가 받는 official model id (alias "sonnet" 가 아니라 정확한 식별자로 고정).

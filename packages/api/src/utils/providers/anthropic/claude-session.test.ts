@@ -115,8 +115,9 @@ describe("runClaudeSession thinking and environment boundary", () => {
         CLAUDE_CODE_OAUTH_TOKEN: "test-oauth", CLAUDE_CONFIG_DIR: anthropicConfigDir(tokenId),
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
         CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+        CLAUDE_CODE_DISABLE_POLICY_SKILLS: "1",
       });
-      for (const key of ["ANTHROPIC_API_KEY", "MAX_THINKING_TOKENS", "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING"]) {
+      for (const key of ["CLAUDE_CODE_SIMPLE", "ANTHROPIC_API_KEY", "MAX_THINKING_TOKENS", "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING"]) {
         expect(options?.env).not.toHaveProperty(key);
       }
       const extraBody = options?.env?.CLAUDE_CODE_EXTRA_BODY;
@@ -213,11 +214,21 @@ describe("buildClaudeArgs (멀티턴/격리/structured)", () => {
     expect(args).toContain("uuid-1");
     expect(args).not.toContain(continuationFlag);
     expect(args).not.toContain("--include-partial-messages");
-    // 멀티턴 필수: --no-session-persistence 없어야 함
-    expect(args).not.toContain("--no-session-persistence");
+    // resume 하지 않으므로 transcript 를 디스크에 남기지 않는다
+    expect(args).toContain("--no-session-persistence");
     // 입력 포맷
     expect(args).toContain("--input-format");
     expect(args[args.indexOf("--input-format") + 1]).toBe("stream-json");
+  });
+
+  it("호스트 커스터마이징을 차단하되 OAuth 를 끄는 --bare 는 쓰지 않는다", () => {
+    const args = buildClaudeArgs({ model: "m", sessionId: "u" });
+    expect(args).toEqual(expect.arrayContaining(["--safe-mode", "--strict-mcp-config", "--no-chrome"]));
+    // --mcp-config 는 가변 인자라 값 바로 뒤에 다른 플래그가 와야 한다.
+    const mcpConfig = args.indexOf("--mcp-config");
+    expect(JSON.parse(args[mcpConfig + 1]!)).toEqual({ mcpServers: {} });
+    expect(args[mcpConfig + 2]).toMatch(/^--/);
+    expect(args).not.toContain("--bare");
   });
 
   it("stream 호출: partial message delta 를 포함한다", () => {

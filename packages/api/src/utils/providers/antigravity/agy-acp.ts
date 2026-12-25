@@ -188,7 +188,13 @@ export class AgyAcpConnection {
     try {
       child = (deps.spawn ?? nodeSpawn)(
         deps.command ?? ANTIGRAVITY_AGY_COMMAND,
-        ["acp", "--agent", agent.name, "--disable-telemetry"],
+        [
+          "acp",
+          "--agent",
+          agent.name,
+          "--disable-telemetry",
+          "--include-default-customizations=false",
+        ],
         {
           stdio: ["pipe", "pipe", "pipe"],
           cwd,

@@ -204,7 +204,7 @@ describe("runAgyAcpTurn", () => {
 
     expect(spawn).toHaveBeenCalledWith(
       "agy",
-      ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME, "--disable-telemetry"],
+      ["acp", "--agent", ANTIGRAVITY_ACP_AGENT_NAME, "--disable-telemetry", "--include-default-customizations=false"],
       expect.objectContaining({ cwd }),
     );
     const agentFile = path.join(cwd, ".agents", "agents", ANTIGRAVITY_ACP_AGENT_NAME, "agent.md");
@@ -833,7 +833,7 @@ describe("runAgyImageTurn", () => {
     );
     const result = await runAgyImageTurn({ ...imageReq, home }, { pool, refsDir });
 
-    expect(spawn).toHaveBeenCalledWith("agy", ["acp", "--agent", ANTIGRAVITY_IMAGE_AGENT_NAME, "--disable-telemetry"], expect.objectContaining({ cwd }));
+    expect(spawn).toHaveBeenCalledWith("agy", ["acp", "--agent", ANTIGRAVITY_IMAGE_AGENT_NAME, "--disable-telemetry", "--include-default-customizations=false"], expect.objectContaining({ cwd }));
     const agentFile = path.join(cwd, ".agents", "agents", ANTIGRAVITY_IMAGE_AGENT_NAME, "agent.md");
     expect(readFileSync(agentFile, "utf8")).toContain("tools: [generate_image]");
 

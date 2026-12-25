@@ -233,6 +233,12 @@ export function buildClaudeArgs(opts: {
     "bypassPermissions",
     "--setting-sources",
     "project",
+    // 호스트·플러그인·MCP 커스터마이징 차단. `--bare` 는 CLAUDE_CODE_OAUTH_TOKEN 을 읽지 않아 쓸 수 없다.
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--mcp-config",
+    '{"mcpServers":{}}',
+    "--no-chrome",
     "--model",
     applyOneMillionSuffix(opts.model, opts.needsOneMillionSuffix ?? false),
     // inline [System] 금지 — 정식 채널만(R7). 생략 시 CC default(23k) 주입되므로 반드시 명시.
@@ -243,6 +249,8 @@ export function buildClaudeArgs(opts: {
     "--effort",
     thinking.effort,
     "--disable-slash-commands",
+    // 매 호출 fresh session 이라 --resume 할 일이 없다. transcript 를 디스크에 남기지 않는다.
+    "--no-session-persistence",
     "--session-id",
     opts.sessionId,
   ];
@@ -329,6 +337,7 @@ export function runClaudeSession(
       env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = "1";
       env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE = "1";
       env.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS = "1";
+      env.CLAUDE_CODE_DISABLE_POLICY_SKILLS = "1";
       env.CLAUDE_CODE_DISABLE_WORKFLOWS = "1";
       env.CLAUDE_CODE_ATTRIBUTION_HEADER = "0";
 

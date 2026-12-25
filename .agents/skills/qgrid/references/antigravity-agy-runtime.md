@@ -193,8 +193,8 @@ needed no seeding beyond the login.
 
 ## Process Model And Isolation
 
-`AgyAcpPool` keeps at most one `agy acp --agent qgrid-acp --disable-telemetry` process per account
-HOME. The process is
+`AgyAcpPool` keeps at most one `agy acp --agent qgrid-acp` process per account HOME (full args in Spawn
+And Env). The process is
 spawned lazily by the first request for that HOME and reused by every later request. A request opens
 its own ACP session and replays the full caller history, unless it continues a session kept from the
 previous turn of the same conversation (see Session Pinning). The caller still sends the full history
@@ -232,6 +232,8 @@ Isolation, measured facts that shaped the design:
   produced no tool calls and no permission requests. This saves about 110 input tokens per session.
 - `inheritCustomizations: false` removes the operator's skills, rules, plugins, subagents, and MCP
   servers. It does not cover `hooks.json`; operator hooks still load.
+- `--include-default-customizations=false` on both resident processes backs up that frontmatter at the
+  CLI level.
 - `session/new` passes `mcpServers: []`, and `initialize` advertises no client file system or
   terminal (`fs.readTextFile`/`writeTextFile` false, `terminal` false).
 - Any `tool_call` or `tool_call_update` session update, or any `session/request_permission`, aborts
@@ -304,11 +306,16 @@ Flow:
 ## Spawn And Env
 
 ```text
-agy acp --agent qgrid-acp --disable-telemetry   # cwd /tmp/qgrid-antigravity, one process per account HOME
+# cwd /tmp/qgrid-antigravity, one process per account HOME
+agy acp --agent qgrid-acp --disable-telemetry --include-default-customizations=false
 ```
 
 Model, effort, mode, and system prompt are per session, not per process (see ACP Turn Protocol).
-`--disable-telemetry` is an official `agy acp` flag. The login command `agy acp --login` is unchanged.
+`--disable-telemetry` and `--include-default-customizations` are official `agy acp` flags. The login
+command `agy acp --login` is unchanged. Measured on agy 1.6.4 (2026-12-25): the customizations flag left
+text input at 399 tokens with and without it, and the image agent still generated and edited images.
+`agy acp` exits on an unknown flag. This flag exists in 1.5.22 (the Docker pin) and 1.6.4; 1.5.10 to
+1.5.21 were not checked and the changelog does not say when it arrived.
 
 Child env is exactly `PATH`, `HOME`, `TMPDIR`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`
 (`agyChildEnv(base, home)`). `HOME` is the account HOME: the server process HOME for
@@ -449,8 +456,8 @@ which picks an account with the text route's rules (pool, gate, weighted selecti
 `tokenName`) and runs `runAgyImageTurn`. No session is kept or resumed.
 
 Process: `agyImagePool` holds a second resident process per account HOME,
-`agy acp --agent qgrid-image --disable-telemetry`, spawned lazily by the first image request (no
-prewarm). `--agent` is fixed per process, so the text process cannot carry the tool. The agent file
+`agy acp --agent qgrid-image` with the same flags as the text process, spawned lazily by the first image
+request (no prewarm). `--agent` is fixed per process, so the text process cannot carry the tool. The agent file
 is the base agent with `tools: [generate_image]`, rewritten before every spawn like `qgrid-acp`, and
 `sweepStaleAgentDirs` never removes it. Releasing a HOME (removal, deactivation, reconnect, auth
 failure, stop) closes both processes.

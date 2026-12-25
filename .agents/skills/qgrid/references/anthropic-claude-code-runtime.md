@@ -74,12 +74,17 @@ claude -p
   --include-partial-messages              # streaming path only
   --permission-mode bypassPermissions
   --setting-sources project
+  --safe-mode
+  --strict-mcp-config
+  --mcp-config '{"mcpServers":{}}'
+  --no-chrome
   --model <canonical-model-or-1m-suffix>
   --system-prompt <text>                  # small system prompt
   --system-prompt-file <path>             # large system prompt
   --thinking <disabled|adaptive>             # resolved from thinking and the existing model default
   --effort <effort-or-low>
   --disable-slash-commands
+  --no-session-persistence
   --session-id <uuid>
 ```
 
@@ -92,6 +97,15 @@ Important details:
   and qgrid's `parseEnvelope`. The legacy `--json-schema` / `StructuredOutput` spawn branch has
   been removed from `claude-session.ts` and `anthropic-dispatcher.ts`.
 - `--setting-sources project` plus seeded settings isolates user configuration.
+- `--safe-mode`, `--strict-mcp-config` with an empty `--mcp-config`, and `--no-chrome` back up the seeded
+  settings: hooks and MCP servers planted in the project scope did not load with them (2.1.354,
+  2026-12-25; both loaded without them), and input tokens did not grow. Admin-managed policy settings
+  still apply under safe mode. `--mcp-config` is variadic, so keep another flag right after its value.
+- `--no-session-persistence` stops the per-request transcript JSONL under the token's config dir. qgrid
+  never resumes a Claude session; it replays history as input.
+- `--safe-mode` needs Claude Code 2.1.169 or newer (changelog). qgrid does not check this version. The
+  spawn args were verified on 2.1.354, the Docker pin.
+- Never use `--bare` or `CLAUDE_CODE_SIMPLE=1`. They ignore `CLAUDE_CODE_OAUTH_TOKEN`.
 - `--system-prompt` or `--system-prompt-file` is always supplied. Omitting it would allow Claude Code default system prompt injection.
 - Large system prompts over 64 KiB are written to a temporary file to avoid argv `E2BIG` — this
   same branch absorbs large injected schema contracts, so the old 64 KiB schema argv limit no
@@ -117,6 +131,7 @@ Included env:
 - `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`
 - `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`
 - `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`
+- `CLAUDE_CODE_DISABLE_POLICY_SKILLS=1`
 - `CLAUDE_CODE_DISABLE_WORKFLOWS=1`
 - `CLAUDE_CODE_ATTRIBUTION_HEADER=0`
 - `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` when model does not support qgrid's 1M path
