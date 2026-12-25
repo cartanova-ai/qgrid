@@ -788,6 +788,7 @@ export type GrokHttpErrorKind =
   | "rate_limited"
   | "quota_exhausted"
   | "entitlement"
+  | "content_policy"
   | "invalid_request"
   | "transient"
   | "permanent";
@@ -806,6 +807,14 @@ export interface GrokHttpErrorClassification {
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
 const SUBSCRIPTION_CODE_PATTERN = /subscription:[a-z0-9][a-z0-9_.-]*/i;
+
+/**
+ * xAI answers 403 both for account denials and for refused content, with no documented field that
+ * tells them apart. Matches a safety-check report, or a canned refusal opening the message;
+ * anything else stays an entitlement failure.
+ */
+const CONTENT_REFUSAL_PATTERN =
+  /content violates usage guidelines|\bSAFETY_CHECK_TYPE_|^i['’]m sorry, (?:but )?i can(?:['’]t|not) (?:help|assist) with (?:that|this)\b/i;
 
 const ErrorObject = z.looseObject({
   code: z.string().optional(),
@@ -897,7 +906,11 @@ export function classifyGrokHttpError(
     return { kind: "rate_limited", ...base };
   }
 
-  if (status === 403) return { kind: "entitlement", ...base };
+  if (status === 403) {
+    const refused = CONTENT_REFUSAL_PATTERN.test(body.message ?? "");
+
+    return { kind: refused ? "content_policy" : "entitlement", ...base };
+  }
 
   if (status === 400 || status === 422) return { kind: "invalid_request", ...base };
 

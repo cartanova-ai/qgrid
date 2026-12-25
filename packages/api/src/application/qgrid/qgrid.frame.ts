@@ -99,6 +99,7 @@ import {
   startGrokDeviceCode,
   startGrokOAuth,
 } from "../../utils/providers/grok";
+import { GrokHttpError } from "../../utils/providers/grok/grok-direct-client";
 import {
   decodeGrokImages,
   GrokContentPolicyError,
@@ -832,6 +833,12 @@ function throwGrokCallerError(cause: unknown): never {
 
   if (cause instanceof GrokContentPolicyError) {
     throw new BadRequestException(SD("qgrid.grokContentPolicy")(cause.message));
+  }
+
+  if (cause instanceof GrokHttpError && cause.classification.kind === "content_policy") {
+    throw new BadRequestException(
+      SD("qgrid.grokContentPolicy")(cause.classification.message ?? cause.message),
+    );
   }
 
   if (cause instanceof GrokCapabilityUnavailableError) {

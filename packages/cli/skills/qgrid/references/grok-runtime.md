@@ -62,7 +62,8 @@ The dispatcher implements the plan §5.4 state machine (`grok-backend-protocol.t
 | --- | --- |
 | 429 with `Retry-After` | Set a request-class cooldown, capped at 120 seconds; fail over within the hop budget. If every candidate is cooling down, wait once for at most 30 seconds, then return a rate-limit error. |
 | 429 exhaustion | Block the request class until the billing period ends, or one hour when the end is unavailable; invalidate billing and fail over. |
-| 403 | Chat fails permanently without refresh or failover. Public API sets a one-hour entitlement block for that request class and may fail over once. |
+| 403 content refusal (`content_policy`) | The caller gets HTTP 400 (`qgrid.grokContentPolicy`), as for a media moderation block; `queryStream` sends its usual SSE `error` event. No refresh, failover, or token block for any request class. Recognized by message text only: `Content violates usage guidelines`, `SAFETY_CHECK_TYPE_*` (both from grok-build's source), or a message opening with a canned refusal such as `I'm sorry, I can't help with that request` (live probe 2026-12-25, `grok-4.7`). |
+| Any other 403 (`entitlement`) | Chat fails permanently without refresh or failover (HTTP 500). Public API sets a one-hour entitlement block for that request class and may fail over once. An unrecognized refusal wording also lands here. |
 | HTTP 426 | Trip the chat-only version gate. Media and voice remain available. |
 | 401 | Refresh once and retry the same account; a second 401 marks it for re-authentication and may fail over. |
 | `x-should-retry: false` | Return the error without retry or failover. |

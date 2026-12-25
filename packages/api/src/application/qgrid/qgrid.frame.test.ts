@@ -35,6 +35,7 @@ import {
   GrokRateLimitedError,
   GrokZdrVideoUnavailableError,
 } from "../../utils/providers/grok";
+import { GrokHttpError } from "../../utils/providers/grok/grok-direct-client";
 import { OpenAIProtocolError } from "../../utils/providers/openai/openai-backend-protocol";
 import { ImageGenerationError } from "../../utils/providers/openai/openai-responses-runtime";
 import type {
@@ -3108,6 +3109,17 @@ describe("QgridFrame Grok query contract (U11)", () => {
 
     expect(error).toBeInstanceOf(ServiceUnavailableException);
     expect(error).toMatchObject({ statusCode: 503, message });
+  });
+
+  it.each([true, false])("answers a Grok content refusal as 400 and leaves an entitlement 403 alone (logger %s)", async (logger) => {
+    const args = { prompt: "hi", model: "grok/grok-4.7", logger };
+    const message = "I'm sorry, I can't help with that request.";
+    dispatcherQueryMock.mockRejectedValueOnce(new GrokHttpError({ kind: "content_policy", status: 403, message }, message));
+    await expect(QgridFrame.query(args)).rejects.toMatchObject({ statusCode: 400, message: SD("qgrid.grokContentPolicy")(message) });
+
+    const entitlement = new GrokHttpError({ kind: "entitlement", status: 403 }, "");
+    dispatcherQueryMock.mockRejectedValueOnce(entitlement);
+    await expect(QgridFrame.query(args)).rejects.toBe(entitlement);
   });
 
   it("answers GrokRateLimitedError as 429 with the cooldown in Retry-After", async () => {

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { QuotaThresholdExceededError } from "../../../application/qgrid/qgrid.types";
 import { type GenerateRequest } from "../common/provider-dispatcher";
 import golden from "./__fixtures__/golden-responses-1.0.60.json";
+import { classifyGrokHttpError } from "./grok-backend-protocol";
 import { GROK_OAUTH_CLIENT_ID, GROK_OAUTH_SCOPES } from "./grok-constants";
 import { GrokHttpError } from "./grok-direct-client";
 import {
@@ -834,6 +835,23 @@ describe("GrokDispatcher chat", () => {
     expect(h.refresher.refreshAfterUnauthorized).not.toHaveBeenCalled();
   });
 
+  it("ends a chat content refusal on the same token without refresh or penalty", async () => {
+    const h = createHarness();
+    h.add(1);
+    h.add(2);
+    h.chat.set(1, [
+      { kind: "http", status: 403, body: "I'm sorry, I can't help with that request." },
+    ]);
+
+    await expect(h.dispatcher.generate(request({ preferredTokenId: 1 }))).rejects.toMatchObject({
+      classification: { kind: "content_policy" },
+    });
+
+    expect(h.chatCalls()).toEqual([1]);
+    expect(h.refresher.refreshAfterUnauthorized).not.toHaveBeenCalled();
+    expect(h.dispatcher.isEligible(h.dispatcher.tokens.get(1)!, "chat")).toBe(true);
+  });
+
   it("does not retry or fail over when x-should-retry is false", async () => {
     const h = createHarness();
     h.add(1);
@@ -1056,6 +1074,29 @@ describe("GrokDispatcher media", () => {
     expect(h.dispatcher.isEligible(token, "image")).toBe(false);
     expect(h.dispatcher.isEligible(token, "stt")).toBe(true);
     expect(h.dispatcher.isEligible(token, "chat")).toBe(true);
+  });
+
+  it("neither blocks the token nor fails over on a media content refusal", async () => {
+    const body = JSON.stringify({ error: "Content violates usage guidelines." });
+    const generateImages = vi.fn(async () => {
+      throw new GrokHttpError(classifyGrokHttpError(403, body, {}), body);
+    });
+    const media: GrokMediaPort = {
+      generateImages,
+      editImages: vi.fn(),
+      startVideo: vi.fn(),
+      getVideo: vi.fn(),
+    };
+    const h = createHarness({ media });
+    h.add(1);
+    h.add(2);
+
+    await expect(
+      h.dispatcher.generateImages({ model: "m", prompt: "p", preferredTokenId: 1 }),
+    ).rejects.toMatchObject({ classification: { kind: "content_policy" } });
+
+    expect(generateImages).toHaveBeenCalledTimes(1);
+    expect(h.dispatcher.isEligible(h.dispatcher.tokens.get(1)!, "image")).toBe(true);
   });
 
   it("never replays a media POST after a transient failure", async () => {

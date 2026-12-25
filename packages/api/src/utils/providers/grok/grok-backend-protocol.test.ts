@@ -332,6 +332,28 @@ describe("classifyGrokHttpError", () => {
     expect(classifyGrokHttpError(status, "", {}).kind).toBe(kind);
   });
 
+  it.each([
+    "I'm sorry, I can't help with that request.",
+    "I’m sorry, but I can’t assist with that.",
+    "Content violates usage guidelines. Failed check: SAFETY_CHECK_TYPE_DATA_LEAKAGE",
+  ])("separates a 403 content refusal from an entitlement failure: %s", (message) => {
+    for (const body of [message, JSON.stringify({ code: "permission-denied", error: message })]) {
+      expect(classifyGrokHttpError(403, body, {})).toMatchObject({
+        kind: "content_policy",
+        status: 403,
+        message,
+      });
+    }
+  });
+
+  it.each([
+    "The model 'grok-build' requires a Grok subscription.",
+    "Imagine is not available on this tier",
+    "Your team can't use this model. Contact your admin for help with that request.",
+  ])("keeps an account 403 as entitlement: %s", (error) => {
+    expect(classifyGrokHttpError(403, JSON.stringify({ error }), {}).kind).toBe("entitlement");
+  });
+
   it("exposes x-should-retry overrides", () => {
     expect(classifyGrokHttpError(500, "", { "x-should-retry": "false" }).shouldRetry).toBe(false);
     expect(classifyGrokHttpError(409, "", { "x-should-retry": "true" }).shouldRetry).toBe(true);
