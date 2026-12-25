@@ -234,13 +234,17 @@ vi.mock("./qgrid.dispatcher", async (importOriginal) => {
   };
 });
 
-vi.mock("./qgrid-run-lifecycle", () => ({
-  beforeQuery: beforeQueryMock,
-  afterQuery: afterQueryMock,
-  finishRunWithError: finishRunWithErrorMock,
-  finishRunAborted: finishRunAbortedMock,
-  runProgressRecorder: () => () => {},
-}));
+vi.mock("./qgrid-run-lifecycle", async () => {
+  const { formatErrorMessage } = await import("../request-log/format-error-message");
+  return {
+    beforeQuery: beforeQueryMock,
+    afterQuery: afterQueryMock,
+    finishRunWithError: finishRunWithErrorMock,
+    finishRunAborted: finishRunAbortedMock,
+    formatErrorMessage,
+    runProgressRecorder: () => () => {},
+  };
+});
 
 const tokenEntry = {
   id: 1,
@@ -524,12 +528,23 @@ describe("QgridFrame.query request logging", () => {
   });
 
   it("finishes the pre-created run when provider execution fails", async () => {
-    dispatcherQueryMock.mockRejectedValueOnce(new Error("provider failed"));
+    const error = new Error("provider failed");
+    dispatcherQueryMock.mockRejectedValueOnce(error);
     const args = { prompt: "hi", model: "openai/gpt-5-codex" };
 
     await expect(QgridFrame.query(args)).rejects.toThrow("provider failed");
 
-    expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, "provider failed", args);
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, error, args);
+  });
+
+  it("passes AggregateError directly to finishRunWithError without collapsing empty message", async () => {
+    const cause = new AggregateError([new Error("ECONNREFUSED 127.0.0.1")], "");
+    dispatcherQueryMock.mockRejectedValueOnce(cause);
+    const args = { prompt: "hi", model: "openai/gpt-5-codex" };
+
+    await expect(QgridFrame.query(args)).rejects.toBe(cause);
+
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, cause, args);
   });
 
   it.each([true, false])("answers an OpenAI upstream 429 as 429 and leaves other upstream statuses alone (logger %s)", async (logger) => {
@@ -554,7 +569,7 @@ describe("QgridFrame.query request logging", () => {
 
     expect(error).toBeInstanceOf(ServiceUnavailableException);
     expect(error).toMatchObject({ statusCode: 503, message: SD("error.detail")(cause.message) });
-    if (logger) expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, cause.message, args);
+    if (logger) expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, cause, args);
 
     const header = vi.fn();
     const reply = { header, status: vi.fn(() => ({ send: vi.fn() })) };
@@ -598,7 +613,7 @@ describe("QgridFrame.query request logging", () => {
         }),
       });
       if (mode === "abort") expect(finishRunAbortedMock).toHaveBeenCalledWith(41, args, completedStep);
-      else expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, "image failed", args, completedStep);
+      else expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, error, args, completedStep);
     }
   });
 
@@ -615,7 +630,7 @@ describe("QgridFrame.query request logging", () => {
     };
 
     await expect(QgridFrame.query(args)).rejects.toThrow(error.message);
-    expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, error.message, args);
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, error, args);
     expect(afterQueryMock).not.toHaveBeenCalled();
   });
 
@@ -657,13 +672,14 @@ describe("QgridFrame.query request logging", () => {
 
   it("returns the provider result when afterQuery persistence fails", async () => {
     const output = queryOutput();
+    const persistError = new Error("request log unavailable");
     dispatcherQueryMock.mockResolvedValueOnce(output);
-    afterQueryMock.mockRejectedValueOnce(new Error("request log unavailable"));
+    afterQueryMock.mockRejectedValueOnce(persistError);
     const args = { prompt: "hi", model: "openai/gpt-5-codex" };
 
     await expect(QgridFrame.query(args)).resolves.toEqual({ ...output, requestLogId: 41 });
 
-    expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, "request log unavailable", args);
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, persistError, args);
   });
 
   it.each([
@@ -1306,13 +1322,14 @@ describe("QgridFrame.queryStream request logging", () => {
         callbacks.onComplete(streamOutput());
       },
     );
-    afterQueryMock.mockRejectedValueOnce(new Error("request log unavailable"));
+    const persistError = new Error("request log unavailable");
+    afterQueryMock.mockRejectedValueOnce(persistError);
     const args = { prompt: "hi", model: "openai/gpt-5-codex" };
     const { streamId } = await QgridFrame.prepareStream(args);
 
     await QgridFrame.queryStream(streamId);
 
-    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, "request log unavailable", args);
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, persistError, args);
     expect(sse.publish).toHaveBeenCalledWith(
       "done",
       expect.objectContaining({ text: "hello", runContext: streamOutput().runContext }),
@@ -1322,9 +1339,10 @@ describe("QgridFrame.queryStream request logging", () => {
 
   it("publishes an error when provider execution fails while the client is connected", async () => {
     const sse = installSseContext();
+    const error = new Error("provider failed");
     dispatcherQueryStreamMock.mockImplementationOnce(
       async (_args: unknown, callbacks: { onError: (error: Error) => void }) => {
-        callbacks.onError(new Error("provider failed"));
+        callbacks.onError(error);
       },
     );
     const args = { prompt: "hi", model: "openai/gpt-5-codex" };
@@ -1332,9 +1350,24 @@ describe("QgridFrame.queryStream request logging", () => {
 
     await QgridFrame.queryStream(streamId);
 
-    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, "provider failed", args);
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, error, args);
     expect(finishRunAbortedMock).not.toHaveBeenCalled();
     expect(sse.publish).toHaveBeenCalledWith("error", { message: "provider failed" });
+  });
+
+  it("preserves AggregateError sub-errors in queryStream logging and SSE error event", async () => {
+    const sse = installSseContext();
+    const cause = new AggregateError([new Error("ECONNREFUSED 127.0.0.1")], "");
+    dispatcherQueryStreamMock.mockRejectedValueOnce(cause);
+    const args = { prompt: "hi", model: "openai/gpt-5-codex" };
+    const { streamId } = await QgridFrame.prepareStream(args);
+
+    await QgridFrame.queryStream(streamId);
+
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, cause, args);
+    expect(sse.publish).toHaveBeenCalledWith("error", {
+      message: "AggregateError: ECONNREFUSED 127.0.0.1",
+    });
   });
 
   it("publishes an OpenAI capacity failure with its retry delay in the message", async () => {
@@ -1346,7 +1379,7 @@ describe("QgridFrame.queryStream request logging", () => {
 
     await QgridFrame.queryStream(streamId);
 
-    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, cause.message, args);
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, cause, args);
     expect(sse.publish).toHaveBeenCalledWith("error", {
       message: expect.stringContaining("retry after 30s"),
     });
@@ -1424,12 +1457,12 @@ describe("QgridFrame.queryStream request logging", () => {
       expect(generateStream).toHaveBeenCalledOnce();
       expect(finishRunWithErrorMock).toHaveBeenCalledWith(
         52,
-        expect.stringContaining("invalid tool envelope"),
+        expect.objectContaining({ message: expect.stringContaining("invalid tool envelope") }),
         args,
       );
-      const errorMessage = finishRunWithErrorMock.mock.calls[0]?.[1];
+      const streamError = finishRunWithErrorMock.mock.calls[0]?.[1] as Error;
       expect(afterQueryMock).not.toHaveBeenCalled();
-      expect(sse.publish).toHaveBeenCalledWith("error", { message: errorMessage });
+      expect(sse.publish).toHaveBeenCalledWith("error", { message: streamError.message });
       expect(sse.end).toHaveBeenCalledOnce();
     },
   );
@@ -2332,6 +2365,20 @@ describe("QgridFrame Grok media and voice (U11)", () => {
     expect(requestLogFinishRunMock).toHaveBeenCalledWith(77, { status: "error", error_message: "upstream 500" });
   });
 
+  it("generateImages formats AggregateError sub-errors when failing a media run", async () => {
+    const cause = new AggregateError([new Error("ECONNREFUSED 127.0.0.1")], "");
+    grok.generateImages!.mockRejectedValueOnce(cause);
+
+    await expect(
+      QgridFrame.generateImages({ model: "grok/grok-imagine-image", prompt: "x" }),
+    ).rejects.toBe(cause);
+
+    expect(requestLogFinishRunMock).toHaveBeenCalledWith(77, {
+      status: "error",
+      error_message: "AggregateError: ECONNREFUSED 127.0.0.1",
+    });
+  });
+
   it("videoStart/videoStatus polls the starting token, checks the owner, and passes the URL through", async () => {
     grok.startVideo!.mockResolvedValueOnce({ result: { request_id: "req-1" }, tokenId: 9, tokenName: "grok/b" });
     const url = "https://vidgen.x.ai/abc/video.mp4?sig=opaque";
@@ -3112,7 +3159,7 @@ describe("QgridFrame Grok query contract (U11)", () => {
       });
       if (logged) {
         // The run keeps the provider's own message.
-        expect(finishRunWithErrorMock).toHaveBeenCalledWith(61, invalid.message, expect.anything());
+        expect(finishRunWithErrorMock).toHaveBeenCalledWith(61, invalid, expect.anything());
       }
     },
   );

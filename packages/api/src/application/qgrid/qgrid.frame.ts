@@ -185,6 +185,7 @@ import {
   beforeQuery,
   finishRunAborted,
   finishRunWithError,
+  formatErrorMessage,
   maskDataUrls,
   runProgressRecorder,
 } from "./qgrid-run-lifecycle";
@@ -1221,14 +1222,10 @@ async function failMediaRun(
   try {
     await RequestLogModel.finishRun(requestLogId, {
       status: aborted ? "aborted" : "error",
-      error_message: aborted
-        ? "client disconnected"
-        : cause instanceof Error
-          ? cause.message
-          : String(cause),
+      error_message: aborted ? "client disconnected" : formatErrorMessage(cause),
     });
   } catch (e) {
-    mediaLogger.error(`media request log failed: ${e instanceof Error ? e.message : String(e)}`);
+    mediaLogger.error(`media request log failed: ${formatErrorMessage(e)}`);
   }
 }
 
@@ -1879,7 +1876,7 @@ function liveDelegationHandler(
         }),
       };
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = formatErrorMessage(e);
       // The voice adapts this to the conversation instead of stalling on an unanswered request.
       reply = `The backend could not answer (${message}). Tell the user briefly that you could not get it.`;
       outcome = { error: message };
@@ -2146,12 +2143,7 @@ class QgridFrameClass extends BaseFrameClass {
         if (disconnect.signal.aborted) {
           await finishRunAborted(requestLogId, resolvedArgs, ...completedStep);
         } else {
-          await finishRunWithError(
-            requestLogId,
-            e instanceof Error ? e.message : String(e),
-            resolvedArgs,
-            ...completedStep,
-          );
+          await finishRunWithError(requestLogId, e, resolvedArgs, ...completedStep);
         }
 
         throwGrokCallerError(e);
@@ -2171,16 +2163,12 @@ class QgridFrameClass extends BaseFrameClass {
 
         return { ...result, requestLogId, runContext };
       } catch (e) {
-        logger.error(`query afterQuery failed: ${e instanceof Error ? e.message : String(e)}`);
+        logger.error(`query afterQuery failed: ${formatErrorMessage(e)}`);
 
         if (disconnect.signal.aborted) {
           await finishRunAborted(requestLogId, resolvedArgs);
         } else {
-          await finishRunWithError(
-            requestLogId,
-            e instanceof Error ? e.message : String(e),
-            resolvedArgs,
-          );
+          await finishRunWithError(requestLogId, e, resolvedArgs);
         }
 
         // provider 응답은 성공했으므로 로깅 장애가 생성 결과를 덮어쓰지 않는다.
@@ -2264,7 +2252,7 @@ class QgridFrameClass extends BaseFrameClass {
         abortController.signal,
       );
     } catch (e) {
-      streamError = e instanceof Error ? e : new Error(String(e));
+      streamError = e instanceof Error ? e : new Error(formatErrorMessage(e));
     }
 
     // provider 결과가 없는 close는 즉시 aborted로 마감한다.
@@ -2303,12 +2291,8 @@ class QgridFrameClass extends BaseFrameClass {
             return;
           }
         } catch (e) {
-          logger.error(`stream afterQuery failed: ${e instanceof Error ? e.message : String(e)}`);
-          await finishRunWithError(
-            runInfo.requestLogId,
-            e instanceof Error ? e.message : String(e),
-            args,
-          );
+          logger.error(`stream afterQuery failed: ${formatErrorMessage(e)}`);
+          await finishRunWithError(runInfo.requestLogId, e, args);
 
           if (clientClosed) {
             await finishRunAborted(runInfo.requestLogId, args);
@@ -2327,9 +2311,11 @@ class QgridFrameClass extends BaseFrameClass {
         sse.publish("done", done);
       }
     } else if (streamError) {
-      if (runInfo) await finishRunWithError(runInfo.requestLogId, streamError.message, args);
+      if (runInfo) await finishRunWithError(runInfo.requestLogId, streamError, args);
 
-      if (!clientClosed && !sse.closed) sse.publish("error", { message: streamError.message });
+      if (!clientClosed && !sse.closed) {
+        sse.publish("error", { message: formatErrorMessage(streamError) });
+      }
     } else if ((clientClosed || sse.closed) && runInfo) {
       await finishRunAborted(runInfo.requestLogId, args);
     }
@@ -3760,8 +3746,9 @@ class QgridFrameClass extends BaseFrameClass {
 
     const serial = (task: () => Promise<void>) => {
       queue = queue.then(task).catch((e) => {
-        mediaLogger.error(`transcribeStream: ${e instanceof Error ? e.message : String(e)}`);
-        publish("error", { message: e instanceof Error ? e.message : String(e), fatal: false });
+        const message = formatErrorMessage(e);
+        mediaLogger.error(`transcribeStream: ${message}`);
+        publish("error", { message, fatal: false });
       });
     };
 
@@ -3782,7 +3769,7 @@ class QgridFrameClass extends BaseFrameClass {
             }
           });
         } catch (e) {
-          publish("error", { message: e instanceof Error ? e.message : String(e), fatal: true });
+          publish("error", { message: formatErrorMessage(e), fatal: true });
           closeSocket();
 
           return;
