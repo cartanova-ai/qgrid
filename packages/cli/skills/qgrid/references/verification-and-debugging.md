@@ -185,7 +185,7 @@ Dashboard throws `Module "" has been externalized for browser compatibility. Can
 
 `NO_OPENAI_WORKERS`:
 
-- The request path returns this only when there is no active OpenAI token candidate; there is no queue and no busy state.
+- The request path returns this only when there is no active OpenAI token candidate. Tokens that are merely at their concurrency cap queue instead (see `OPENAI_CAPACITY`).
 - Check active OpenAI tokens and credential state (`OpenAIDispatcher.countActiveTokens()`).
 - If tokens were recently changed, inspect `TokenSubscriber` status and reconcile behavior.
 
@@ -196,7 +196,16 @@ Dashboard throws `Module "" has been externalized for browser compatibility. Can
 
 `SERVER_BUSY`:
 
-- Removed with the permit/queue layer. Current builds never emit this error; seeing it means an old server build.
+- Removed with the old permit/queue layer. Current builds never emit this error; seeing it means an old server build.
+
+`OPENAI_CAPACITY` (`OpenAICapacityError`, HTTP 503, `OpenAI token capacity unavailable: ...`):
+
+- The request never reached OpenAI. The message says why: too many waiting requests, no slot in time, or no usable token left (removed, deactivated, or over quota).
+- Add tokens or lower the caller's concurrency first. The knobs are `QGRID_OPENAI_MAX_CONCURRENCY_PER_TOKEN`, `QGRID_OPENAI_MAX_QUEUE_SIZE`, and `QGRID_OPENAI_QUEUE_TIMEOUT_MS` (`cli-env-and-server-boot.md`).
+
+`OpenAI WebSocket handshake rejected with HTTP 403 on <token>; sending request <id> over HTTPS` (warning):
+
+- The backend refused the upgrade and the turn continued over HTTPS/SSE. Occasional lines need no action. A steady stream means the token is opening too many cold connections; lower the per-token cap or set `QGRID_OPENAI_TRANSPORT=https`.
 
 `QuotaThresholdExceededError` or `quota_threshold gate: all_exceeded`:
 

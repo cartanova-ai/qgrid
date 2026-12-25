@@ -799,7 +799,7 @@ describe("OpenAIDispatcher direct runtime", () => {
     expect(error.message).toContain("two (threshold 80%)");
   });
 
-  it("runs concurrent requests without queueing and tracks in-flight counts", async () => {
+  it("runs concurrent requests below the cap without queueing and tracks in-flight counts", async () => {
     const releases: Array<() => void> = [];
     const d = dispatcher(() => ({
       async *[Symbol.asyncIterator]() {
@@ -809,7 +809,7 @@ describe("OpenAIDispatcher direct runtime", () => {
     }));
     await d.onTokenAdded(1, "one", credentials);
 
-    // 동시성 상한이 없다: 토큰 하나에 세 요청이 즉시 모두 시작된다.
+    // 기본 상한(20) 안에서는 토큰 하나에 세 요청이 즉시 모두 시작된다.
     const first = d.generate(request());
     const second = d.generate(request());
     const third = d.generate(request());

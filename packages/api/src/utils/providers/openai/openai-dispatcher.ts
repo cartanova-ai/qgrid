@@ -17,7 +17,12 @@ import { OpenAIDirectClient } from "./openai-direct-client";
 import { type OpenAIRateLimitsWithMeta } from "./openai-quota";
 import { type OpenAIDirectClientFactory, OpenAIResponsesRuntime } from "./openai-responses-runtime";
 import { OpenAITokenPool } from "./openai-token-pool";
-import { type OpenAITransportKind, resolveOpenAITransportKind } from "./openai-transport-config";
+import {
+  type OpenAIConcurrencyConfig,
+  type OpenAITransportKind,
+  resolveOpenAIConcurrencyConfig,
+  resolveOpenAITransportKind,
+} from "./openai-transport-config";
 import {
   type OpenAILiveCall,
   type OpenAILiveCallRequest,
@@ -34,6 +39,7 @@ export interface OpenAIDispatcherDependencies {
   clientFactory?: OpenAIDirectClientFactory;
   fetch?: typeof fetch;
   voiceClient?: OpenAIVoiceClient;
+  concurrency?: OpenAIConcurrencyConfig;
 }
 
 /**
@@ -52,7 +58,11 @@ export class OpenAIDispatcher implements ProviderDispatcher {
   ) {
     const fetchImpl = dependencies.fetch ?? providerFetch;
     this.voiceClient = dependencies.voiceClient ?? new OpenAIVoiceClient({ fetch: fetchImpl });
-    this.pool = new OpenAITokenPool(fetchImpl);
+
+    this.pool = new OpenAITokenPool(
+      fetchImpl,
+      dependencies.concurrency ?? resolveOpenAIConcurrencyConfig(),
+    );
 
     this.responses = new OpenAIResponsesRuntime(
       this.pool,

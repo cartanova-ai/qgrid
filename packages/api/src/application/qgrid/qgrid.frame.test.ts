@@ -37,6 +37,7 @@ import {
 } from "../../utils/providers/grok";
 import { GrokHttpError } from "../../utils/providers/grok/grok-direct-client";
 import { OpenAIProtocolError } from "../../utils/providers/openai/openai-backend-protocol";
+import { OpenAICapacityError } from "../../utils/providers/openai/openai-concurrency";
 import { ImageGenerationError } from "../../utils/providers/openai/openai-responses-runtime";
 import type {
   GenerateRequest,
@@ -539,6 +540,26 @@ describe("QgridFrame.query request logging", () => {
     await expect(QgridFrame.query(args)).rejects.toBeInstanceOf(OpenAIProtocolError);
     dispatcherQueryMock.mockRejectedValueOnce(new OpenAIProtocolError("bad token", undefined, 401));
     await expect(QgridFrame.query(args)).rejects.toBeInstanceOf(OpenAIProtocolError);
+  });
+
+  it.each([
+    [{}, true],
+    [{}, false],
+    [{ imageGeneration: true as const }, true],
+  ])("answers an OpenAI capacity failure as a retryable 503 (%j, logger %s)", async (options, logger) => {
+    const cause = new OpenAICapacityError("queue_full");
+    dispatcherQueryMock.mockRejectedValueOnce(cause);
+    const args = { prompt: "hi", model: "openai/gpt-6-luna", logger, ...options };
+    const error = await QgridFrame.query(args).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect(error).toMatchObject({ statusCode: 503, message: SD("error.detail")(cause.message) });
+    if (logger) expect(finishRunWithErrorMock).toHaveBeenCalledWith(41, cause.message, args);
+
+    const header = vi.fn();
+    const reply = { header, status: vi.fn(() => ({ send: vi.fn() })) };
+    handleServerError(error as Error, reply as never);
+    expect(header).toHaveBeenCalledWith("Retry-After", String(cause.retryAfterSeconds));
   });
 
   it.each(["error", "abort", "logger-disabled"])("handles completed driver accounting on image %s", async (mode) => {
@@ -1314,6 +1335,21 @@ describe("QgridFrame.queryStream request logging", () => {
     expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, "provider failed", args);
     expect(finishRunAbortedMock).not.toHaveBeenCalled();
     expect(sse.publish).toHaveBeenCalledWith("error", { message: "provider failed" });
+  });
+
+  it("publishes an OpenAI capacity failure with its retry delay in the message", async () => {
+    const sse = installSseContext();
+    const cause = new OpenAICapacityError("queue_timeout");
+    dispatcherQueryStreamMock.mockRejectedValueOnce(cause);
+    const args = { prompt: "hi", model: "openai/gpt-5-codex" };
+    const { streamId } = await QgridFrame.prepareStream(args);
+
+    await QgridFrame.queryStream(streamId);
+
+    expect(finishRunWithErrorMock).toHaveBeenCalledWith(52, cause.message, args);
+    expect(sse.publish).toHaveBeenCalledWith("error", {
+      message: expect.stringContaining("retry after 30s"),
+    });
   });
 
   it.each([

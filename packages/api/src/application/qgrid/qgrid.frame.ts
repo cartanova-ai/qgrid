@@ -116,6 +116,7 @@ import {
   openAICallbackRedirectUri,
   startOpenAICallbackRelay,
 } from "../../utils/providers/openai/openai-callback-relay";
+import { OpenAICapacityError } from "../../utils/providers/openai/openai-concurrency";
 import {
   decisionIssues,
   fromOpenAIDecisionResult,
@@ -817,8 +818,8 @@ function decisionCallerError(cause: Error): Error {
 
 /**
  * Caller-fault Grok errors become 400/429/503 at the chat and media boundaries, and an OpenAI
- * upstream 429 stays a 429; other upstream and provider failures propagate unchanged (500 by the
- * server error handler). "No eligible token for
+ * upstream 429 stays a 429; a full or timed-out OpenAI queue is a 503; other upstream and
+ * provider failures propagate unchanged (500 by the server error handler). "No eligible token for
  * this request class" (no workers, in-flight cap, on-demand D6, ZDR video) is a 503, not a server
  * fault; every token cooling down is a 429 with the soonest retry delay.
  */
@@ -863,6 +864,11 @@ function throwGrokCallerError(cause: unknown): never {
 
   if (cause instanceof AntigravityCapacityError) {
     throw new ServiceUnavailableException(SD("qgrid.antigravityImageCapacity"));
+  }
+
+  // No setRetryAfter: the server error handler puts the same 30 seconds on every 503.
+  if (cause instanceof OpenAICapacityError) {
+    throw new ServiceUnavailableException(SD("error.detail")(cause.message));
   }
 
   if (cause instanceof GrokRateLimitedError) throw grokRateLimited(cause);

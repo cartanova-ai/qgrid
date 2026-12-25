@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { type ClientRequest } from "node:http";
 
+import { getLogger } from "@logtape/logtape";
 import WsClient, { type ClientOptions, type RawData } from "ws";
 import { z } from "zod";
 
@@ -17,11 +18,14 @@ import {
   type OpenAIResponsesRequest,
   retryAfterMsFromHeader,
 } from "./openai-backend-protocol";
+import { abortError, HandshakeGate } from "./openai-concurrency";
 import {
   buildStandaloneImageRequest,
   readStandaloneImageResponse,
 } from "./openai-image-generation";
 import { normalizeOpenAISSE, type OpenAIEventStream } from "./openai-sse";
+
+const logger = getLogger(["qgrid", "openai-direct-client"]);
 
 export interface OpenAIDirectCredentials {
   accessToken: string;
@@ -66,6 +70,10 @@ export type OpenAIWebSocketFactory = (url: string, options: ClientOptions) => Op
 
 export interface OpenAIWebSocketTransportOptions extends OpenAIHttpsTransportOptions {
   webSocketFactory?: OpenAIWebSocketFactory;
+  /** Shared by every client of one token; a transport without one paces only itself. */
+  handshakeGate?: HandshakeGate;
+  /** Names the token in diagnostics. */
+  tokenName?: string;
 }
 
 type SocketRecord =
@@ -77,6 +85,9 @@ type SocketRecord =
 
 const MAX_BUFFERED_SOCKET_RECORDS = 1600;
 const AFFINITY_IDLE_TTL_MS = 5 * 60_000;
+
+// A stalled upgrade would otherwise hold its handshake slot until the request timeout.
+const HANDSHAKE_TIMEOUT_MS = 15_000;
 
 function websocketUrl(url: string): string {
   let parsed: URL;
@@ -171,7 +182,7 @@ function socketEvents(socket: OpenAIWebSocketLike, initialSignal?: AbortSignal) 
 
   const onAbort = () => {
     socket.terminate();
-    push({ kind: "error", error: abortError(boundSignal) });
+    push({ kind: "error", error: abortError(boundSignal!) });
   };
 
   const attachAbort = (signal?: AbortSignal) => {
@@ -228,12 +239,6 @@ function socketEvents(socket: OpenAIWebSocketLike, initialSignal?: AbortSignal) 
   };
 }
 
-function abortError(signal?: AbortSignal): Error {
-  return signal?.reason instanceof Error
-    ? signal.reason
-    : new DOMException("Aborted", "AbortError");
-}
-
 function cacheAffinityUuid(key: string): string {
   const hex = crypto.createHash("sha256").update(key).digest("hex").slice(0, 32).split("");
   hex[12] = "4";
@@ -242,9 +247,15 @@ function cacheAffinityUuid(key: string): string {
   return `${hex.slice(0, 8).join("")}-${hex.slice(8, 12).join("")}-${hex.slice(12, 16).join("")}-${hex.slice(16, 20).join("")}-${hex.slice(20).join("")}`;
 }
 
-type AffinityConnection = {
+type OpenConnection = {
   socket: OpenAIWebSocketLike;
   events: ReturnType<typeof socketEvents>;
+};
+
+/** The backend refused the upgrade, so `response.create` was never sent. */
+type RejectedHandshake = { rejection: OpenAIProtocolError };
+
+type AffinityConnection = OpenConnection & {
   lastUsedAt: number;
   closed?: boolean;
 };
@@ -256,9 +267,11 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
   readonly webSocketFactory: OpenAIWebSocketFactory;
   readonly affinityConnections = new Map<string, AffinityConnection>();
   readonly busyAffinities = new Set<string>();
+  readonly handshakeGate: HandshakeGate;
 
-  constructor(options: OpenAIWebSocketTransportOptions) {
+  constructor(private readonly options: OpenAIWebSocketTransportOptions) {
     this.credentials = options.credentials;
+    this.handshakeGate = options.handshakeGate ?? new HandshakeGate();
     this.refreshCredentials = options.refreshCredentials;
     this.webSocketFactory =
       options.webSocketFactory ?? ((url, wsOptions) => new WsClient(url, wsOptions));
@@ -325,6 +338,52 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
     return true;
   }
 
+  /** Opens a socket under the token's handshake limit. */
+  private async connect(
+    request: OpenAITransportRequest,
+  ): Promise<OpenConnection | RejectedHandshake> {
+    if (!this.handshakeGate.tryEnter()) await this.handshakeGate.enter(request.signal);
+
+    try {
+      if (request.signal?.aborted) throw abortError(request.signal);
+
+      const socket = this.webSocketFactory(websocketUrl(CHATGPT_CODEX_RESPONSES_URL), {
+        handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
+        headers: {
+          ...buildCodexIdentityHeaders(this.credentials.accessToken, this.credentials.accountId, {
+            sessionId: request.sessionId,
+            threadId: request.threadId,
+            clientRequestId: request.clientRequestId,
+          }),
+          "OpenAI-Beta": "responses_websockets=2026-02-06",
+        },
+      });
+
+      const events = socketEvents(socket, request.signal);
+      const handshake = await events.next();
+
+      if (handshake.kind === "open") return { socket, events };
+      events.cleanup();
+      socket.terminate();
+
+      if (handshake.kind === "rejected") {
+        return {
+          rejection: new OpenAIProtocolError(
+            `OpenAI WebSocket handshake rejected${handshake.status ? ` with HTTP ${handshake.status}` : ""}`,
+            undefined,
+            handshake.status,
+          ),
+        };
+      }
+
+      if (handshake.kind === "error") throw handshake.error;
+
+      throw new OpenAIProtocolError("OpenAI WebSocket closed before the handshake completed");
+    } finally {
+      this.handshakeGate.leave();
+    }
+  }
+
   async *stream(request: OpenAITransportRequest): AsyncGenerator<OpenAINormalizedEvent> {
     let refreshed = false;
 
@@ -352,63 +411,49 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
       }
 
       let retained = retainConnection;
-
-      const socket =
-        cached?.socket ??
-        this.webSocketFactory(websocketUrl(CHATGPT_CODEX_RESPONSES_URL), {
-          headers: {
-            ...buildCodexIdentityHeaders(this.credentials.accessToken, this.credentials.accountId, {
-              sessionId: request.sessionId,
-              threadId: request.threadId,
-              clientRequestId: request.clientRequestId,
-            }),
-            "OpenAI-Beta": "responses_websockets=2026-02-06",
-          },
-        });
-
-      const events = cached?.events ?? socketEvents(socket, request.signal);
-
-      if (cached) events.attachAbort(request.signal);
+      let connection: OpenConnection | undefined = cached;
       let completed = false;
 
       try {
-        if (!cached) {
-          const handshake = await events.next();
+        if (connection) {
+          connection.events.attachAbort(request.signal);
+        } else {
+          const opened = await this.connect(request);
 
-          if (
-            handshake.kind === "rejected" &&
-            handshake.status === 401 &&
-            !refreshed &&
-            this.refreshCredentials
-          ) {
-            socket.terminate();
-            this.credentials = await this.refreshCredentials();
-            refreshed = true;
-            continue;
-          }
+          if ("rejection" in opened) {
+            const { rejection } = opened;
 
-          if (handshake.kind === "rejected") {
-            throw new OpenAIProtocolError(
-              `OpenAI WebSocket handshake rejected${handshake.status ? ` with HTTP ${handshake.status}` : ""}`,
-              undefined,
-              handshake.status,
+            if (rejection.status === 401 && !refreshed && this.refreshCredentials) {
+              this.credentials = await this.refreshCredentials();
+              refreshed = true;
+              continue;
+            }
+
+            if (rejection.status !== 403) throw rejection;
+            logger.warn(
+              `OpenAI WebSocket handshake rejected with HTTP 403 on ${this.options.tokenName ?? "unnamed token"}; sending request ${request.clientRequestId} over HTTPS`,
             );
+
+            yield* new OpenAIHttpsTransport({
+              credentials: this.credentials,
+              fetch: this.options.fetch,
+              refreshCredentials: refreshed ? undefined : this.refreshCredentials,
+            }).stream(request);
+
+            return;
           }
 
-          if (handshake.kind === "error") throw handshake.error;
-
-          if (handshake.kind !== "open") {
-            throw new OpenAIProtocolError("OpenAI WebSocket closed before the handshake completed");
-          }
+          connection = opened;
 
           if (retainConnection) {
             retained = this.rememberAffinityConnection(request.threadId, {
-              socket,
-              events,
+              ...connection,
               lastUsedAt: Date.now(),
             });
           }
         }
+
+        const { socket, events } = connection;
 
         await new Promise<void>((resolve, reject) => {
           socket.send(JSON.stringify({ type: "response.create", ...request.body }), (error) =>
@@ -468,11 +513,11 @@ export class OpenAIWebSocketTransport implements OpenAIResponsesTransport {
           }
         }
       } finally {
-        if (!completed || !retained) {
+        if (connection && (!completed || !retained)) {
           if (retained) this.affinityConnections.delete(request.threadId);
-          events.cleanup();
+          connection.events.cleanup();
 
-          if (!completed) socket.terminate();
+          if (!completed) connection.socket.terminate();
         }
 
         if (retainConnection) this.busyAffinities.delete(request.threadId);
@@ -582,10 +627,9 @@ export class OpenAIHttpsTransport implements OpenAIResponsesTransport {
   }
 }
 
-export interface OpenAIDirectClientOptions extends OpenAIHttpsTransportOptions {
+export interface OpenAIDirectClientOptions extends OpenAIWebSocketTransportOptions {
   transport?: OpenAIResponsesTransport;
   transportKind?: "https" | "websocket";
-  webSocketFactory?: OpenAIWebSocketFactory;
 }
 
 export class OpenAIDirectClient {

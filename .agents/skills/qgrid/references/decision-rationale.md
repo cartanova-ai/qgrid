@@ -93,9 +93,11 @@ Key decisions:
 
 - OpenAI uses direct HTTPS `POST` to the private ChatGPT Codex Responses backend and decodes SSE. It does not spawn Codex child processes.
 - Direct PKCE OAuth, refresh, and `wham/usage` quota lookup replace delegated runtime calls. Generation and quota requests send Codex CLI identity headers.
-- Requests run uncapped, matching the Anthropic runtime: transport is a single HTTPS/WS request, so no local resource justifies a cap, and upstream limits are the backend's responses. The worker-era permit/queue layer was removed once this became clear.
+- Responses requests are capped per token, with spillover and a bounded FIFO queue. The worker-era permit/queue layer was removed on 2026-08-14 because no local resource justified a cap, but production batch traffic then opened hundreds of simultaneous WebSocket upgrades on one token and the backend answered HTTP 403. The default of 20 comes from the 2026-07-15 benchmark (SON-503): 10-15 requests per token was the sweet spot and 20 the ceiling.
+- Slot handoff is synchronous. The removed queue awaited inside its drain and raced on the queue head.
+- A WebSocket handshake 403 falls back once to HTTPS because the request body has not been sent yet. Failures after `response.create` are still never replayed.
 - Every turn sends full Responses-format history. A model-scoped opaque value derived from `sessionKey` is forwarded as `prompt_cache_key`; it is not a provider thread address.
-- `AbortSignal` cancellation covers token selection (including the quota lookup) and the active transport. There is no queue.
+- `AbortSignal` cancellation covers token selection (including the quota lookup), the queue, and the active transport.
 - An OpenAI upstream 429 is answered as 429 (2.22.2), like Grok's all-tokens-cooling-down case: the caller should back off, and qgrid does not retry on another token because acceptance is ambiguous. Other upstream statuses stay 500 so an upstream 401 or 400 is not presented as the caller's own fault; Decisions is the exception for 400-class verdicts on the request it could not pre-validate.
 - The transport interface is independent of HTTPS; the WebSocket transport (`QGRID_OPENAI_TRANSPORT=websocket`, the current default) uses the same dispatcher behavior.
 - The backend is private and unstable. Mocked protocol tests do not establish live provider compatibility.
@@ -247,7 +249,7 @@ Key decisions:
 - Both providers share one smooth weighted round-robin selector in the provider common layer. The selector knows only token ids, weights, and current scores. Dispatchers own quota, lifecycle, and worker availability, and pass in only the eligible token id set per selection. Do not teach the selector about credentials, workers, or queues.
 - The quota threshold gate runs before weighted selection. An over-threshold token receives no weighted assignment regardless of weight, and the schedule is computed from the remaining eligible tokens.
 - OpenAI cache affinity prefers its prior token whenever that token remains eligible; otherwise routing uses weighted selection.
-- Busyness never excludes a token: with no concurrency cap there is no queue and no drain.
+- An OpenAI token at its concurrency cap is excluded from that selection and does not reset schedule state. A slot handed over from the queue does not advance the weighted schedule. Anthropic has no cap, so busyness never excludes its tokens.
 - Candidate collection, selector mutation, and worker acquisition must run without an intervening `await`. A weighted score is consumed only when the dispatcher can commit the assignment synchronously; this is what keeps concurrent Anthropic selections spread correctly.
 - Selector scores reset when token topology or configured weights change. Temporary ineligibility from quota or busy workers only excludes the token from that selection's candidate set and does not reset schedule state.
 - Weight-change notification is owned by the versioned migration trigger (`tokens_weight_changed_upd`); the boot-time trigger setup SQL intentionally excludes `weight` from its WHEN clause, and a test pins this so exactly one trigger fires per weight-only change.

@@ -16,6 +16,7 @@ import {
   type OpenAIResponseItem,
   type OpenAIResponsesOptions,
 } from "./openai-backend-protocol";
+import { HandshakeGate } from "./openai-concurrency";
 import { type OpenAIDirectClient, type OpenAIDirectClientOptions } from "./openai-direct-client";
 import { type OpenAITokenPool, type TokenSelection } from "./openai-token-pool";
 import { type OpenAITransportKind } from "./openai-transport-config";
@@ -257,6 +258,8 @@ function requestOptions(req: GenerateRequest): OpenAIResponsesOptions {
 export class OpenAIResponsesRuntime {
   readonly clients = new Map<number, ClientEntry>();
   readonly retiredClients = new Set<ClientEntry>();
+  // Outlives clients and token removal: retired clients may still be connecting.
+  private readonly handshakeGates = new Map<number, HandshakeGate>();
   inFlight = 0;
 
   constructor(
@@ -303,7 +306,8 @@ export class OpenAIResponsesRuntime {
 
     if (signal.aborted) throw abortError(signal);
 
-    const selection = await this.pool.selectToken(
+    // Queue wait ends here, before runDirect starts the TTFT clock.
+    const lease = await this.pool.acquireToken(
       req.preferredTokenId,
       req.requirePreferredToken ?? false,
       signal,
@@ -314,9 +318,10 @@ export class OpenAIResponsesRuntime {
     try {
       if (signal.aborted) throw abortError(signal);
 
-      return await this.runDirect(selection, { ...req, abortSignal: signal }, onDelta);
+      return await this.runDirect(lease, { ...req, abortSignal: signal }, onDelta);
     } finally {
       this.inFlight--;
+      lease.release();
     }
   }
 
@@ -613,6 +618,16 @@ export class OpenAIResponsesRuntime {
     return result;
   }
 
+  private handshakeGate(tokenId: number): HandshakeGate {
+    const existing = this.handshakeGates.get(tokenId);
+
+    if (existing) return existing;
+    const gate = new HandshakeGate();
+    this.handshakeGates.set(tokenId, gate);
+
+    return gate;
+  }
+
   /** 세대가 바뀐 client 는 사용 중인 요청이 끝난 뒤에 닫는다. */
   acquireClient(selection: TokenSelection): ClientEntry {
     const metadata = selection.metadata;
@@ -633,6 +648,8 @@ export class OpenAIResponsesRuntime {
           transportKind: this.transportKind,
           fetch: this.pool.fetchImpl,
           refreshCredentials: () => this.pool.refreshCredentials(selection.tokenId),
+          tokenName: metadata.name,
+          handshakeGate: this.handshakeGate(selection.tokenId),
         },
         selection.tokenId,
       );

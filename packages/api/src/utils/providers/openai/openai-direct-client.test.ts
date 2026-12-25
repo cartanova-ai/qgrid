@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import WsClient from "ws";
 
 import { CHATGPT_CODEX_RESPONSES_URL } from "./openai-backend-protocol";
+import { HandshakeGate } from "./openai-concurrency";
 import {
   OpenAIDirectClient,
   type OpenAIWebSocketFactory,
@@ -615,6 +616,180 @@ describe("OpenAI direct Responses WebSocket client", () => {
     await expect(aborted).rejects.toMatchObject({ name: "AbortError" });
     expect(mock.sockets[2]!.terminated).toBe(true);
     expect(nonErrorListeners(mock.sockets[2]!)).toHaveLength(0);
+  });
+
+  it("opens at most four sockets at once and does not hold a handshake slot while streaming", async () => {
+    const mock = mockedWebSocket();
+    const client = wsClient(mock.factory);
+    const results = Array.from({ length: 7 }, () => collect(client.responses({ model: "gpt", history: [] })));
+    await tick();
+    expect(mock.sockets).toHaveLength(4);
+
+    // An open, a rejection, and an error each free one slot; none of the responses has finished.
+    mock.sockets[0]!.emit("open");
+    mock.sockets[1]!.emit("unexpected-response", {}, { statusCode: 429 });
+    mock.sockets[2]!.emit("error", new Error("reset"));
+    await expect(results[1]).rejects.toMatchObject({ status: 429 });
+    await expect(results[2]).rejects.toThrow("reset");
+    await tick();
+    expect(mock.sockets).toHaveLength(7);
+
+    for (const index of [0, 3, 4, 5, 6]) {
+      if (index !== 0) mock.sockets[index]!.emit("open");
+      await tick();
+      completeSocket(mock.sockets[index]!, `r${index}`);
+      await results[index];
+    }
+  });
+
+  it("shares one token's handshake limit across clients", async () => {
+    const mock = mockedWebSocket();
+    const handshakeGate = new HandshakeGate(1);
+    const [before, after] = ["old", "new"].map(
+      (accessToken) =>
+        new OpenAIDirectClient({
+          credentials: { accessToken, accountId: "acct" },
+          transportKind: "websocket",
+          webSocketFactory: mock.factory,
+          handshakeGate,
+        }),
+    );
+    const first = collect(before!.responses({ model: "gpt", history: [] }));
+    const second = collect(after!.responses({ model: "gpt", history: [] }));
+    await tick();
+    expect(mock.sockets).toHaveLength(1);
+    mock.sockets[0]!.emit("open");
+    await tick();
+    expect(mock.sockets).toHaveLength(2);
+    mock.sockets[1]!.emit("open");
+    await tick();
+    mock.sockets.forEach((socket, index) => completeSocket(socket, `r${index}`));
+    await Promise.all([first, second]);
+  });
+
+  it("releases handshake slots on abort, while connecting and while waiting", async () => {
+    const mock = mockedWebSocket();
+    const client = wsClient(mock.factory);
+    const connecting = new AbortController();
+    const waiting = new AbortController();
+    const start = (signal?: AbortSignal) =>
+      collect(client.responses({ model: "gpt", history: [], promptCacheKey: "shared" }, signal));
+    const blocked = Array.from({ length: 4 }, () => start(connecting.signal));
+    const waiter = start(waiting.signal);
+    const last = start();
+    await tick();
+    expect(mock.sockets).toHaveLength(4);
+
+    waiting.abort();
+    await expect(waiter).rejects.toMatchObject({ name: "AbortError" });
+    expect(mock.sockets).toHaveLength(4);
+    connecting.abort();
+    for (const result of blocked) await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await tick();
+    expect(mock.sockets).toHaveLength(5);
+    mock.sockets[4]!.emit("open");
+    await tick();
+    completeSocket(mock.sockets[4]!, "last");
+    await expect(last).resolves.toEqual([{ type: "completed", responseId: "last" }]);
+  });
+
+  it("sends the same request once over HTTPS after a 403 handshake", async () => {
+    const mock = mockedWebSocket();
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      sse(
+        { type: "response.output_text.delta", delta: "ok" },
+        { type: "response.completed", response: { id: "https" } },
+      ),
+    );
+    const client = new OpenAIDirectClient({
+      credentials: { accessToken: "access", accountId: "acct" },
+      transportKind: "websocket",
+      webSocketFactory: mock.factory,
+      fetch: fetchMock,
+    });
+    const controller = new AbortController();
+    const request = { model: "gpt", history: [{ type: "message" }], promptCacheKey: "shared" };
+    const result = collect(client.responses(request, controller.signal));
+    mock.sockets[0]!.emit("unexpected-response", {}, { statusCode: 403 });
+
+    await expect(result).resolves.toEqual([
+      { type: "text-delta", text: "ok" },
+      { type: "completed", responseId: "https" },
+    ]);
+    expect(mock.sockets).toHaveLength(1);
+    expect(mock.sockets[0]!.sent).toEqual([]);
+    expect(mock.sockets[0]!.terminated).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(CHATGPT_CODEX_RESPONSES_URL);
+    expect(init?.signal).toBe(controller.signal);
+    const { "OpenAI-Beta": _beta, ...handshakeHeaders } = mock.calls[0]!.options.headers!;
+    expect(init?.headers).toEqual(handshakeHeaders);
+    expect(JSON.parse(String(init?.body))).toMatchObject({ model: "gpt", input: [{ type: "message" }] });
+
+    // The fallback covers one turn: the next one on this affinity tries WebSocket again.
+    const next = await startAffinity(mock, client, "shared");
+    completeSocket(next.socket, "ws");
+    await expect(next.result).resolves.toEqual([{ type: "completed", responseId: "ws" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates the HTTPS failure when the 403 fallback also fails", async () => {
+    const mock = mockedWebSocket();
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('{"error":{"message":"blocked"}}', { status: 403 }));
+    const client = new OpenAIDirectClient({
+      credentials: { accessToken: "access", accountId: "acct" },
+      transportKind: "websocket",
+      webSocketFactory: mock.factory,
+      fetch: fetchMock,
+    });
+    const result = collect(client.responses({ model: "gpt", history: [] }));
+    mock.sockets[0]!.emit("unexpected-response", {}, { statusCode: 403 });
+    await expect(result).rejects.toMatchObject({ message: "blocked", status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mock.sockets).toHaveLength(1);
+  });
+
+  it("refreshes credentials at most once across the handshake and its 403 fallback", async () => {
+    const mock = mockedWebSocket();
+    const refresh = vi.fn(async () => ({ accessToken: "new", accountId: "acct" }));
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response("{}", { status: 401 }));
+    const client = new OpenAIDirectClient({
+      credentials: { accessToken: "old", accountId: "acct" },
+      transportKind: "websocket",
+      webSocketFactory: mock.factory,
+      fetch: fetchMock,
+      refreshCredentials: refresh,
+    });
+    const result = collect(client.responses({ model: "gpt", history: [] }));
+    mock.sockets[0]!.emit("unexpected-response", {}, { statusCode: 401 });
+    await tick();
+    mock.sockets[1]!.emit("unexpected-response", {}, { statusCode: 403 });
+    await expect(result).rejects.toMatchObject({ status: 401 });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]![1]?.headers).toMatchObject({ Authorization: "Bearer new" });
+  });
+
+  it("does not fall back for a failure after response.create was sent", async () => {
+    const mock = mockedWebSocket();
+    const fetchMock = vi.fn<typeof fetch>();
+    const client = new OpenAIDirectClient({
+      credentials: { accessToken: "access", accountId: "acct" },
+      transportKind: "websocket",
+      webSocketFactory: mock.factory,
+      fetch: fetchMock,
+    });
+    const result = collect(client.responses({ model: "gpt", history: [] }));
+    mock.sockets[0]!.emit("open");
+    await tick();
+    mock.sockets[0]!.emit(
+      "message",
+      Buffer.from(JSON.stringify({ type: "error", status: 403, error: { message: "forbidden" } })),
+      false,
+    );
+    await expect(result).rejects.toThrow("forbidden");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

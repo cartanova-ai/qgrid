@@ -8,7 +8,7 @@ Use this reference when comparing OpenAI, Anthropic, Grok, and Antigravity behav
 | Worker pool | None; in-memory token pool only | None; in-memory token pool only | None; in-memory token/account pool only |
 | Worker id | Legacy coordinate field carries token id | `tokenId` | Legacy coordinate field carries token id |
 | Epoch | Legacy compatibility value; not a process generation | Always `0` | `-1`; not a process generation |
-| Request concurrency | Uncapped; stateless request per call | Uncapped; fresh process per request | Uncapped by default; optional `QGRID_GROK_MAX_INFLIGHT_PER_TOKEN` excludes accounts at the cap |
+| Request concurrency | Responses capped per token (`QGRID_OPENAI_MAX_CONCURRENCY_PER_TOKEN`, default 20) with spillover and a bounded FIFO queue; voice and Decisions uncapped | Uncapped; fresh process per request | Uncapped by default; optional `QGRID_GROK_MAX_INFLIGHT_PER_TOKEN` excludes accounts at the cap |
 | Token selection | Smooth weighted RR over quota-eligible tokens; valid affinity may prefer its token | Smooth weighted RR over quota-eligible tokens per request | Smooth weighted RR after quota, on-demand, cooldown, entitlement, and capacity gates; valid affinity may prefer its token |
 | Model routing | `openai/*`; qgrid strips provider prefix before provider call | `anthropic/*`; provider canonicalizes model and strips prefix/`[1m]` | `grok/*`; qgrid strips the provider prefix and looks the id up in the seeded/live catalog; an unlisted id is forwarded as-is and the upstream decides |
 | Prefix-less models | Fallback not implemented | Fallback not implemented | Fallback not implemented |

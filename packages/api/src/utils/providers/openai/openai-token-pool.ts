@@ -7,9 +7,11 @@ import { isOpenAICredentials } from "../common/credentials";
 import { type MediaDispatchResult, type MediaTokenSelection } from "../common/provider-dispatcher";
 import { SmoothWeightedRoundRobin } from "../common/smooth-weighted-round-robin";
 import { isOpenAIUnauthorizedError } from "./openai-backend-protocol";
+import { abortError, OpenAICapacityError, OpenAIConcurrencyLimiter } from "./openai-concurrency";
 import { type OpenAIDirectCredentials } from "./openai-direct-client";
 import { readOpenAIQuotaUsage, type OpenAIRateLimitsWithMeta } from "./openai-quota";
 import { handleChatgptAuthTokensRefresh } from "./openai-refresh";
+import { type OpenAIConcurrencyConfig } from "./openai-transport-config";
 
 // Same category as before the dispatcher split, so log filters keep matching.
 const logger = getLogger(["qgrid", "openai-dispatcher"]);
@@ -25,16 +27,15 @@ export type TokenMetadata = {
 
 export type TokenSelection = { tokenId: number; metadata: TokenMetadata };
 
+/** A selected token plus the concurrency slot held on it. Release once the request settles. */
+export type TokenLease = TokenSelection & { release: () => void };
+
 function quotaMessage(entries: Array<{ name: string; threshold: number }>): string {
   const detail = entries.map((e) => `${e.name} (threshold ${e.threshold}%)`).join(", ");
 
   return detail
     ? `All openai tokens exceeded quota threshold: ${detail}`
     : "All openai tokens exceeded quota threshold";
-}
-
-function abortError(signal: AbortSignal): Error {
-  return signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
 }
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -85,8 +86,18 @@ export class OpenAITokenPool {
   readonly selector = new SmoothWeightedRoundRobin();
   readonly quotaBlocked = new Set<number>();
   readonly invalidationListeners: Array<(tokenId: number) => void> = [];
+  private readonly limiter: OpenAIConcurrencyLimiter;
 
-  constructor(readonly fetchImpl: typeof fetch) {}
+  constructor(
+    readonly fetchImpl: typeof fetch,
+    concurrency: OpenAIConcurrencyConfig,
+  ) {
+    this.limiter = new OpenAIConcurrencyLimiter(concurrency, () =>
+      [...this.tokenMetadata].flatMap(([id, token]) =>
+        token.active ? [{ id, overQuota: this.quotaBlocked.has(id) }] : [],
+      ),
+    );
+  }
 
   onTokenInvalidated(listener: (tokenId: number) => void): void {
     this.invalidationListeners.push(listener);
@@ -119,6 +130,7 @@ export class OpenAITokenPool {
     this.rateLimitsCache.clear();
     this.quotaBlocked.clear();
     this.selector.resetScores();
+    this.limiter.failStranded();
   }
 
   /**
@@ -195,6 +207,7 @@ export class OpenAITokenPool {
     this.selector.removeToken(id);
     this.invalidateRateLimitsCache(id);
     this.quotaBlocked.delete(id);
+    this.limiter.failStranded();
   }
 
   onTokenDeactivated(id: number): void {
@@ -202,6 +215,7 @@ export class OpenAITokenPool {
 
     if (token) token.active = false;
     this.selector.resetScores();
+    this.limiter.failStranded();
   }
 
   onTokenActivated(id: number): void {
@@ -209,6 +223,7 @@ export class OpenAITokenPool {
 
     if (token) token.active = true;
     this.selector.resetScores();
+    this.limiter.offer(id);
   }
 
   async replaceTokens(
@@ -222,16 +237,17 @@ export class OpenAITokenPool {
   ): Promise<void> {
     const ids = new Set(rows.map((r) => r.id));
 
-    for (const id of this.tokenMetadata.keys()) if (!ids.has(id)) await this.onTokenRemoved(id);
-
     // Rows are the active tokens: unlike `onTokenUpdated`, this re-activates a token whose
     // re-activation NOTIFY was missed.
     for (const row of rows) {
       this.setToken(row.id, row.name, row.credentials, row.quotaThreshold, row.weight, true);
     }
+
+    // After the additions, so a full token swap does not fail requests the new tokens can serve.
+    for (const id of this.tokenMetadata.keys()) if (!ids.has(id)) await this.onTokenRemoved(id);
   }
 
-  // 선호 토큰이 quota를 통과하면 다른 토큰 조회와 weighted 상태 변경을 생략한다.
+  /** Selects a token without a concurrency slot: voice and Decisions are not capped. */
   async selectToken(
     preferredTokenId: number | undefined,
     requirePreferredToken: boolean,
@@ -240,27 +256,124 @@ export class OpenAITokenPool {
     if (signal.aborted) throw abortError(signal);
 
     if (preferredTokenId !== undefined) {
-      const preferred = this.tokenMetadata.get(preferredTokenId);
+      const preferred = await this.checkPreferredToken(
+        preferredTokenId,
+        requirePreferredToken,
+        signal,
+      );
 
-      if (preferred?.active && (await this.isQuotaEligible(preferredTokenId, preferred, signal))) {
-        return { tokenId: preferredTokenId, metadata: preferred };
+      if (preferred) return { tokenId: preferredTokenId, metadata: preferred };
+    }
+
+    const selected = this.selector.select(await this.checkActiveTokens(signal));
+    const metadata = selected !== null ? this.tokenMetadata.get(selected) : undefined;
+
+    if (selected === null || !metadata) throw new Error("NO_OPENAI_WORKERS");
+
+    return { tokenId: selected, metadata };
+  }
+
+  /**
+   * Selects a token and takes one of its concurrency slots. A preferred token at its cap spills
+   * over to any token with headroom, unless it is required. With no slot free, waits in FIFO order.
+   */
+  async acquireToken(
+    preferredTokenId: number | undefined,
+    requirePreferredToken: boolean,
+    signal: AbortSignal,
+  ): Promise<TokenLease> {
+    const ticket = this.limiter.openTicket();
+    const pinnedTokenId = requirePreferredToken ? preferredTokenId : undefined;
+
+    while (true) {
+      if (signal.aborted) throw abortError(signal);
+
+      // Reserving or joining the queue must follow the last quota check without another `await`.
+      if (preferredTokenId !== undefined) {
+        const preferred = await this.checkPreferredToken(
+          preferredTokenId,
+          requirePreferredToken,
+          signal,
+        );
+
+        const lease = preferred && this.tryLease(preferredTokenId);
+
+        if (lease) return lease;
       }
 
-      if (requirePreferredToken) {
-        if (!preferred?.active) {
-          throw new Error(`Preferred openai token ${preferredTokenId} is not available`);
-        }
+      if (pinnedTokenId === undefined) {
+        const eligible = await this.checkActiveTokens(signal);
 
-        const threshold = preferred.quotaThreshold;
+        const selected = this.selector.select(
+          new Set(
+            [...eligible].filter(
+              (id) => this.tokenMetadata.get(id)?.active && this.limiter.hasHeadroom(id),
+            ),
+          ),
+        );
 
-        if (threshold !== null && threshold !== undefined) {
-          throw new QuotaThresholdExceededError(
-            quotaMessage([{ name: preferred.name, threshold }]),
-          );
-        }
+        const lease = selected !== null && this.tryLease(selected);
+
+        if (lease) return lease;
+      }
+
+      const tokenId = await this.limiter.wait(ticket, pinnedTokenId, signal);
+      const granted = this.tokenMetadata.get(tokenId);
+
+      // The token may have changed since this request queued, and may change again during the check.
+      const eligible =
+        granted?.active === true && (await this.isQuotaEligible(tokenId, granted, signal));
+
+      const metadata = this.tokenMetadata.get(tokenId);
+
+      if (eligible && metadata?.active) return this.lease(tokenId, metadata);
+      this.limiter.release(tokenId);
+
+      const stillServable =
+        pinnedTokenId === undefined ? this.countActiveTokens() > 0 : metadata?.active;
+
+      if (!stillServable) throw new OpenAICapacityError("token_unavailable");
+    }
+  }
+
+  private tryLease(tokenId: number): TokenLease | undefined {
+    const metadata = this.tokenMetadata.get(tokenId);
+
+    return metadata?.active && this.limiter.tryReserve(tokenId)
+      ? this.lease(tokenId, metadata)
+      : undefined;
+  }
+
+  private lease(tokenId: number, metadata: TokenMetadata): TokenLease {
+    return { tokenId, metadata, release: () => this.limiter.release(tokenId) };
+  }
+
+  /** The preferred token when it can serve. A required one that cannot serve throws why. */
+  private async checkPreferredToken(
+    tokenId: number,
+    required: boolean,
+    signal: AbortSignal,
+  ): Promise<TokenMetadata | undefined> {
+    const preferred = this.tokenMetadata.get(tokenId);
+
+    if (preferred?.active && (await this.isQuotaEligible(tokenId, preferred, signal))) {
+      return preferred;
+    }
+
+    if (required) {
+      if (!preferred?.active) throw new Error(`Preferred openai token ${tokenId} is not available`);
+      const threshold = preferred.quotaThreshold;
+
+      if (threshold !== null && threshold !== undefined) {
+        throw new QuotaThresholdExceededError(quotaMessage([{ name: preferred.name, threshold }]));
       }
     }
 
+    return undefined;
+  }
+
+  /** The active tokens that pass the quota gate. Throws when none does. */
+  private async checkActiveTokens(signal: AbortSignal): Promise<Set<number>> {
     // 콜드 캐시에서 토큰 수만큼 조회 지연이 쌓이지 않도록 병렬 판정한다.
     const activeTokens = [...this.tokenMetadata.entries()].filter(([, token]) => token.active);
 
@@ -275,6 +388,8 @@ export class OpenAITokenPool {
     const eligible = new Set(checks.filter((c) => c.eligible).map((c) => c.id));
 
     if (eligible.size === 0) {
+      this.limiter.failStranded();
+
       const over = checks.flatMap((c) => {
         const threshold = c.token.quotaThreshold;
 
@@ -294,12 +409,7 @@ export class OpenAITokenPool {
       throw new Error("NO_OPENAI_WORKERS");
     }
 
-    const selected = this.selector.select(eligible);
-    const metadata = selected !== null ? this.tokenMetadata.get(selected) : undefined;
-
-    if (selected === null || !metadata) throw new Error("NO_OPENAI_WORKERS");
-
-    return { tokenId: selected, metadata };
+    return eligible;
   }
 
   private hasOnlyCredentialMetadataChange(
@@ -362,6 +472,7 @@ export class OpenAITokenPool {
     this.selector.setToken(id, weight);
     this.invalidateRateLimitsCache(id);
     this.quotaBlocked.delete(id);
+    this.limiter.offer(id);
   }
 
   async getRateLimitsByTokenId(
@@ -462,7 +573,7 @@ export class OpenAITokenPool {
     }
 
     if (result.kind === "lookup_failed") {
-      this.quotaBlocked.delete(id);
+      this.unblock(id);
       logger.warn("quota_threshold gate: lookup_fail_open", {
         tokenId: id,
         tokenName: token.name,
@@ -482,10 +593,19 @@ export class OpenAITokenPool {
       return false;
     }
 
-    if (this.quotaBlocked.delete(id))
+    if (this.unblock(id)) {
       logger.info(
         `quota_threshold gate: recovered ${token.name}[${id}] (${result.utilizationPct}% < ${token.quotaThreshold}%)`,
       );
+    }
+
+    return true;
+  }
+
+  /** Lifts the quota block and lets requests that queued around it take the token. */
+  private unblock(id: number): boolean {
+    if (!this.quotaBlocked.delete(id)) return false;
+    this.limiter.offer(id);
 
     return true;
   }
