@@ -54,7 +54,7 @@ export function buildToolCallSchema(
     .map((tool, index) => {
       const schema = serializedToolSchemas?.[index] ?? JSON.stringify(tool.inputSchema);
 
-      return `- ${tool.name}: ${tool.description ?? ""}\n  inputSchema: ${schema}`;
+      return `${tool.name}${tool.description ? `:${tool.description}` : ""} ${schema}`;
     })
     .join("\n");
 
@@ -63,14 +63,11 @@ export function buildToolCallSchema(
 
   const envelope: JsonObject = {
     type: "object",
-    description:
-      "Return exactly one JSON object matching this schema as your final response, including when requesting a tool. This object is the response body, not a call to a built-in tool. To request client-side tools, set result.action to tool_call and include result.toolCalls, then end your turn. The client executes those tools and supplies their results in a later request. Do not invent tool results or emit an answer before receiving the required results.",
     properties: {
       result: {
         anyOf: [
           {
             type: "object",
-            description: "Final answer. Use only when no further client tool result is needed.",
             properties: {
               action: { type: "string", enum: ["answer"] },
               answer:
@@ -84,8 +81,6 @@ export function buildToolCallSchema(
           },
           {
             type: "object",
-            description:
-              "Request client-side tool execution. Return this object as the complete response, then wait for the next request containing tool results.",
             properties: {
               action: { type: "string", enum: ["tool_call"] },
               answer: { type: "null" },
@@ -98,11 +93,11 @@ export function buildToolCallSchema(
                     toolName: {
                       type: "string",
                       enum: tools.map((tool) => tool.name),
-                      description: `Client-side tool name. The caller executes these tools after receiving your JSON response.\n${toolDescriptions}`,
+                      description: toolDescriptions,
                     },
                     args: {
                       type: "string",
-                      description: "Tool arguments as a JSON string for the client-side tool.",
+                      description: "JSON string",
                     },
                   },
                   required: ["toolName", "args"],

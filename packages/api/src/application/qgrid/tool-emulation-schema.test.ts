@@ -23,35 +23,32 @@ describe("buildToolCallSchema", () => {
     },
   ];
 
-  it("requests tools in the response body and ends the turn until the client returns results", () => {
-    const schema = buildToolCallSchema(tools);
+  it("describes only the tools and the args encoding", () => {
+    const schema = buildToolCallSchema([
+      ...tools,
+      { name: "listCities", inputSchema: { type: "object" } },
+    ]);
+
+    const toolCallItem = [
+      "properties",
+      "result",
+      "anyOf",
+      1,
+      "properties",
+      "toolCalls",
+      "items",
+      "properties",
+    ];
 
     expect(schema).toHaveProperty(
-      "description",
-      expect.stringContaining("then end your turn"),
+      [...toolCallItem, "toolName", "description"],
+      'getWeather:Get weather for a city {"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}\n' +
+        'listCities {"type":"object"}',
     );
-    expect(schema).toHaveProperty(
-      ["properties", "result", "anyOf", 1, "description"],
-      expect.stringContaining("wait for the next request containing tool results"),
-    );
-    expect(schema).toHaveProperty(
-      [
-        "properties",
-        "result",
-        "anyOf",
-        1,
-        "properties",
-        "toolCalls",
-        "items",
-        "properties",
-        "toolName",
-        "description",
-      ],
-      expect.stringContaining("getWeather"),
-    );
-    expect(JSON.stringify(schema)).not.toContain("StructuredOutput");
-    expect(JSON.stringify(schema)).not.toContain("Claude Code");
-    expect(schema).toHaveProperty("description", expect.stringContaining("Do not invent tool results"));
+    expect(schema).toHaveProperty([...toolCallItem, "args", "description"], "JSON string");
+    expect(schema).not.toHaveProperty("description");
+    expect(schema).not.toHaveProperty(["properties", "result", "anyOf", 0, "description"]);
+    expect(schema).not.toHaveProperty(["properties", "result", "anyOf", 1, "description"]);
   });
 
   it("makes degenerate combinations grammatically impossible", () => {

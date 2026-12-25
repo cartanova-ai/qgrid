@@ -105,19 +105,20 @@ constrained decoding; the tolerant decoder then leaked the raw envelope as the
 final answer text (measured 13.5k corrupted medpath rows, 2026-07-03..15). That
 incident is why both the schema and the decoder are strict now.
 
-The schema explicitly tells the model:
+The schema carries only two descriptions:
 
-- use `tool_call` when client-side tool execution is needed;
-- use `answer` only for a final answer;
-- return the tool request as the JSON response body, then end the turn and wait for client results;
-- do not invent tool results or emit an answer before the required results arrive;
-- put tool arguments in `args` as a JSON string.
+- `toolName`: one `name:description inputSchema` entry per tool, joined with newlines
+  (`name inputSchema` when the tool has no description);
+- `args`: `JSON string`.
+
+The `action` enums and the union convey when to answer and when to call a tool. The
+root and variant objects have no `description`. Earlier versions also explained the
+client handoff there. Removing that prose and shortening the tool entries cut 165–177
+input tokens on `openai/gpt-6-luna` and 179–193 on `grok/grok-4.7`, and all 34 live
+benchmark runs passed. Only those two models were measured.
 
 Do not instruct OpenAI to use a `StructuredOutput` or Claude Code tool: neither is
-provided on this route. The legacy schema descriptions contained that stale
-instruction; schema descriptions now explain the actual client handoff protocol.
-The discriminated union, required fields, argument encoding and user-schema refs
-are unchanged. Prompt wording improves guidance but does not guarantee model compliance.
+provided on this route.
 
 Delivery differs by provider (SON-532). OpenAI: `qgrid.dispatcher.ts` strictifies the composed
 envelope through `buildStrictOutputSchema` and passes it as the response format — constrained
