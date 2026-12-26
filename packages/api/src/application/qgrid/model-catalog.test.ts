@@ -16,7 +16,7 @@ describe("buildModelCatalog", () => {
       imageInput: true,
     });
     expect(text("openai/gpt-6.2-astra")?.pricing.longContext?.threshold).toBe(272_000);
-    expect(text("anthropic/claude-sonnet-5-5")).toMatchObject({ available: false, imageInput: false });
+    expect(text("anthropic/claude-sonnet-5-5")).toMatchObject({ available: false, imageInput: true });
     expect(text("anthropic/claude-sonnet-5-5")?.pricing.cacheWrite1h).toBeGreaterThan(0);
     expect(text("grok/grok-4.7")?.efforts).toEqual(["low", "medium", "high", "xhigh"]);
     expect(text("antigravity/gemini-helium")).toMatchObject({

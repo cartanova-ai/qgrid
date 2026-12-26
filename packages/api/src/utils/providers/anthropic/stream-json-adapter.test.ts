@@ -18,7 +18,61 @@ function userLineCount(lines: Array<ClaudeStreamJsonLine>): number {
   return lines.filter((l) => l.type === "user").length;
 }
 
+function lineText(line: ClaudeStreamJsonLine | undefined): string | undefined {
+  const block = line?.message.content[0];
+
+  return block?.type === "text" ? block.text : undefined;
+}
+
 describe("buildStreamJsonInput", () => {
+  it("이전 대화와 도구 결과의 이미지는 번호를 붙여 user 줄에 싣고 context 에는 base64 를 남기지 않는다", () => {
+    const png = { type: "base64", media_type: "image/png", data: "AA==" };
+    const lines = buildStreamJsonInput({
+      coldHistory: [
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_text", text: "봐 줘" },
+            { type: "input_image", image_url: "https://example.com/a.png" },
+          ],
+        },
+        { type: "function_call", call_id: "c1", name: "open_photo", arguments: "{}" },
+        {
+          type: "function_call_output",
+          call_id: "c1",
+          output: [
+            { type: "input_text", text: "사진" },
+            { type: "input_image", image_url: "data:image/png;base64,AA==" },
+          ],
+        },
+      ],
+      input: [
+        ...userText("앞"),
+        { type: "image", url: "data:image/png;base64,AA==" },
+        ...userText("뒤"),
+      ],
+    });
+
+    expect(lines.map((line) => line.message.content)).toEqual([
+      [
+        {
+          type: "text",
+          text: "Prior conversation context:\nUser: 봐 줘\n[image 1]\nTool call c1: open_photo({})\nTool result for call c1: 사진\n[image 2]",
+        },
+      ],
+      [
+        { type: "text", text: "[image 1]" },
+        { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
+        { type: "text", text: "[image 2]" },
+        { type: "image", source: png },
+        { type: "text", text: "앞" },
+        { type: "image", source: png },
+        { type: "text", text: "뒤" },
+      ],
+    ]);
+  });
+
   it("happy: 단일 user input → user 1줄", () => {
     const lines = buildStreamJsonInput({ input: userText("안녕") });
     expect(lines).toHaveLength(1);
@@ -47,8 +101,8 @@ describe("buildStreamJsonInput", () => {
     // 실행 가능한 user 줄은 정확히 1개 (과거 user 가 재실행되지 않음)
     expect(userLineCount(lines)).toBe(1);
     expect(lines[0]!.type).toBe("assistant");
-    expect(lines[0]!.message.content[0]!.text).toContain("User: 비밀번호는 PURPLE");
-    expect(lines[0]!.message.content[0]!.text).toContain("Assistant: 기억할게");
+    expect(lineText(lines[0])).toContain("User: 비밀번호는 PURPLE");
+    expect(lineText(lines[0])).toContain("Assistant: 기억할게");
     expect(lines[1]!).toEqual({
       type: "user",
       message: { role: "user", content: [{ type: "text", text: "비밀번호 뭐였지?" }] },
@@ -62,7 +116,7 @@ describe("buildStreamJsonInput", () => {
   });
 
   it("새 user 입력이 없으면 계속하라는 안내가 실행 user 줄이 된다", () => {
-    expect(buildStreamJsonInput({ input: [] }).at(-1)!.message.content[0]!.text).toMatch(/^Now continue/);
+    expect(lineText(buildStreamJsonInput({ input: [] }).at(-1))).toMatch(/^Now continue/);
   });
 
   it("tool history(KTD10): function_call/output 도 assistant context 로 평탄화, 실행 user 1줄만", () => {
@@ -78,7 +132,7 @@ describe("buildStreamJsonInput", () => {
     expect(lines).toHaveLength(2);
     expect(userLineCount(lines)).toBe(1); // tool output 이 user 로 재실행되지 않음 (P0-2)
     expect(lines[0]!.type).toBe("assistant");
-    const ctx = lines[0]!.message.content[0]!.text;
+    const ctx = lineText(lines[0]);
     expect(ctx).toMatch(/Tool call \S+: rollDice/);
     expect(ctx).toMatch(/Tool result for call \S+: 17/);
     // native tool_use / tool_result 블록이 없어야 함 (text 만)
@@ -94,7 +148,7 @@ describe("buildStreamJsonInput", () => {
     });
     expect(lines).toHaveLength(1);
     expect(lines[0]!.type).toBe("user");
-    expect(lines[0]!.message.content[0]!.text).toBe("단발");
+    expect(lineText(lines[0])).toBe("단발");
   });
 
   it("edge: assistant 만 연속인 history → assistant context 1줄 + user 1줄", () => {
@@ -106,8 +160,8 @@ describe("buildStreamJsonInput", () => {
     expect(lines).toHaveLength(2);
     expect(userLineCount(lines)).toBe(1);
     expect(lines[0]!.type).toBe("assistant");
-    expect(lines[0]!.message.content[0]!.text).toContain("a1");
-    expect(lines[0]!.message.content[0]!.text).toContain("a2");
+    expect(lineText(lines[0])).toContain("a1");
+    expect(lineText(lines[0])).toContain("a2");
   });
 
   it("불변식: cold 경로에서도 실행 user 줄은 절대 1개 초과 금지", () => {
@@ -119,7 +173,7 @@ describe("buildStreamJsonInput", () => {
     ];
     const lines = buildStreamJsonInput({ coldHistory, input: userText("final") });
     expect(userLineCount(lines)).toBe(1);
-    expect(lines[lines.length - 1]!.message.content[0]!.text).toBe("final");
+    expect(lineText(lines.at(-1))).toBe("final");
   });
 });
 
