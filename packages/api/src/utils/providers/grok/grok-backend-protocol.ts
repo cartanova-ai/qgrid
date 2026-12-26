@@ -23,7 +23,7 @@ export type GrokInputContentPart =
 export type GrokInputItem =
   | { type: "message"; role: "user" | "assistant"; content: string | GrokInputContentPart[] }
   | { type: "function_call"; call_id: string; name: string; arguments: string; id?: string }
-  | { type: "function_call_output"; call_id: string; output: string }
+  | { type: "function_call_output"; call_id: string; output: string | GrokInputContentPart[] }
   | {
       type: "reasoning";
       id?: string;

@@ -17,8 +17,7 @@ export function buildAgyUserMessage(opts: {
 }): string {
   const current = userInputToText(opts.input);
 
-  const flattened =
-    opts.coldHistory && opts.coldHistory.length > 0 ? flattenColdHistory(opts.coldHistory) : "";
+  const { text: flattened } = flattenColdHistory(opts.coldHistory ?? []);
 
   if (!flattened) return current;
 
@@ -36,7 +35,7 @@ export function buildAgyResumeMessage(opts: {
     (item) => !isJsonObject(item) || item.type !== "function_call_output",
   );
 
-  return [flattenColdHistory(history.slice(lastSeen + 1)), userInputToText(opts.input)]
-    .filter(Boolean)
-    .join("\n\n");
+  const { text: newResults } = flattenColdHistory(history.slice(lastSeen + 1));
+
+  return [newResults, userInputToText(opts.input)].filter(Boolean).join("\n\n");
 }
