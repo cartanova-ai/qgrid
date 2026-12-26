@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bytesToBase64, extractPromptAndHistory, parseSSE } from "./utils";
+import { bytesToBase64, extractPromptAndHistory, imageUrl, parseSSE } from "./utils";
 
 it.each(["done", "error", "eof"])("releases the SSE reader after %s", async (terminal) => {
   const cancel = vi.fn();
@@ -64,7 +64,7 @@ describe("language-model conversation history", () => {
 
   it("keeps assistant images dropped even when user images are included", () => {
     const result = extractPromptAndHistory(structuredClone(messages) as never, {
-      includeImages: true,
+      toImageUrl: imageUrl,
     });
     expect(result.droppedImageCount).toBe(1);
     expect(result.imageUrls).toEqual([]);

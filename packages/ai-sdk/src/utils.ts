@@ -284,6 +284,8 @@ type MessagePart = Extract<
   { role: "user" | "assistant" }
 >["content"][number];
 
+type ToImageUrl = (part: LanguageModelV3FilePart) => string | undefined;
+
 interface PromptParts {
   text: string;
   parts: ResponsesUserPart[];
@@ -292,19 +294,20 @@ interface PromptParts {
 }
 
 // Prompt helpers
-// User image parts are forwarded only with includeImages; assistant images are always dropped.
+// User images are forwarded as the URL that toImageUrl returns and dropped without one;
+// assistant images are always dropped.
 export function extractPromptAndHistory(
   messages: LanguageModelV3Message[],
-  options: { includeImages?: boolean } = {},
+  options: { toImageUrl?: ToImageUrl } = {},
 ): ExtractPromptAndHistoryResult {
-  const includeImages = options.includeImages ?? false;
+  const toImageUrl = options.toImageUrl ?? (() => undefined);
   const imageUrls: string[] = [];
   let droppedImageCount = 0;
   let system: string | undefined;
   const nonSystem: LanguageModelV3Message[] = [];
 
   const extractUser = (content: UserContent) => {
-    const extracted = extractPromptParts(content, includeImages);
+    const extracted = extractPromptParts(content, toImageUrl);
     imageUrls.push(...extracted.imageUrls);
     droppedImageCount += extracted.droppedImageCount;
 
@@ -398,7 +401,7 @@ export function extractPromptAndHistory(
   return result;
 }
 
-function extractPromptParts(content: UserContent, includeImages: boolean): PromptParts {
+function extractPromptParts(content: UserContent, toImageUrl: ToImageUrl): PromptParts {
   const parts: ResponsesUserPart[] = [];
   const texts: string[] = [];
   const imageUrls: string[] = [];
@@ -409,7 +412,7 @@ function extractPromptParts(content: UserContent, includeImages: boolean): Promp
       parts.push({ type: "input_text", text: part.text });
       texts.push(part.text);
     } else if (isImagePart(part)) {
-      const url = includeImages ? imageUrl(part) : undefined;
+      const url = toImageUrl(part);
 
       if (url) {
         parts.push({ type: "input_image", image_url: url });
@@ -438,7 +441,7 @@ function isImagePart(part: MessagePart): part is LanguageModelV3FilePart {
 }
 
 // AI SDK image file part → URL the Responses API accepts (data:/http(s):), else undefined.
-function imageUrl(part: LanguageModelV3FilePart): string | undefined {
+export function imageUrl(part: LanguageModelV3FilePart): string | undefined {
   const mediaType = part.mediaType === "image/*" ? "image/png" : part.mediaType;
   const { data } = part;
 
