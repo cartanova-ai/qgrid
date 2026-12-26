@@ -42,7 +42,7 @@ import {
   isSpawnMissingError,
   missingCliError,
 } from "./agy-cli";
-import { buildAgyUserMessage } from "./agy-input";
+import { buildAgyResumeMessage, buildAgyUserMessage } from "./agy-input";
 import { AGY_QUOTA_EXHAUSTED_RE, toAgyUsageBreakdown } from "./agy-result";
 import {
   checkResume,
@@ -825,9 +825,8 @@ async function promptSession(
     ttftTracker.markStart();
     let result: JsonObject;
 
-    const prompt = resumed
-      ? userInputToText(req.input)
-      : buildAgyUserMessage({ coldHistory: req.coldHistory, input: req.input });
+    const buildMessage = resumed ? buildAgyResumeMessage : buildAgyUserMessage;
+    const prompt = buildMessage({ coldHistory: req.coldHistory, input: req.input });
 
     const promptRequest = connection.request(
       "session/prompt",

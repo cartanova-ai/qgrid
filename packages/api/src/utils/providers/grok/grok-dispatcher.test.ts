@@ -557,6 +557,13 @@ describe("GrokDispatcher selection", () => {
     expect(built.turnIdx).toBe(3);
     expect(built.body.input).toHaveLength(6);
 
+    const toolTurn = [
+      { type: "function_call", call_id: "c1", name: "fn", arguments: "{}" },
+      { type: "function_call_output", call_id: "c1", output: "ok" },
+    ];
+    const resumed = h.dispatcher.buildChatBody(request({ coldHistory: toolTurn, coldInput: [] }));
+    expect(resumed.body.input?.at(-1)).toMatchObject({ type: "function_call_output" });
+
     expect(() =>
       h.dispatcher.buildChatBody(request({ coldHistory: [{ type: "unknown_kind" }] })),
     ).toThrow(GrokInvalidRequestError);

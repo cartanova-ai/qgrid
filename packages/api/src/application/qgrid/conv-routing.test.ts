@@ -17,7 +17,7 @@ describe("decideConvRouting", () => {
     expect(decision.coldInput).toEqual([{ type: "text", text: "first turn", text_elements: [] }]);
   });
 
-  it("tool result follow-up cold fallback 도 continuation 을 실행 input 으로 담는다", () => {
+  it("history 에 있는 tool 결과는 실행 input 에 다시 담지 않는다", () => {
     const decision = decideConvRouting(
       input({
         prompt: "",
@@ -45,12 +45,28 @@ describe("decideConvRouting", () => {
     );
 
     expect(decision.coldHistory).toHaveLength(2);
-    expect(decision.coldInput).toEqual([
-      {
-        type: "text",
-        text: "Tool result for call call_1 (getWeather): 22C and clear\n\nNow continue answering the user's request using these results.",
-        text_elements: [],
-      },
+    expect(decision.coldInput).toEqual([]);
+  });
+
+  it.each([undefined, "openai"] as const)("tool 결과 뒤 user 글을 보내고, history 에 없는 결과만 붙인다 (%s)", (directProvider) => {
+    const answered = JSON.stringify([
+      { type: "function_call", name: "getWeather", arguments: "{}", call_id: "call_1" },
+      { type: "function_call_output", call_id: "call_1", output: "22C" },
+    ]);
+
+    const decide = (history?: string, prompt = "") =>
+      decideConvRouting(
+        input({ prompt, history, toolResults: [{ toolCallId: "call_1", output: "22C" }] }),
+        { directProvider },
+      ).coldInput;
+
+    expect(decide(answered)).toEqual([]);
+    expect(decide(answered, "stop after this")).toEqual([
+      { type: "text", text: "stop after this", text_elements: [] },
+    ]);
+    expect(decide(undefined, "stop after this")).toEqual([
+      { type: "text", text: "Tool result for call call_1: 22C", text_elements: [] },
+      { type: "text", text: "stop after this", text_elements: [] },
     ]);
   });
 

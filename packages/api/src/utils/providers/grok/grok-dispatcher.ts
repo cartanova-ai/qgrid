@@ -1908,7 +1908,7 @@ export class GrokDispatcher implements GrokProviderDispatcher, MediaDispatcher, 
     const body = buildGrokResponsesRequest({
       model: model.id,
       systemPrompt: req.systemPrompt,
-      history: [...history, userMessage(req)],
+      history: req.coldInput.length === 0 ? history : [...history, userMessage(req)],
       promptCacheKey: convId,
       effort,
       outputSchema: req.outputSchema === undefined ? undefined : { schema: req.outputSchema },
