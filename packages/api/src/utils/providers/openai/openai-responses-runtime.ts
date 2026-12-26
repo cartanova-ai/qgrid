@@ -103,6 +103,8 @@ function activeSignal(signal?: AbortSignal, timeoutMs?: number): AbortSignal {
 function inputItems(req: GenerateRequest): JsonValue[] {
   const history = req.coldHistory ?? [];
 
+  if (req.coldInput.length === 0) return history;
+
   const content: OpenAIResponseItem[] = req.coldInput.map((input) => {
     if (input.type === "text") return { type: "input_text", text: input.text };
 

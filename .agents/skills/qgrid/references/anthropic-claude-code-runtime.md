@@ -171,7 +171,7 @@ qgrid sends Claude stdin as JSONL with `--input-format stream-json`.
 
 - Current input is the only executable user line.
 - Prior conversation history is flattened into a single assistant context line prefixed with `Prior conversation context:`.
-- Function calls and function outputs from AI SDK history are flattened into text.
+- Function calls and function outputs from AI SDK history are flattened into text, matched by call id. The current input does not repeat them.
 - Each JSONL line is decorated with `session_id`, `uuid`, and `parent_tool_use_id: null`.
 
 This is not equivalent to persistent Claude session reuse. It is full-history replay through a fresh process.
