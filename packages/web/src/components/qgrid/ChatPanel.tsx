@@ -378,7 +378,8 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const provider = model.split("/")[0];
-  const supportsImages = provider === "openai" || provider === "grok";
+  const generatesImages = provider === "openai" || provider === "grok";
+  const supportsImages = generatesImages || provider === "anthropic";
 
   const { data: tokensData } = TokenService.useTokens("A", TOKENS_LIST_PARAMS, { enabled: open });
 
@@ -543,7 +544,7 @@ export default function ChatPanel({ open, onClose }: { open: boolean; onClose: (
 
       if (threadCoordRef.current) args.runContext = { threadCoord: threadCoordRef.current };
 
-      if (supportsImages) {
+      if (generatesImages) {
         const result: QueryOutput = await serviceFetch({
           method: "POST",
           url: "/api/qgrid/query",

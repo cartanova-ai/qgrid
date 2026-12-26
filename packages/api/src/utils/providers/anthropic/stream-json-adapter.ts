@@ -5,7 +5,8 @@
  * Output: Claude JSONL stdout -> qgrid deltas + final result metadata.
  *
  * Previous conversation items are flattened into one assistant context line.
- * The only executable user line is the current input.
+ * The only executable user line is the current input. Images of earlier items ride in that line too,
+ * labelled `[image N]` as the context text refers to them.
  */
 
 import { z } from "zod";
@@ -26,12 +27,19 @@ import { stripFences } from "./fence-strip";
 
 // ── 입력 어댑터 ────────────────────────────────────────────────────
 
+type ClaudeContentBlock =
+  | { type: "text"; text: string }
+  | {
+      type: "image";
+      source: { type: "base64"; media_type: string; data: string } | { type: "url"; url: string };
+    };
+
 // Claude stream-json 입력 한 줄(JSONL). Envelope fields are added in claude-session.
 export interface ClaudeStreamJsonLine {
   type: "user" | "assistant";
   message: {
     role: "user" | "assistant";
-    content: Array<{ type: "text"; text: string }>;
+    content: Array<ClaudeContentBlock>;
   };
 }
 
@@ -44,39 +52,62 @@ export function userInputToText(input: Array<UserInput>): string {
   return input.flatMap((i) => (i.type === "text" ? [i.text] : [])).join("\n");
 }
 
-function textBlock(text: string): Array<{ type: "text"; text: string }> {
+function textBlock(text: string): Array<ClaudeContentBlock> {
   return [{ type: "text", text }];
+}
+
+function imageBlock(url: string): ClaudeContentBlock {
+  const [, mediaType, data] = /^data:([^;,]+);base64,(.*)$/s.exec(url) ?? [];
+
+  if (mediaType === undefined || data === undefined) {
+    return { type: "image", source: { type: "url", url } };
+  }
+
+  return { type: "image", source: { type: "base64", media_type: mediaType, data } };
+}
+
+function userInputBlocks(input: Array<UserInput>): Array<ClaudeContentBlock> {
+  if (!input.some((part) => part.type === "image")) return textBlock(userInputToText(input));
+
+  return input.flatMap((part) => {
+    if (part.type === "image") return [imageBlock(part.url)];
+
+    return part.type === "text" ? textBlock(part.text) : [];
+  });
 }
 
 // OpenAI Responses item(coldHistory item) 최소 shape.
 // extractPromptAndHistory(ai-sdk/utils.ts) 가 만드는 형식:
-//   { type:"message", role:"user", content:[{type:"input_text", text}] }
+//   { type:"message", role:"user", content:[{type:"input_text", text}, {type:"input_image", image_url}] }
 //   { type:"message", role:"assistant", content:[{type:"output_text", text}] }
 //   { type:"function_call", name, arguments, call_id }
-//   { type:"function_call_output", call_id, output }
+//   { type:"function_call_output", call_id, output } (output 은 문자열이거나 user content 와 같은 배열)
 type ResponseItem = JsonObject;
 
 function asObject(v: JsonValue | undefined): ResponseItem | null {
   return isJsonObject(v) ? v : null;
 }
 
-function responseItemText(item: ResponseItem): string {
-  const content = item.content;
-
-  if (!Array.isArray(content)) return "";
-
-  return content
-    .map((c) => {
-      const obj = asObject(c);
-
-      return (obj && jsonString(obj.text)) ?? "";
-    })
-    .filter(Boolean)
-    .join("\n");
-}
-
-export function flattenColdHistory(coldHistory: Array<JsonValue>): string {
+// 평탄화한 text 와, 그 안에서 `[image N]` 으로 가리키는 N 번째 이미지 URL.
+export function flattenColdHistory(coldHistory: Array<JsonValue>) {
   const parts: Array<string> = [];
+  const images: Array<string> = [];
+
+  const contentText = (content: JsonValue | undefined): string => {
+    if (!Array.isArray(content)) return "";
+
+    return content
+      .map((c) => {
+        const obj = asObject(c);
+        const imageUrl = obj?.type === "input_image" ? jsonString(obj.image_url) : undefined;
+
+        if (imageUrl) return `[image ${images.push(imageUrl)}]`;
+
+        return (obj && jsonString(obj.text)) ?? "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  };
 
   for (const raw of coldHistory) {
     const item = asObject(raw);
@@ -84,9 +115,9 @@ export function flattenColdHistory(coldHistory: Array<JsonValue>): string {
     if (!item) continue;
 
     if (item.type === "message" && item.role === "assistant") {
-      parts.push(`Assistant: ${responseItemText(item)}`);
+      parts.push(`Assistant: ${contentText(item.content)}`);
     } else if (item.type === "message" && item.role === "user") {
-      parts.push(`User: ${responseItemText(item)}`);
+      parts.push(`User: ${contentText(item.content)}`);
     } else if (item.type === "function_call") {
       const callId = jsonString(item.call_id) ?? "";
       const name = jsonString(item.name) ?? "";
@@ -95,13 +126,16 @@ export function flattenColdHistory(coldHistory: Array<JsonValue>): string {
       parts.push(`Tool call ${callId}: ${name}(${args})`);
     } else if (item.type === "function_call_output") {
       const callId = jsonString(item.call_id) ?? "";
-      const output = jsonString(item.output) ?? JSON.stringify(item.output ?? "");
+
+      const output = Array.isArray(item.output)
+        ? contentText(item.output)
+        : (jsonString(item.output) ?? JSON.stringify(item.output ?? ""));
 
       parts.push(`Tool result for call ${callId}: ${output}`);
     }
   }
 
-  return parts.join("\n");
+  return { text: parts.join("\n"), images };
 }
 
 export function buildStreamJsonInput(opts: {
@@ -109,24 +143,26 @@ export function buildStreamJsonInput(opts: {
   input: Array<UserInput>;
 }): Array<ClaudeStreamJsonLine> {
   const lines: Array<ClaudeStreamJsonLine> = [];
+  const { text, images } = flattenColdHistory(opts.coldHistory ?? []);
 
-  if (opts.coldHistory && opts.coldHistory.length > 0) {
-    const flattened = flattenColdHistory(opts.coldHistory);
-
-    if (flattened) {
-      lines.push({
-        type: "assistant",
-        message: {
-          role: "assistant",
-          content: textBlock(`Prior conversation context:\n${flattened}`),
-        },
-      });
-    }
+  if (text) {
+    lines.push({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: textBlock(`Prior conversation context:\n${text}`),
+      },
+    });
   }
+
+  const historyImages = images.flatMap((url, index) => [
+    ...textBlock(`[image ${index + 1}]`),
+    imageBlock(url),
+  ]);
 
   lines.push({
     type: "user",
-    message: { role: "user", content: textBlock(userInputToText(opts.input)) },
+    message: { role: "user", content: [...historyImages, ...userInputBlocks(opts.input)] },
   });
 
   return lines;
