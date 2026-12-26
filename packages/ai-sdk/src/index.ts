@@ -59,6 +59,7 @@ import {
   bytesToBase64,
   extractPromptAndHistory,
   extractToolResultsFromHistory,
+  imageUrl,
   parseSSE,
   type PromptHistoryItem,
   type QgridToolDefinition,
@@ -124,26 +125,6 @@ function grokImageUrl(part: LanguageModelV3FilePart): string | undefined {
   return `data:${mediaType};base64,${data}`;
 }
 
-type GrokUserPart = { type: "text"; text: string } | { type: "image"; url: string };
-
-type UserMessage = Extract<LanguageModelV3Message, { role: "user" }>;
-
-function grokUserParts(content: UserMessage["content"]): GrokUserPart[] {
-  const parts: GrokUserPart[] = [];
-
-  for (const part of content) {
-    if (part.type === "text") {
-      parts.push({ type: "text", text: part.text });
-    } else if (part.type === "file") {
-      const url = grokImageUrl(part);
-
-      if (url !== undefined) parts.push({ type: "image", url });
-    }
-  }
-
-  return parts;
-}
-
 type PreparedPrompt = {
   prompt: string;
   system: string | undefined;
@@ -152,97 +133,22 @@ type PreparedPrompt = {
   droppedImageCount: number;
 };
 
-// Grok keeps user image parts: the current turn's images travel in `input`, earlier user turns
-// carry Responses-style `input_image` parts in history. openai/ keeps them through the shared
-// extractor; other providers drop images with a warning.
+// The current turn's images travel in `input`; those of earlier user turns are `input_image` parts
+// in history. Other providers drop images with a warning.
+function imageUrlForModel(modelId: string) {
+  if (isGrokModel(modelId)) return grokImageUrl;
+
+  return modelId.startsWith("openai/") ? imageUrl : undefined;
+}
+
 function preparePrompt(modelId: string, messages: LanguageModelV3Message[]): PreparedPrompt {
-  if (!isGrokModel(modelId)) {
-    const { imageUrls, ...prepared } = extractPromptAndHistory(messages, {
-      includeImages: modelId.startsWith("openai/"),
-    });
-
-    assertImageInputFitsJsonTransport(imageUrls);
-
-    return prepared;
-  }
-
-  const extracted = extractPromptAndHistory(messages);
-
-  const userMessages = messages.filter(
-    (message): message is UserMessage => message.role === "user",
-  );
-
-  const nonSystem = messages.filter((message) => message.role !== "system");
-  const lastMessage = nonSystem.at(-1);
-  const promptMessage = lastMessage?.role === "user" ? lastMessage : undefined;
-  const historyUserMessages = promptMessage ? userMessages.slice(0, -1) : userMessages;
-
-  let keptImageCount = 0;
-  const imageUrls: string[] = [];
-
-  const countImages = (parts: GrokUserPart[]) => {
-    for (const part of parts) {
-      if (part.type === "image") {
-        keptImageCount++;
-        imageUrls.push(part.url);
-      }
-    }
-  };
-
-  let historyUserIndex = 0;
-
-  const history = extracted.history.map((item): PromptHistoryItem => {
-    if (!isUserHistoryMessage(item)) return item;
-    const source = historyUserMessages[historyUserIndex++];
-
-    if (!source) return item;
-    const parts = grokUserParts(source.content);
-
-    if (!parts.some((part) => part.type === "image")) return item;
-    countImages(parts);
-
-    return {
-      type: "message",
-      role: "user",
-      content: parts.map((part) =>
-        part.type === "text"
-          ? { type: "input_text", text: part.text }
-          : { type: "input_image", image_url: part.url },
-      ),
-    };
+  const { imageUrls, ...prepared } = extractPromptAndHistory(messages, {
+    toImageUrl: imageUrlForModel(modelId),
   });
-
-  let input: QgridInputPart[] | undefined;
-
-  if (promptMessage) {
-    const parts = grokUserParts(promptMessage.content);
-
-    if (parts.some((part) => part.type === "image")) {
-      countImages(parts);
-      input = parts.map((part) =>
-        part.type === "text"
-          ? { type: "text", text: part.text, text_elements: [] }
-          : { type: "image", url: part.url },
-      );
-    }
-  }
 
   assertImageInputFitsJsonTransport(imageUrls);
 
-  const prepared: PreparedPrompt = {
-    prompt: extracted.prompt,
-    system: extracted.system,
-    history,
-    droppedImageCount: extracted.droppedImageCount - keptImageCount,
-  };
-
-  if (input) prepared.input = input;
-
   return prepared;
-}
-
-function isUserHistoryMessage(item: PromptHistoryItem): boolean {
-  return item.type === "message" && item.role === "user";
 }
 
 type ResolvedXaiOptions = {
