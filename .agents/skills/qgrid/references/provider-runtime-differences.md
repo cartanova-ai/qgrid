@@ -25,6 +25,7 @@ Use this reference when comparing OpenAI, Anthropic, Grok, and Antigravity behav
 | Cost source | qgrid model price fallback | Prefer Claude Code `total_cost_usd`, else qgrid fallback | Provider ticks are authoritative; catalog-seeded fallback when ticks are absent |
 | Settings isolation | Per-token credentials in memory | Shared project cwd plus per-token `CLAUDE_CONFIG_DIR` | Per-token OAuth credentials and stable ids in memory |
 | Streaming close | `AbortSignal` cancels selection or active transport | Abort kills the fresh child process | `AbortSignal` cancels selection or active SSE; success requires `response.completed` |
+| Image input | User and tool-result images as `input_image` | Image blocks in the stdin user line; images of earlier turns are labelled `[image N]` | User and tool-result images as `input_image` (`https:`/`data:` only) |
 | Media/voice | Standalone Codex Images, realtime STT/TTS, GPT-Live conversations, and native Decisions | Explicitly unsupported | Image generation/editing, async video URL jobs, STT, and TTS on `api.x.ai` |
 
 ## Antigravity via agy
@@ -51,7 +52,7 @@ ways. Details live in
 | Cost source | qgrid price table (public Gemini API prices), `pricing_table` |
 | Settings | `agy acp` has no `--settings`, so the account HOME's `~/.gemini/antigravity-cli/settings.json` gate is the only defense: `useG1Credits: true` or `toolPermission ≠ request-review` fails registration and generation for that account closed; `permissions.allow` warns |
 | Cancellation | Abort/timeout sends `session/cancel`; the process stays up for other sessions |
-| Image input/output | Text only; the SDK drops user images with a warning and image generation is rejected |
+| Image input/output | Text only; the SDK drops user and tool-result images with a warning and image generation is rejected |
 
 ## Routing contract
 
