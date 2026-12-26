@@ -64,7 +64,7 @@ function textModel(id: string, available: boolean): CatalogTextModel {
     },
     efforts: efforts(id),
     // agy -p 경로는 텍스트 입력만 받는다.
-    imageInput: providerOf(id) !== "anthropic" && providerOf(id) !== "antigravity",
+    imageInput: providerOf(id) !== "antigravity",
   };
 }
 

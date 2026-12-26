@@ -118,7 +118,7 @@ export function decideConvRouting(
 
   return {
     // direct provider는 history의 function_call_output을 그대로 읽는다. 같은 결과를 user 글로 또 붙이면
-    // 두 번 과금되고, 다음 turn의 history에는 그 글이 없어 prompt cache prefix가 거기서 끊긴다.
+    // 두 번 과금된다.
     // cold-spawn provider는 user 줄만 실행하므로 결과를 user 글로 담는다.
     coldInput: buildDeltaInput(
       input,
