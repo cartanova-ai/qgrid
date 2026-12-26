@@ -1537,9 +1537,32 @@ describe("qgrid AI SDK provider", () => {
       expect(result.warnings).toEqual([]);
     });
 
-    it("drops images for anthropic models with an unsupported warning", async () => {
+    it("sends user images to anthropic models as input and history input_image", async () => {
       const { serverUrl } = await serveStubbedFetch();
-      const result = await qgrid("anthropic/claude-haiku-4-5", { serverUrl }).doGenerate({
+      const result = await qgrid("anthropic/claude-haiku-5-5", { serverUrl }).doGenerate({
+        prompt,
+      } as never);
+
+      expect(JSON.stringify(queryBody.args.input)).toContain('"type":"image"');
+      expect(JSON.stringify(queryBody.args.history)).toContain("input_image");
+      expect(result.warnings).toEqual([]);
+    });
+
+    it("keeps a conversation going with images beyond the 9M image-edit limit", async () => {
+      const { serverUrl } = await serveStubbedFetch();
+      const photo = { type: "file", mediaType: "image/jpeg", data: "A".repeat(9_500_000) };
+      const send = (images: unknown[]) =>
+        qgrid("anthropic/claude-haiku-5-5", { serverUrl }).doGenerate({
+          prompt: [{ role: "user", content: images }],
+        } as never);
+
+      await expect(send([photo])).resolves.toMatchObject({ warnings: [] });
+      await expect(send([photo, photo, photo])).rejects.toThrow("too large for JSON transport");
+    });
+
+    it("drops images for antigravity models with an unsupported warning", async () => {
+      const { serverUrl } = await serveStubbedFetch();
+      const result = await qgrid("antigravity/gemini-helium", { serverUrl }).doGenerate({
         prompt,
       } as never);
 
@@ -2005,10 +2028,10 @@ describe("qgrid Grok language model", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("still drops image parts for anthropic models with a warning", async () => {
-    const calls = stubQuery([grokOutput({ model: "claude-opus-4-8", providerMetadata: undefined })]);
+  it("still drops image parts for antigravity models with a warning", async () => {
+    const calls = stubQuery([grokOutput({ model: "gemini-helium", providerMetadata: undefined })]);
     const { serverUrl } = await serveStubbedFetch();
-    const result = await qgrid("anthropic/claude-opus-4-8", { serverUrl }).doGenerate({
+    const result = await qgrid("antigravity/gemini-helium", { serverUrl }).doGenerate({
       prompt: [
         {
           role: "user",

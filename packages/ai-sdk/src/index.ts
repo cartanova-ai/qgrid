@@ -25,7 +25,7 @@ import {
   qgridFetch,
   type QgridRequestInit,
 } from "./http-transport";
-import { createQgridImage } from "./image-model";
+import { createQgridImage, QGRID_MAX_INLINE_MEDIA_BYTES } from "./image-model";
 import {
   queryOutputSchema,
   type QgridSupportedModel,
@@ -81,6 +81,9 @@ const threadCoordStore = new Map<string, { coord: QgridThreadCoord; expiresAt: n
 const CACHE_AFFINITY_NAMESPACE = "qgrid-cache-affinity-v1";
 const MAX_THREAD_COORDS = 1_000;
 const MAX_CLIENT_RUNS = 1_000;
+
+// base64 of the media bytes that fit the server's request body limit.
+const MAX_PROMPT_IMAGE_DATA_URL_CHARS = Math.floor((QGRID_MAX_INLINE_MEDIA_BYTES * 4) / 3);
 const CLIENT_RUN_TTL_MS = 30 * 60 * 1000;
 
 function isGrokModel(modelId: string): boolean {
@@ -133,12 +136,12 @@ type PreparedPrompt = {
   droppedImageCount: number;
 };
 
-// The current turn's images travel in `input`; those of earlier user turns are `input_image` parts
-// in history. Other providers drop images with a warning.
+// The current turn's images travel in `input`; those of earlier user turns and tool results are
+// `input_image` parts in history. antigravity/ takes text only and drops images with a warning.
 function imageUrlForModel(modelId: string) {
   if (isGrokModel(modelId)) return grokImageUrl;
 
-  return modelId.startsWith("openai/") ? imageUrl : undefined;
+  return modelId.startsWith("openai/") || modelId.startsWith("anthropic/") ? imageUrl : undefined;
 }
 
 function preparePrompt(modelId: string, messages: LanguageModelV3Message[]): PreparedPrompt {
@@ -146,7 +149,7 @@ function preparePrompt(modelId: string, messages: LanguageModelV3Message[]): Pre
     toImageUrl: imageUrlForModel(modelId),
   });
 
-  assertImageInputFitsJsonTransport(imageUrls);
+  assertImageInputFitsJsonTransport(imageUrls, MAX_PROMPT_IMAGE_DATA_URL_CHARS);
 
   return prepared;
 }
@@ -317,7 +320,7 @@ function providerWarnings(
     warnings.push({
       type: "unsupported",
       feature: "image input",
-      details: `${droppedImageCount} image part(s) were ignored. Only user-message images on openai/ and grok/ models are sent; for image generation or editing, use generateImage with qgrid.image().`,
+      details: `${droppedImageCount} image part(s) were ignored. Only user-message and tool-result images on openai/, anthropic/ and grok/ models are sent; for image generation or editing, use generateImage with qgrid.image().`,
     });
   }
 
