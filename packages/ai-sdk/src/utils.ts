@@ -120,6 +120,50 @@ export function toQgridTool(tool: LanguageModelV3FunctionTool): QgridToolDefinit
   };
 }
 
+type ToolResultOutput = Extract<
+  Extract<LanguageModelV3Message, { role: "tool" }>["content"][number],
+  { type: "tool-result" }
+>["output"];
+
+type ToolContentPart = Extract<ToolResultOutput, { type: "content" }>["value"][number];
+
+function toolContentImagePart(part: ToolContentPart): LanguageModelV3FilePart | undefined {
+  if (part.type === "image-url") return { type: "file", data: part.url, mediaType: "image/*" };
+
+  if (part.type !== "image-data" && part.type !== "file-data") return undefined;
+
+  const file: LanguageModelV3FilePart = {
+    type: "file",
+    data: part.data,
+    mediaType: part.mediaType,
+  };
+
+  return isImagePart(file) ? file : undefined;
+}
+
+function toolOutputImageParts(output: ToolResultOutput): LanguageModelV3FilePart[] {
+  if (output.type !== "content") return [];
+
+  return output.value.flatMap((part) => toolContentImagePart(part) ?? []);
+}
+
+/** Tool output as text. Images become "[image]": their base64 is unreadable to a model as text. */
+function toolOutputText(output: ToolResultOutput): string {
+  if (!("value" in output)) return JSON.stringify(output);
+
+  if (output.type !== "content" || toolOutputImageParts(output).length === 0) {
+    return toolPayloadText.parse(output.value);
+  }
+
+  return output.value
+    .map((part) => {
+      if (part.type === "text") return part.text;
+
+      return toolContentImagePart(part) ? "[image]" : toolPayloadText.parse(part);
+    })
+    .join("\n");
+}
+
 type ToolCallWithResult = {
   callId: string;
   toolName: string;
@@ -147,12 +191,8 @@ export function extractToolResultsFromHistory(
       for (const part of msg.content) {
         if ("type" in part && part.type === "tool-result") {
           const id = "toolCallId" in part ? part.toolCallId : "";
-          const output = part.output;
 
-          const text =
-            "value" in output ? toolPayloadText.parse(output.value) : JSON.stringify(output);
-
-          results.set(id, text);
+          results.set(id, toolOutputText(part.output));
         }
       }
     }
@@ -265,7 +305,7 @@ export type PromptHistoryItem =
     }
   | { type: "message"; role: "assistant"; content: Array<{ type: "output_text"; text: string }> }
   | { type: "function_call"; name: string; arguments: string; call_id: string }
-  | { type: "function_call_output"; call_id: string; output: string };
+  | { type: "function_call_output"; call_id: string; output: string | ResponsesUserPart[] };
 
 type ExtractPromptAndHistoryResult = {
   prompt: string;
@@ -284,6 +324,8 @@ type MessagePart = Extract<
   { role: "user" | "assistant" }
 >["content"][number];
 
+type ToImageUrl = (part: LanguageModelV3FilePart) => string | undefined;
+
 interface PromptParts {
   text: string;
   parts: ResponsesUserPart[];
@@ -292,19 +334,20 @@ interface PromptParts {
 }
 
 // Prompt helpers
-// User image parts are forwarded only with includeImages; assistant images are always dropped.
+// User and tool-result images are forwarded as the URL that toImageUrl returns and dropped without one;
+// assistant images are always dropped.
 export function extractPromptAndHistory(
   messages: LanguageModelV3Message[],
-  options: { includeImages?: boolean } = {},
+  options: { toImageUrl?: ToImageUrl } = {},
 ): ExtractPromptAndHistoryResult {
-  const includeImages = options.includeImages ?? false;
+  const toImageUrl = options.toImageUrl ?? (() => undefined);
   const imageUrls: string[] = [];
   let droppedImageCount = 0;
   let system: string | undefined;
   const nonSystem: LanguageModelV3Message[] = [];
 
   const extractUser = (content: UserContent) => {
-    const extracted = extractPromptParts(content, includeImages);
+    const extracted = extractPromptParts(content, toImageUrl);
     imageUrls.push(...extracted.imageUrls);
     droppedImageCount += extracted.droppedImageCount;
 
@@ -370,15 +413,21 @@ export function extractPromptAndHistory(
     } else if (msg.role === "tool") {
       for (const part of msg.content) {
         if ("toolName" in part && part.type === "tool-result") {
-          const output = part.output;
-
-          const text =
-            "value" in output ? toolPayloadText.parse(output.value) : JSON.stringify(output);
+          const images = toolOutputImageParts(part.output);
+          const urls = images.flatMap((image) => toImageUrl(image) ?? []);
+          imageUrls.push(...urls);
+          droppedImageCount += images.length - urls.length;
 
           history.push({
             type: "function_call_output",
             call_id: ("toolCallId" in part ? part.toolCallId : "") ?? "",
-            output: text,
+            output:
+              urls.length > 0
+                ? [
+                    { type: "input_text", text: toolOutputText(part.output) },
+                    ...urls.map((url) => ({ type: "input_image" as const, image_url: url })),
+                  ]
+                : toolOutputText(part.output),
           });
         }
       }
@@ -398,7 +447,7 @@ export function extractPromptAndHistory(
   return result;
 }
 
-function extractPromptParts(content: UserContent, includeImages: boolean): PromptParts {
+function extractPromptParts(content: UserContent, toImageUrl: ToImageUrl): PromptParts {
   const parts: ResponsesUserPart[] = [];
   const texts: string[] = [];
   const imageUrls: string[] = [];
@@ -409,7 +458,7 @@ function extractPromptParts(content: UserContent, includeImages: boolean): Promp
       parts.push({ type: "input_text", text: part.text });
       texts.push(part.text);
     } else if (isImagePart(part)) {
-      const url = includeImages ? imageUrl(part) : undefined;
+      const url = toImageUrl(part);
 
       if (url) {
         parts.push({ type: "input_image", image_url: url });
@@ -438,7 +487,7 @@ function isImagePart(part: MessagePart): part is LanguageModelV3FilePart {
 }
 
 // AI SDK image file part → URL the Responses API accepts (data:/http(s):), else undefined.
-function imageUrl(part: LanguageModelV3FilePart): string | undefined {
+export function imageUrl(part: LanguageModelV3FilePart): string | undefined {
   const mediaType = part.mediaType === "image/*" ? "image/png" : part.mediaType;
   const { data } = part;
 
@@ -468,25 +517,28 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 const MAX_IMAGE_INPUT_DATA_URL_CHARS = 9_000_000;
-const MAX_IMAGE_INPUT_DATA_URL_CHARS_LABEL = "9M";
 
-export function assertImageInputFitsJsonTransport(imageUrls: string[]): void {
+export function assertImageInputFitsJsonTransport(
+  imageUrls: string[],
+  maxDataUrlChars = MAX_IMAGE_INPUT_DATA_URL_CHARS,
+): void {
+  const maxLabel = `${Math.floor(maxDataUrlChars / 1_000_000)}M`;
   let totalDataUrlChars = 0;
 
   for (const url of imageUrls) {
     if (!url.toLowerCase().startsWith("data:")) continue;
     totalDataUrlChars += url.length;
 
-    if (url.length > MAX_IMAGE_INPUT_DATA_URL_CHARS) {
+    if (url.length > maxDataUrlChars) {
       throw new Error(
-        `qgrid: image input is too large for JSON transport (${url.length} chars). Compress or resize it before passing it to qgrid, for example as WebP/JPEG under ${MAX_IMAGE_INPUT_DATA_URL_CHARS_LABEL} total base64 data-url chars.`,
+        `qgrid: image input is too large for JSON transport (${url.length} chars). Compress or resize it before passing it to qgrid, for example as WebP/JPEG under ${maxLabel} total base64 data-url chars.`,
       );
     }
   }
 
-  if (totalDataUrlChars > MAX_IMAGE_INPUT_DATA_URL_CHARS) {
+  if (totalDataUrlChars > maxDataUrlChars) {
     throw new Error(
-      `qgrid: image inputs are too large for JSON transport (${totalDataUrlChars} total chars). Compress or resize them before passing them to qgrid, for example as WebP/JPEG under ${MAX_IMAGE_INPUT_DATA_URL_CHARS_LABEL} total base64 data-url chars.`,
+      `qgrid: image inputs are too large for JSON transport (${totalDataUrlChars} total chars). Compress or resize them before passing them to qgrid, for example as WebP/JPEG under ${maxLabel} total base64 data-url chars.`,
     );
   }
 }

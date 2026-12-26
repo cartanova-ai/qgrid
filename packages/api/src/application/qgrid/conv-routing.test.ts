@@ -54,6 +54,31 @@ describe("decideConvRouting", () => {
     ]);
   });
 
+  it("direct provider 는 history 에 있는 tool 결과를 user 글로 다시 붙이지 않는다", () => {
+    const answered = JSON.stringify([
+      { type: "function_call", name: "getWeather", arguments: "{}", call_id: "call_1" },
+      { type: "function_call_output", call_id: "call_1", output: "22C" },
+    ]);
+
+    const decide = (history?: string, prompt = "") =>
+      decideConvRouting(
+        input({ prompt, history, toolResults: [{ toolCallId: "call_1", output: "22C" }] }),
+        { directProvider: "openai" },
+      ).coldInput;
+
+    expect(decide(answered)).toEqual([
+      {
+        type: "text",
+        text: "Now continue answering the user's request using these results.",
+        text_elements: [],
+      },
+    ]);
+    expect(decide(answered, "stop after this")).toEqual([
+      { type: "text", text: "stop after this", text_elements: [] },
+    ]);
+    expect(JSON.stringify(decide())).toContain("Tool result for call call_1: 22C");
+  });
+
   it("input 이미지가 있으면 prompt 문자열 대신 multimodal input 을 실행 input 으로 쓴다", () => {
     const decision = decideConvRouting(
       input({

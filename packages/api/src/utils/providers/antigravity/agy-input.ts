@@ -17,8 +17,7 @@ export function buildAgyUserMessage(opts: {
 }): string {
   const current = userInputToText(opts.input);
 
-  const flattened =
-    opts.coldHistory && opts.coldHistory.length > 0 ? flattenColdHistory(opts.coldHistory) : "";
+  const { text: flattened } = flattenColdHistory(opts.coldHistory ?? []);
 
   if (!flattened) return current;
 

@@ -12,6 +12,7 @@ import {
   type SessionPinHint,
 } from "../../utils/providers/common/provider-dispatcher";
 import {
+  isJsonObject,
   type JsonValue,
   type ProviderId,
   type UserInput,
@@ -35,6 +36,8 @@ export function systemHash(system?: string, modelNamespace?: string): string {
     .slice(0, 16);
 }
 
+const CONTINUE_WITH_RESULTS = "Now continue answering the user's request using these results.";
+
 // tool 결과를 다음 turn 의 input text 로 변환 (provider 입력은 UserInput 만 받음).
 function toolResultsToText(toolResults: QgridToolResultInput[]): string {
   const lines = toolResults.map((tr) => {
@@ -44,7 +47,7 @@ function toolResultsToText(toolResults: QgridToolResultInput[]): string {
     return `Tool result for call ${tr.toolCallId}${name}${errMark}: ${tr.output}`;
   });
 
-  return `${lines.join("\n")}\n\nNow continue answering the user's request using these results.`;
+  return `${lines.join("\n")}\n\n${CONTINUE_WITH_RESULTS}`;
 }
 
 export interface ConvDecision {
@@ -114,8 +117,13 @@ export function decideConvRouting(
   }
 
   return {
-    // tool follow-up도 실행 user 줄에 결과를 사용해 계속 답하라는 안내를 담는다.
-    coldInput: buildDeltaInput(input),
+    // direct provider는 history의 function_call_output을 그대로 읽는다. 같은 결과를 user 글로 또 붙이면
+    // 두 번 과금되고, 다음 turn의 history에는 그 글이 없어 prompt cache prefix가 거기서 끊긴다.
+    // cold-spawn provider는 user 줄만 실행하므로 결과를 user 글로 담는다.
+    coldInput: buildDeltaInput(
+      input,
+      directProvider === undefined ? new Set() : answeredCallIds(history),
+    ),
     coldHistory: history,
     systemHash: sysHash,
     promptCacheKey: cacheKey,
@@ -134,10 +142,30 @@ export function decideSessionPin(input: QueryInput): SessionPinHint {
   };
 }
 
-// 후속 turn 의 input: tool 결과가 있으면 그걸 text 로, 없으면 마지막 user(prompt).
-function buildDeltaInput(input: QueryInput): Array<UserInput> {
+// history 에 function_call_output 이 이미 있는 tool call id.
+function answeredCallIds(history: Array<JsonValue> = []): Set<JsonValue | undefined> {
+  return new Set(
+    history.flatMap((item) =>
+      isJsonObject(item) && item.type === "function_call_output" ? [item.call_id] : [],
+    ),
+  );
+}
+
+// 후속 turn 의 input. history 에 없는 tool 결과는 text 로 붙이고, 다 있으면 새 user 입력이나 계속하라는 안내만 보낸다.
+function buildDeltaInput(
+  input: QueryInput,
+  answered: Set<JsonValue | undefined>,
+): Array<UserInput> {
   if (input.toolResults && input.toolResults.length > 0) {
-    return [{ type: "text", text: toolResultsToText(input.toolResults), text_elements: [] }];
+    const missing = input.toolResults.filter((result) => !answered.has(result.toolCallId));
+
+    if (missing.length > 0) {
+      return [{ type: "text", text: toolResultsToText(missing), text_elements: [] }];
+    }
+
+    if (!input.input?.length && input.prompt.length === 0) {
+      return [{ type: "text", text: CONTINUE_WITH_RESULTS, text_elements: [] }];
+    }
   }
 
   if (input.input && input.input.length > 0) {

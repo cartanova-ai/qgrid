@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bytesToBase64, extractPromptAndHistory, parseSSE } from "./utils";
+import { bytesToBase64, extractPromptAndHistory, extractToolResultsFromHistory, imageUrl, parseSSE } from "./utils";
 
 it.each(["done", "error", "eof"])("releases the SSE reader after %s", async (terminal) => {
   const cancel = vi.fn();
@@ -64,9 +64,56 @@ describe("language-model conversation history", () => {
 
   it("keeps assistant images dropped even when user images are included", () => {
     const result = extractPromptAndHistory(structuredClone(messages) as never, {
-      includeImages: true,
+      toImageUrl: imageUrl,
     });
     expect(result.droppedImageCount).toBe(1);
     expect(result.imageUrls).toEqual([]);
+  });
+});
+
+describe("tool-result images", () => {
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "open" }] },
+    {
+      role: "assistant",
+      content: [{ type: "tool-call", toolCallId: "c1", toolName: "open_photo", input: {} }],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "c1",
+          toolName: "open_photo",
+          output: {
+            type: "content",
+            value: [
+              { type: "text", text: "1000x800" },
+              { type: "file-data", data: "QUJD", mediaType: "image/jpeg" },
+            ],
+          },
+        },
+      ],
+    },
+  ];
+
+  it("sends them as input_image when images are included", () => {
+    const result = extractPromptAndHistory(messages as never, { toImageUrl: imageUrl });
+    expect(result.history.at(-1)).toEqual({
+      type: "function_call_output",
+      call_id: "c1",
+      output: [
+        { type: "input_text", text: "1000x800\n[image]" },
+        { type: "input_image", image_url: "data:image/jpeg;base64,QUJD" },
+      ],
+    });
+    expect(result.imageUrls).toEqual(["data:image/jpeg;base64,QUJD"]);
+  });
+
+  it("drops them with a count otherwise, and never leaks base64 into text", () => {
+    const result = extractPromptAndHistory(messages as never);
+    expect(result.history.at(-1)).toMatchObject({ output: "1000x800\n[image]" });
+    expect(result.droppedImageCount).toBe(1);
+    expect(extractToolResultsFromHistory(messages as never)[0]?.result).toBe("1000x800\n[image]");
   });
 });

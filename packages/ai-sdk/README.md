@@ -337,8 +337,8 @@ alpha when saving. Fully opaque, entirely empty, or invalid PNG results fail exp
 not remove backgrounds or resize output. Apply any final crop/resize policy in the consuming app.
 
 `generateText` and `streamText` use the language-model interface, which has no image-generation
-options. Image input (image→text) works on `openai/` models: user-message image parts are sent
-to the model. `anthropic/` models and assistant-message images drop image parts and report an
+options. Image input (image→text) works on `openai/`, `anthropic/` and `grok/` models: image parts in
+user messages and tool results are sent to the model. `antigravity/` models and assistant-message images drop image parts and report an
 `unsupported` warning in `result.warnings`. Use
 `generateImage` references when the intended result is a generated or edited image. Dashboard
 `qgrid_chat` registers an internal image tool by default: its chat model decides whether to

@@ -69,6 +69,18 @@ On the next AI SDK call, if prompt history contains tool results for all pending
 4. Send `toolResults`.
 5. Keep the call's `logger` setting. The server reopens the request-log parent for the follow-up and settles it again when the turn ends.
 
+Tool results also travel in `history` as `function_call_output`. OpenAI and Grok read them there, so the
+server appends only a fixed continue instruction, or the new user message when there is one. Repeating the
+results as user text billed them twice. Anthropic and
+Antigravity run only the current user text, so they still get the results there.
+
+Images in a tool result (`toModelOutput` content parts) reach `openai/`, `anthropic/` and `grok/` models as `input_image`
+parts of `function_call_output`, the shape Codex and grok-build send. As text they are always `[image]`, never
+base64. The Claude adapter moves them into the stdin user line, labelled `[image N]`.
+A server older than this change rejects such Grok history and for Claude
+drops user images silently and pastes tool images as base64 text,
+so upgrade the server before the SDK.
+
 If tool results do not match any pending run, qgrid warns and sends the request without stale `runContext`.
 The registry is keyed per pending run so concurrent `generateText(...tools...)` calls on the same qgrid model instance can finish in any order.
 

@@ -557,6 +557,17 @@ describe("GrokDispatcher selection", () => {
     expect(built.turnIdx).toBe(3);
     expect(built.body.input).toHaveLength(6);
 
+    // grok-build sends tool-result images as content parts of function_call_output.
+    const withImage = {
+      type: "function_call_output",
+      call_id: "c1",
+      output: [
+        { type: "input_text", text: "[image]" },
+        { type: "input_image", image_url: "data:image/png;base64,AA==" },
+      ],
+    };
+    expect(h.dispatcher.buildChatBody(request({ coldHistory: [withImage] })).body.input[0]).toEqual(withImage);
+
     expect(() =>
       h.dispatcher.buildChatBody(request({ coldHistory: [{ type: "unknown_kind" }] })),
     ).toThrow(GrokInvalidRequestError);
