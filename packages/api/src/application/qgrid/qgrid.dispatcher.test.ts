@@ -1497,6 +1497,41 @@ describe("QgridDispatcherClass antigravity route", () => {
     expect(result.text).toBe('{"result":"ok"}');
   });
 
+  it.each(["openai/gpt-6-luna", "antigravity/gemini-4-hydrogen"])(
+    "%s 는 toolChoice required 를 계약에 넣고 글로 답하면 query 와 queryStream 모두 거절한다",
+    async (model) => {
+      const dispatcher = new QgridDispatcherClass();
+      const turn = providerResult({
+        text: JSON.stringify({ result: { action: "answer", answer: "hi", toolCalls: null } }),
+      });
+      const generate = vi.fn(async (_req: GenerateRequest) => turn);
+      const generateStream = vi.fn(async (_req: GenerateRequest, cb: GenerateStreamCallbacks) =>
+        cb.onComplete(turn),
+      );
+      dispatcher.openaiDispatcher = { generate, generateStream } as never;
+      dispatcher.antigravityDispatcher = { generate, generateStream } as never;
+      const args = {
+        prompt: "hi",
+        model,
+        tools: [{ name: "search", inputSchema: { type: "object" } }],
+        toolChoice: "required" as const,
+      };
+      const onError = vi.fn();
+
+      await expect(dispatcher.query(args)).rejects.toThrow("a tool call was required");
+      await dispatcher
+        .queryStream(args, { onDelta: () => {}, onComplete: () => {}, onError })
+        .catch(onError);
+
+      expect(String(onError.mock.calls[0]?.[0])).toContain("a tool call was required");
+      for (const req of [generate.mock.calls[0]?.[0], generateStream.mock.calls[0]?.[0]]) {
+        const contract = req?.systemPrompt ?? JSON.stringify(req?.outputSchema);
+        expect(contract).toContain('"tool_call"');
+        expect(contract).not.toMatch(/"action":\s*(\{[^}]*)?"answer"/);
+      }
+    },
+  );
+
   it("antigravity 는 회송 좌표를 sessionPin 으로 넘기고 응답 세션 좌표를 다음 턴용으로 발급한다", async () => {
     const dispatcher = new QgridDispatcherClass();
     const turn = providerResult({ threadCoord: { workerId: 4, threadId: "sess-9", epoch: 3 } });

@@ -590,18 +590,13 @@ function strictSchemaCacheKey(
 }
 
 export function buildStrictOutputSchema(
-  input: Pick<QueryInput, "tools" | "jsonSchema" | "toolChoice">,
+  input: Pick<QueryInput, "tools" | "jsonSchema">,
   provider?: string,
 ): JsonValue | undefined {
   const validated = parseAndValidateCallerSchemasDetailed(input);
 
   const outputSchema = input.tools?.length
-    ? buildToolCallSchema(
-        input.tools,
-        validated.outputSchema,
-        validated.serializedToolSchemas,
-        input.toolChoice,
-      )
+    ? buildToolCallSchema(input.tools, validated.outputSchema, validated.serializedToolSchemas)
     : validated.outputSchema;
 
   if (!outputSchema) return undefined;

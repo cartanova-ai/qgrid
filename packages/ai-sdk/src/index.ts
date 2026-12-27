@@ -980,7 +980,9 @@ export function qgrid(
 
             if (event.type === "delta") {
               const raw = parseStreamDeltaText(event.data);
-              const text = envelopeParser ? envelopeParser.push(raw) : raw;
+              const parsed = envelopeParser ? envelopeParser.push(raw) : raw;
+              // 도구 호출이 필수면 answer 는 서버가 오류로 거절하므로 흘리지 않는다.
+              const text = args.toolChoice === "required" ? "" : parsed;
 
               if (text !== "") {
                 if (!textStarted) {

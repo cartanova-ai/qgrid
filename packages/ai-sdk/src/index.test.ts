@@ -1835,6 +1835,31 @@ describe("qgrid AI SDK provider", () => {
       expect(JSON.parse(streamed)).toEqual(answerObj);
     });
 
+    it("does not stream an answer the server rejects because a tool call was required", async () => {
+      const answer = "완성본";
+      stubStreamFetch(
+        ['{"result":{"action":"answer","answer":"조각","toolCalls":null}}'],
+        {
+          text: answer,
+          content: [{ type: "text", text: answer }],
+          finishReason: "stop",
+          model: "claude-sonnet-5",
+          usage,
+          durationMs: 100,
+          costUsd: 0.01,
+        },
+      );
+
+      const parts = await collectParts({
+        prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+        tools: [tool()],
+        toolChoice: { type: "required" },
+      });
+
+      // Only `done` may emit text: an older server ignores the field and completes normally.
+      expect(parts.filter((p) => p.type === "text-delta").map((p) => p.delta)).toEqual([answer]);
+    });
+
     it("falls back to the done full-text emission when no deltas arrive", async () => {
       const answer = "델타 없는 완성본";
       stubStreamFetch([], {
