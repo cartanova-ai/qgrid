@@ -73,6 +73,46 @@ describe("buildStreamJsonInput", () => {
     ]);
   });
 
+  it.each([
+    "DATA:image/png;base64,AA==",
+    "data:IMAGE/PNG;charset=utf-8;BASE64,AA==",
+    "data:image/png;name=a.png;charset=utf-8;base64,AA==",
+  ])("대소문자와 매개변수가 섞인 data URL 도 base64 이미지로 보낸다: %s", (url) => {
+    const [line] = buildStreamJsonInput({ input: [{ type: "image", url }] });
+
+    expect(line?.message.content).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } },
+    ]);
+  });
+
+  it("이미지와 함께 온 빈 text 는 보내지 않는다", () => {
+    const [line] = buildStreamJsonInput({
+      input: [
+        ...userText(""),
+        { type: "image", url: "https://example.com/a.png" },
+        ...userText("설명해 줘"),
+      ],
+    });
+
+    expect(line?.message.content).toEqual([
+      { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
+      { type: "text", text: "설명해 줘" },
+    ]);
+  });
+
+  it("이미지가 이전 대화에만 있어도 빈 text 는 보내지 않는다", () => {
+    const image = { type: "input_image", image_url: "https://example.com/a.png" };
+    const lines = buildStreamJsonInput({
+      coldHistory: [{ type: "message", role: "user", content: [image] }],
+      input: userText(""),
+    });
+
+    expect(lines.at(-1)?.message.content).toEqual([
+      { type: "text", text: "[image 1]" },
+      { type: "image", source: { type: "url", url: "https://example.com/a.png" } },
+    ]);
+  });
+
   it("happy: 단일 user input → user 1줄", () => {
     const lines = buildStreamJsonInput({ input: userText("안녕") });
     expect(lines).toHaveLength(1);

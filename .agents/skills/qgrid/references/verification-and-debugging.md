@@ -240,7 +240,7 @@ Dashboard throws `Module "" has been externalized for browser compatibility. Can
 
 `unsupported` warning with `feature: "image input"`:
 
-- The language adapter dropped image parts: all of them on `anthropic/` models, and assistant-message images on any model. User-message images on `openai/` and `grok/` models are sent as image input; `grok/` also drops `http:` URLs. Reference-image editing belongs in `generateImage`'s `prompt: { text, images }`.
+- The language adapter dropped image parts: all of them on `antigravity/` models, and assistant-message images on any model. User-message and tool-result images on `openai/`, `anthropic/` and `grok/` models are sent as image input; `grok/` also drops `http:` URLs. Reference-image editing belongs in `generateImage`'s `prompt: { text, images }`.
 
 `image generation is not supported on the Anthropic route`:
 

@@ -25,7 +25,7 @@ import {
   qgridFetch,
   type QgridRequestInit,
 } from "./http-transport";
-import { createQgridImage } from "./image-model";
+import { createQgridImage, QGRID_MAX_INLINE_MEDIA_BYTES } from "./image-model";
 import {
   queryOutputSchema,
   type QgridSupportedModel,
@@ -59,9 +59,11 @@ import {
   bytesToBase64,
   extractPromptAndHistory,
   extractToolResultsFromHistory,
+  imageUrl,
   parseSSE,
   type PromptHistoryItem,
   type QgridToolDefinition,
+  sniffImageMediaType,
   toQgridTool,
 } from "./utils";
 import { createQgridVideo } from "./video-model";
@@ -80,23 +82,13 @@ const threadCoordStore = new Map<string, { coord: QgridThreadCoord; expiresAt: n
 const CACHE_AFFINITY_NAMESPACE = "qgrid-cache-affinity-v1";
 const MAX_THREAD_COORDS = 1_000;
 const MAX_CLIENT_RUNS = 1_000;
+
+// base64 of the media bytes that fit the server's request body limit.
+const MAX_PROMPT_IMAGE_DATA_URL_CHARS = Math.floor((QGRID_MAX_INLINE_MEDIA_BYTES * 4) / 3);
 const CLIENT_RUN_TTL_MS = 30 * 60 * 1000;
 
 function isGrokModel(modelId: string): boolean {
   return modelId.startsWith("grok/");
-}
-
-const IMAGE_SIGNATURES: ReadonlyArray<{ mediaType: string; bytes: readonly number[] }> = [
-  { mediaType: "image/png", bytes: [0x89, 0x50, 0x4e, 0x47] },
-  { mediaType: "image/jpeg", bytes: [0xff, 0xd8, 0xff] },
-  { mediaType: "image/gif", bytes: [0x47, 0x49, 0x46, 0x38] },
-  { mediaType: "image/webp", bytes: [0x52, 0x49, 0x46, 0x46] },
-];
-
-function sniffImageMediaType(bytes: Uint8Array): string | undefined {
-  return IMAGE_SIGNATURES.find((signature) =>
-    signature.bytes.every((byte, index) => bytes[index] === byte),
-  )?.mediaType;
 }
 
 // Grok input image URL for an image file part: an https URL is passed through, bytes become a data
@@ -111,37 +103,13 @@ function grokImageUrl(part: LanguageModelV3FilePart): string | undefined {
     return data.protocol === "https:" || data.protocol === "data:" ? data.href : undefined;
   }
 
-  if (data instanceof Uint8Array) {
-    const resolved = mediaType === "image/*" ? sniffImageMediaType(data) : mediaType;
+  if (!(data instanceof Uint8Array) && /^(https:|data:)/i.test(data)) return data;
 
-    return resolved ? `data:${resolved};base64,${bytesToBase64(data)}` : undefined;
-  }
+  const resolved = mediaType === "image/*" ? sniffImageMediaType(data) : mediaType;
 
-  if (/^(https:|data:)/i.test(data)) return data;
+  if (!resolved) return undefined;
 
-  if (mediaType === "image/*") return undefined;
-
-  return `data:${mediaType};base64,${data}`;
-}
-
-type GrokUserPart = { type: "text"; text: string } | { type: "image"; url: string };
-
-type UserMessage = Extract<LanguageModelV3Message, { role: "user" }>;
-
-function grokUserParts(content: UserMessage["content"]): GrokUserPart[] {
-  const parts: GrokUserPart[] = [];
-
-  for (const part of content) {
-    if (part.type === "text") {
-      parts.push({ type: "text", text: part.text });
-    } else if (part.type === "file") {
-      const url = grokImageUrl(part);
-
-      if (url !== undefined) parts.push({ type: "image", url });
-    }
-  }
-
-  return parts;
+  return `data:${resolved};base64,${data instanceof Uint8Array ? bytesToBase64(data) : data}`;
 }
 
 type PreparedPrompt = {
@@ -152,97 +120,22 @@ type PreparedPrompt = {
   droppedImageCount: number;
 };
 
-// Grok keeps user image parts: the current turn's images travel in `input`, earlier user turns
-// carry Responses-style `input_image` parts in history. openai/ keeps them through the shared
-// extractor; other providers drop images with a warning.
-function preparePrompt(modelId: string, messages: LanguageModelV3Message[]): PreparedPrompt {
-  if (!isGrokModel(modelId)) {
-    const { imageUrls, ...prepared } = extractPromptAndHistory(messages, {
-      includeImages: modelId.startsWith("openai/"),
-    });
+// The current turn's images travel in `input`; those of earlier user turns and tool results are
+// `input_image` parts in history. antigravity/ takes text only and drops images with a warning.
+function imageUrlForModel(modelId: string) {
+  if (isGrokModel(modelId)) return grokImageUrl;
 
-    assertImageInputFitsJsonTransport(imageUrls);
-
-    return prepared;
-  }
-
-  const extracted = extractPromptAndHistory(messages);
-
-  const userMessages = messages.filter(
-    (message): message is UserMessage => message.role === "user",
-  );
-
-  const nonSystem = messages.filter((message) => message.role !== "system");
-  const lastMessage = nonSystem.at(-1);
-  const promptMessage = lastMessage?.role === "user" ? lastMessage : undefined;
-  const historyUserMessages = promptMessage ? userMessages.slice(0, -1) : userMessages;
-
-  let keptImageCount = 0;
-  const imageUrls: string[] = [];
-
-  const countImages = (parts: GrokUserPart[]) => {
-    for (const part of parts) {
-      if (part.type === "image") {
-        keptImageCount++;
-        imageUrls.push(part.url);
-      }
-    }
-  };
-
-  let historyUserIndex = 0;
-
-  const history = extracted.history.map((item): PromptHistoryItem => {
-    if (!isUserHistoryMessage(item)) return item;
-    const source = historyUserMessages[historyUserIndex++];
-
-    if (!source) return item;
-    const parts = grokUserParts(source.content);
-
-    if (!parts.some((part) => part.type === "image")) return item;
-    countImages(parts);
-
-    return {
-      type: "message",
-      role: "user",
-      content: parts.map((part) =>
-        part.type === "text"
-          ? { type: "input_text", text: part.text }
-          : { type: "input_image", image_url: part.url },
-      ),
-    };
-  });
-
-  let input: QgridInputPart[] | undefined;
-
-  if (promptMessage) {
-    const parts = grokUserParts(promptMessage.content);
-
-    if (parts.some((part) => part.type === "image")) {
-      countImages(parts);
-      input = parts.map((part) =>
-        part.type === "text"
-          ? { type: "text", text: part.text, text_elements: [] }
-          : { type: "image", url: part.url },
-      );
-    }
-  }
-
-  assertImageInputFitsJsonTransport(imageUrls);
-
-  const prepared: PreparedPrompt = {
-    prompt: extracted.prompt,
-    system: extracted.system,
-    history,
-    droppedImageCount: extracted.droppedImageCount - keptImageCount,
-  };
-
-  if (input) prepared.input = input;
-
-  return prepared;
+  return modelId.startsWith("openai/") || modelId.startsWith("anthropic/") ? imageUrl : undefined;
 }
 
-function isUserHistoryMessage(item: PromptHistoryItem): boolean {
-  return item.type === "message" && item.role === "user";
+function preparePrompt(modelId: string, messages: LanguageModelV3Message[]): PreparedPrompt {
+  const { imageUrls, ...prepared } = extractPromptAndHistory(messages, {
+    toImageUrl: imageUrlForModel(modelId),
+  });
+
+  assertImageInputFitsJsonTransport(imageUrls, MAX_PROMPT_IMAGE_DATA_URL_CHARS);
+
+  return prepared;
 }
 
 type ResolvedXaiOptions = {
@@ -411,7 +304,7 @@ function providerWarnings(
     warnings.push({
       type: "unsupported",
       feature: "image input",
-      details: `${droppedImageCount} image part(s) were ignored. Only user-message images on openai/ and grok/ models are sent; for image generation or editing, use generateImage with qgrid.image().`,
+      details: `${droppedImageCount} image part(s) were ignored. Only user-message and tool-result images on openai/, anthropic/ and grok/ models are sent; for image generation or editing, use generateImage with qgrid.image().`,
     });
   }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bytesToBase64, extractPromptAndHistory, parseSSE } from "./utils";
+import { bytesToBase64, extractPromptAndHistory, extractToolResultsFromHistory, imageUrl, parseSSE } from "./utils";
 
 it.each(["done", "error", "eof"])("releases the SSE reader after %s", async (terminal) => {
   const cancel = vi.fn();
@@ -64,9 +64,81 @@ describe("language-model conversation history", () => {
 
   it("keeps assistant images dropped even when user images are included", () => {
     const result = extractPromptAndHistory(structuredClone(messages) as never, {
-      includeImages: true,
+      toImageUrl: imageUrl,
     });
     expect(result.droppedImageCount).toBe(1);
     expect(result.imageUrls).toEqual([]);
+  });
+});
+
+describe("imageUrl media type", () => {
+  it.each([
+    { bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], mediaType: "image/png" },
+    { bytes: [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46], mediaType: "image/jpeg" },
+    { bytes: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00], mediaType: "image/gif" },
+    { bytes: [0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00], mediaType: "image/webp" },
+    { bytes: [0x01, 0x02, 0x03], mediaType: "image/png" },
+  ])("labels image/* bytes and base64 as $mediaType", ({ bytes, mediaType }) => {
+    const data = new Uint8Array(bytes);
+    const base64 = bytesToBase64(data);
+    const url = `data:${mediaType};base64,${base64}`;
+
+    expect(imageUrl({ type: "file", mediaType: "image/*", data })).toBe(url);
+    expect(imageUrl({ type: "file", mediaType: "IMAGE/*", data: base64 })).toBe(url);
+  });
+
+  it("keeps an explicit media type", () => {
+    const data = new Uint8Array([0xff, 0xd8, 0xff]);
+
+    expect(imageUrl({ type: "file", mediaType: "image/webp", data })).toBe(
+      "data:image/webp;base64,/9j/",
+    );
+  });
+});
+
+describe("tool-result images", () => {
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "open" }] },
+    {
+      role: "assistant",
+      content: [{ type: "tool-call", toolCallId: "c1", toolName: "open_photo", input: {} }],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "c1",
+          toolName: "open_photo",
+          output: {
+            type: "content",
+            value: [
+              { type: "text", text: "1000x800" },
+              { type: "file-data", data: "QUJD", mediaType: "image/jpeg" },
+            ],
+          },
+        },
+      ],
+    },
+  ];
+
+  it("sends them as input_image when images are included", () => {
+    const result = extractPromptAndHistory(messages as never, { toImageUrl: imageUrl });
+    expect(result.history.at(-1)).toEqual({
+      type: "function_call_output",
+      call_id: "c1",
+      output: [
+        { type: "input_text", text: "1000x800\n[image]" },
+        { type: "input_image", image_url: "data:image/jpeg;base64,QUJD" },
+      ],
+    });
+    expect(result.imageUrls).toEqual(["data:image/jpeg;base64,QUJD"]);
+  });
+
+  it("drops them with a count otherwise, and never leaks base64 into text", () => {
+    const result = extractPromptAndHistory(messages as never);
+    expect(result.history.at(-1)).toMatchObject({ output: "1000x800\n[image]" });
+    expect(result.droppedImageCount).toBe(1);
+    expect(extractToolResultsFromHistory(messages as never)[0]?.result).toBe("1000x800\n[image]");
   });
 });

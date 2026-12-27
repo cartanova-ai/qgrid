@@ -77,6 +77,13 @@ user text billed them twice. The server adds a result to
 the current input only when a direct HTTP caller left it out of `history`. A resumed Antigravity session does
 not receive `history`, so its adapter sends the results at the end of `history` before the current input.
 
+Images in a tool result (`toModelOutput` content parts) reach `openai/`, `anthropic/` and `grok/` models as `input_image`
+parts of `function_call_output`, the shape Codex and grok-build send. As text they are always `[image]`, never
+base64. The Claude adapter moves them into the stdin user line, labelled `[image N]`.
+A server older than this change rejects such Grok history and for Claude
+drops user images silently and pastes tool images as base64 text,
+so upgrade the server before the SDK.
+
 If tool results do not match any pending run, qgrid warns and sends the request without stale `runContext`.
 The registry is keyed per pending run so concurrent `generateText(...tools...)` calls on the same qgrid model instance can finish in any order.
 

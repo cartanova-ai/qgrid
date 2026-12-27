@@ -129,6 +129,42 @@ describe("runClaudeSession thinking and environment boundary", () => {
   });
 });
 
+describe("runClaudeSession stdin 쓰기 실패", () => {
+  it("큰 입력을 다 읽지 않고 종료한 CLI 는 EPIPE 대신 stderr 를 담은 종료 에러로 끝난다", async () => {
+    const tokenId = -990003;
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    // stdin 을 먼저 닫고 잠시 살아 있어야 exit 전에 EPIPE 가 난다.
+    const script = "exec 0<&-; echo 'invalid token' >&2; sleep 0.2; exit 1";
+    const children: Array<childProcess.ChildProcess> = [];
+    const spawn = vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+      const child = actual.spawn("sh", ["-c", script], { stdio: ["pipe", "pipe", "pipe"] });
+      children.push(child);
+
+      return child;
+    });
+
+    try {
+      await expect(
+        runClaudeSession(
+          {
+            tokenId,
+            token: "test-oauth",
+            model: "claude-opus-4-8",
+            timeoutMs: 5000,
+            input: [{ type: "image", url: `data:image/png;base64,${"A".repeat(4_000_000)}` }],
+          },
+          () => {},
+        ),
+      ).rejects.toThrow("Claude session closed without result — stderr: invalid token");
+      expect(children[0]?.stdin?.errored).toMatchObject({ code: "EPIPE" });
+    } finally {
+      children[0]?.kill();
+      spawn.mockRestore();
+      rmSync(anthropicConfigDir(tokenId), { recursive: true, force: true });
+    }
+  });
+});
+
 describe("withSessionLock (per-session 락 P0-3)", () => {
   it("같은 session-id 의 동시 호출은 직렬화된다", async () => {
     const order: Array<string> = [];

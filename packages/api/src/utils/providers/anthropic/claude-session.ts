@@ -477,6 +477,10 @@ export function runClaudeSession(
         reject(new Error(`Claude session spawn error: ${err.message}`));
       });
 
+      // CLI 가 입력을 다 읽기 전에 종료·중단되면 쓰기가 EPIPE 로 실패한다. 리스너가 없으면 서버
+      // 프로세스가 죽는다. 실패 원인은 stderr 에 있으므로 요청은 close 경로가 끝낸다.
+      child.stdin?.on("error", () => {});
+
       // stdin 으로 입력 JSONL 흘리고 닫는다.
       ttftTracker.markStart();
       child.stdin?.write(stdinPayload);
