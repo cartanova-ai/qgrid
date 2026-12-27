@@ -177,8 +177,7 @@ const { output } = await generateText({
 });
 ```
 
-qgrid 2.5.4는 모든 모델 턴에 합성된 action envelope를 강제합니다. tool-call
-턴은 AI SDK tool call로 유지되고, 마지막 `answer`는 사용자 schema로 강제된 뒤
+tool-call 턴은 AI SDK tool call로 유지되고, 마지막 `answer`는 사용자 schema로 강제된 뒤
 `output`으로 반환됩니다. 제한이 있는 `stopWhen`을 지정하지 않으면 AI SDK가
 기본 첫 번째 step에서 멈춰 최종 structured output을 만들 수 없습니다. qgrid server
 2.5.4와 `@cartanova/qgrid-ai-sdk` 2.5.4가 모두 필요합니다.

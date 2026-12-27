@@ -178,8 +178,7 @@ const { output } = await generateText({
 });
 ```
 
-qgrid 2.5.4 constrains every model turn with a composed action envelope. Tool-call
-turns remain AI SDK tool calls, while the final `answer` is constrained by the
+Tool-call turns remain AI SDK tool calls, while the final `answer` is constrained by the
 user schema and returned as `output`. Keep a bounded `stopWhen`; otherwise AI SDK
 stops after its default first step and cannot produce the final structured output.
 This requires both qgrid server 2.5.4 and `@cartanova/qgrid-ai-sdk` 2.5.4.
