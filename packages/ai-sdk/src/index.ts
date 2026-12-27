@@ -308,13 +308,36 @@ function setThreadCoord(sessionKey: string, coord: QgridThreadCoord): void {
   }
 }
 
+// Standard call options that no qgrid provider route accepts.
+const UNSUPPORTED_CALL_OPTIONS = [
+  "maxOutputTokens",
+  "temperature",
+  "stopSequences",
+  "topP",
+  "topK",
+  "presencePenalty",
+  "frequencyPenalty",
+  "seed",
+] as const satisfies ReadonlyArray<keyof LanguageModelV3CallOptions>;
+
 function providerWarnings(
+  callOptions: LanguageModelV3CallOptions,
   options: QgridResolvedProviderOptions,
   droppedImageCount: number,
   droppedFileCount: number,
   xaiWarnings: SharedV3Warning[] = [],
 ): LanguageModelV3GenerateResult["warnings"] {
   const warnings: SharedV3Warning[] = [];
+
+  for (const feature of UNSUPPORTED_CALL_OPTIONS) {
+    if (callOptions[feature] !== undefined) warnings.push({ type: "unsupported", feature });
+  }
+
+  for (const tool of callOptions.tools ?? []) {
+    if (tool.type === "provider") {
+      warnings.push({ type: "unsupported", feature: `provider-defined tool ${tool.id}` });
+    }
+  }
 
   if (options.fallbackModels !== undefined) {
     warnings.push({
@@ -762,6 +785,7 @@ export function qgrid(
         finishReason,
         usage: toAiSdkUsage(data.usage),
         warnings: providerWarnings(
+          options,
           qgridOptions,
           droppedImageCount,
           droppedFileCount,
@@ -940,6 +964,7 @@ export function qgrid(
           controller.enqueue({
             type: "stream-start",
             warnings: providerWarnings(
+              options,
               qgridOptions,
               droppedImageCount,
               droppedFileCount,

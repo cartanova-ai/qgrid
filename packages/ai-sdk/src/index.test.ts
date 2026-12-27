@@ -1608,6 +1608,21 @@ describe("qgrid AI SDK provider", () => {
       ]);
     });
 
+    it("warns about call options and provider tools that are not sent", async () => {
+      const result = await qgrid("openai/gpt-6-luna").doGenerate({
+        prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+        temperature: 0,
+        maxOutputTokens: 100,
+        tools: [{ type: "provider", id: "openai.web_search", name: "web_search", args: {} }],
+      } as never);
+
+      expect(result.warnings).toEqual([
+        { type: "unsupported", feature: "maxOutputTokens" },
+        { type: "unsupported", feature: "temperature" },
+        { type: "unsupported", feature: "provider-defined tool openai.web_search" },
+      ]);
+    });
+
     it("warns about user files that are not images", async () => {
       const result = await qgrid("openai/gpt-6-luna").doGenerate({
         prompt: [

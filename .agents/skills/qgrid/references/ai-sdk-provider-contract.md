@@ -190,6 +190,10 @@ at the end of the system prompt and the reply is validated by `parseEnvelope`.
 All AI SDK `toolChoice` values are supported; see
 `tool-calling-and-multiturn.md`, "Multi-Step And Multi-Turn".
 
+Call options no provider route accepts (`temperature`, `maxOutputTokens`, and
+the other sampling options) and provider-defined tools are not sent; each one
+reports an `unsupported` warning.
+
 Before provider dispatch, qgrid validates caller output schemas and every tool
 input schema with an iterative preflight. Output/tool schema serialization, tool
 names, descriptions, JSON escaping, and composition framing share an aggregate

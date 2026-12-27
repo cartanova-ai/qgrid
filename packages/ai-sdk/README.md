@@ -942,7 +942,7 @@ If multiple projects/workflows share one qgrid server, set `QGRID_PROJECT_NAME`.
 
 ## Notes
 
-- Sampling parameters such as `temperature` and `maxOutputTokens` are ignored because the OpenAI private Codex route and the Anthropic Claude Code route do not accept them through qgrid.
+- Sampling parameters such as `temperature` and `maxOutputTokens` are ignored because the OpenAI private Codex route and the Anthropic Claude Code route do not accept them through qgrid. Each one passed, and each provider-defined tool, reports an `unsupported` warning.
 - Structured output is server-enforced only for top-level `object` schemas. Top-level `array` falls back to client-side parsing.
 - Combining `tools` with `Output.object` requires qgrid server and AI SDK 2.5.4 or later.
 - AI SDK/Zod positional tuples emitted as Draft-7 `items: [...]` are normalized
