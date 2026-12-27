@@ -1623,6 +1623,18 @@ describe("qgrid AI SDK provider", () => {
       ]);
     });
 
+    it("warns when toolChoice matches no function tool", async () => {
+      const result = await qgrid("openai/gpt-6-luna").doGenerate({
+        prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+        tools: [{ type: "function", name: "search", inputSchema: { type: "object" } }],
+        toolChoice: { type: "tool", toolName: "missing" },
+      } as never);
+
+      expect(result.warnings).toEqual([
+        expect.objectContaining({ type: "unsupported", feature: "toolChoice" }),
+      ]);
+    });
+
     it("warns about user files that are not images", async () => {
       const result = await qgrid("openai/gpt-6-luna").doGenerate({
         prompt: [

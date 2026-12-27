@@ -339,6 +339,14 @@ function providerWarnings(
     }
   }
 
+  if (toolCallRequired(callOptions) && !callableTools(callOptions)?.length) {
+    warnings.push({
+      type: "unsupported",
+      feature: "toolChoice",
+      details: "toolChoice matches no function tool in this request and was ignored.",
+    });
+  }
+
   if (options.fallbackModels !== undefined) {
     warnings.push({
       type: "unsupported",
