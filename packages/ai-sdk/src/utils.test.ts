@@ -71,6 +71,31 @@ describe("language-model conversation history", () => {
   });
 });
 
+describe("imageUrl media type", () => {
+  it.each([
+    { bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], mediaType: "image/png" },
+    { bytes: [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46], mediaType: "image/jpeg" },
+    { bytes: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00], mediaType: "image/gif" },
+    { bytes: [0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00], mediaType: "image/webp" },
+    { bytes: [0x01, 0x02, 0x03], mediaType: "image/png" },
+  ])("labels image/* bytes and base64 as $mediaType", ({ bytes, mediaType }) => {
+    const data = new Uint8Array(bytes);
+    const base64 = bytesToBase64(data);
+    const url = `data:${mediaType};base64,${base64}`;
+
+    expect(imageUrl({ type: "file", mediaType: "image/*", data })).toBe(url);
+    expect(imageUrl({ type: "file", mediaType: "IMAGE/*", data: base64 })).toBe(url);
+  });
+
+  it("keeps an explicit media type", () => {
+    const data = new Uint8Array([0xff, 0xd8, 0xff]);
+
+    expect(imageUrl({ type: "file", mediaType: "image/webp", data })).toBe(
+      "data:image/webp;base64,/9j/",
+    );
+  });
+});
+
 describe("tool-result images", () => {
   const messages = [
     { role: "user", content: [{ type: "text", text: "open" }] },

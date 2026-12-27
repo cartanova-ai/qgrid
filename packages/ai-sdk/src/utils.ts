@@ -486,12 +486,36 @@ function isImagePart(part: MessagePart): part is LanguageModelV3FilePart {
   return part.type === "file" && part.mediaType.toLowerCase().startsWith("image/");
 }
 
+const IMAGE_SIGNATURES: ReadonlyArray<{
+  mediaType: string;
+  bytes: readonly number[];
+  base64: string;
+}> = [
+  { mediaType: "image/png", bytes: [0x89, 0x50, 0x4e, 0x47], base64: "iVBORw0KGgo" },
+  { mediaType: "image/jpeg", bytes: [0xff, 0xd8, 0xff], base64: "/9j/" },
+  { mediaType: "image/gif", bytes: [0x47, 0x49, 0x46, 0x38], base64: "R0lGOD" },
+  { mediaType: "image/webp", bytes: [0x52, 0x49, 0x46, 0x46], base64: "UklGR" },
+];
+
+export function sniffImageMediaType(data: Uint8Array | string): string | undefined {
+  return IMAGE_SIGNATURES.find(({ bytes, base64 }) =>
+    data instanceof Uint8Array
+      ? bytes.every((byte, index) => data[index] === byte)
+      : data.startsWith(base64),
+  )?.mediaType;
+}
+
 // AI SDK image file part → URL the Responses API accepts (data:/http(s):), else undefined.
 export function imageUrl(part: LanguageModelV3FilePart): string | undefined {
-  const mediaType = part.mediaType === "image/*" ? "image/png" : part.mediaType;
   const { data } = part;
 
   if (data instanceof URL) return /^https?:$/i.test(data.protocol) ? data.toString() : undefined;
+
+  // Anthropic rejects a media type that does not match the bytes.
+  const mediaType =
+    part.mediaType.toLowerCase() === "image/*"
+      ? (sniffImageMediaType(data) ?? "image/png")
+      : part.mediaType;
 
   if (data instanceof Uint8Array) return `data:${mediaType};base64,${bytesToBase64(data)}`;
 

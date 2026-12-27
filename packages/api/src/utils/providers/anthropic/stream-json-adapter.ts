@@ -57,13 +57,13 @@ function textBlock(text: string): Array<ClaudeContentBlock> {
 }
 
 function imageBlock(url: string): ClaudeContentBlock {
-  const [, mediaType, data] = /^data:([^;,]+);base64,(.*)$/s.exec(url) ?? [];
+  const [, mediaType, data] = /^data:([^;,]+)(?:;[^;,]*)*;base64,(.*)$/is.exec(url) ?? [];
 
   if (mediaType === undefined || data === undefined) {
     return { type: "image", source: { type: "url", url } };
   }
 
-  return { type: "image", source: { type: "base64", media_type: mediaType, data } };
+  return { type: "image", source: { type: "base64", media_type: mediaType.toLowerCase(), data } };
 }
 
 function userInputBlocks(input: Array<UserInput>): Array<ClaudeContentBlock> {
@@ -160,10 +160,15 @@ export function buildStreamJsonInput(opts: {
     imageBlock(url),
   ]);
 
-  lines.push({
-    type: "user",
-    message: { role: "user", content: [...historyImages, ...userInputBlocks(opts.input)] },
-  });
+  const blocks = [...historyImages, ...userInputBlocks(opts.input)];
+  const hasImage = blocks.some((block) => block.type === "image");
+
+  // API 는 빈 text block 을 400 으로 거부한다. 이미지가 있으면 빼도 보낼 내용이 남는다.
+  const content = hasImage
+    ? blocks.filter((block) => block.type !== "text" || block.text !== "")
+    : blocks;
+
+  lines.push({ type: "user", message: { role: "user", content } });
 
   return lines;
 }

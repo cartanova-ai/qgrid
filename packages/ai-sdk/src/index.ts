@@ -63,6 +63,7 @@ import {
   parseSSE,
   type PromptHistoryItem,
   type QgridToolDefinition,
+  sniffImageMediaType,
   toQgridTool,
 } from "./utils";
 import { createQgridVideo } from "./video-model";
@@ -90,19 +91,6 @@ function isGrokModel(modelId: string): boolean {
   return modelId.startsWith("grok/");
 }
 
-const IMAGE_SIGNATURES: ReadonlyArray<{ mediaType: string; bytes: readonly number[] }> = [
-  { mediaType: "image/png", bytes: [0x89, 0x50, 0x4e, 0x47] },
-  { mediaType: "image/jpeg", bytes: [0xff, 0xd8, 0xff] },
-  { mediaType: "image/gif", bytes: [0x47, 0x49, 0x46, 0x38] },
-  { mediaType: "image/webp", bytes: [0x52, 0x49, 0x46, 0x46] },
-];
-
-function sniffImageMediaType(bytes: Uint8Array): string | undefined {
-  return IMAGE_SIGNATURES.find((signature) =>
-    signature.bytes.every((byte, index) => bytes[index] === byte),
-  )?.mediaType;
-}
-
 // Grok input image URL for an image file part: an https URL is passed through, bytes become a data
 // URL. Returns undefined for non-image parts and for images the backend cannot fetch.
 function grokImageUrl(part: LanguageModelV3FilePart): string | undefined {
@@ -115,17 +103,13 @@ function grokImageUrl(part: LanguageModelV3FilePart): string | undefined {
     return data.protocol === "https:" || data.protocol === "data:" ? data.href : undefined;
   }
 
-  if (data instanceof Uint8Array) {
-    const resolved = mediaType === "image/*" ? sniffImageMediaType(data) : mediaType;
+  if (!(data instanceof Uint8Array) && /^(https:|data:)/i.test(data)) return data;
 
-    return resolved ? `data:${resolved};base64,${bytesToBase64(data)}` : undefined;
-  }
+  const resolved = mediaType === "image/*" ? sniffImageMediaType(data) : mediaType;
 
-  if (/^(https:|data:)/i.test(data)) return data;
+  if (!resolved) return undefined;
 
-  if (mediaType === "image/*") return undefined;
-
-  return `data:${mediaType};base64,${data}`;
+  return `data:${resolved};base64,${data instanceof Uint8Array ? bytesToBase64(data) : data}`;
 }
 
 type PreparedPrompt = {

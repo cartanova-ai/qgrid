@@ -2028,6 +2028,31 @@ describe("qgrid Grok language model", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("identifies image/* base64 for grok models and drops what it cannot identify", async () => {
+    const calls = stubQuery([grokOutput()]);
+    const result = await qgrid("grok/grok-4.7").doGenerate({
+      prompt: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "describe" },
+            { type: "file", mediaType: "image/*", data: "/9j/4A==" },
+            { type: "file", mediaType: "image/*", data: "AQID" },
+            { type: "file", mediaType: "image/*", data: "http://example.com/a.jpg" },
+          ],
+        },
+      ],
+    } as never);
+
+    expect(calls[0]?.args.input).toEqual([
+      { type: "text", text: "describe", text_elements: [] },
+      { type: "image", url: "data:image/jpeg;base64,/9j/4A==" },
+    ]);
+    expect(result.warnings).toContainEqual(
+      expect.objectContaining({ type: "unsupported", feature: "image input" }),
+    );
+  });
+
   it("still drops image parts for antigravity models with a warning", async () => {
     const calls = stubQuery([grokOutput({ model: "gemini-helium", providerMetadata: undefined })]);
     const { serverUrl } = await serveStubbedFetch();
