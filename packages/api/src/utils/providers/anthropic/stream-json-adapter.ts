@@ -35,7 +35,12 @@ export interface ClaudeStreamJsonLine {
   };
 }
 
+// CLI 는 user 줄이 있어야 실행된다. 새 user 입력이 없는 tool 결과 turn 은 이 안내로 잇는다.
+const CONTINUE_WITH_RESULTS = "Now continue answering the user's request using these results.";
+
 export function userInputToText(input: Array<UserInput>): string {
+  if (input.length === 0) return CONTINUE_WITH_RESULTS;
+
   return input.flatMap((i) => (i.type === "text" ? [i.text] : [])).join("\n");
 }
 
@@ -83,14 +88,16 @@ export function flattenColdHistory(coldHistory: Array<JsonValue>): string {
     } else if (item.type === "message" && item.role === "user") {
       parts.push(`User: ${responseItemText(item)}`);
     } else if (item.type === "function_call") {
+      const callId = jsonString(item.call_id) ?? "";
       const name = jsonString(item.name) ?? "";
       const args = jsonString(item.arguments) ?? JSON.stringify(item.arguments ?? {});
 
-      parts.push(`Tool call: ${name}(${args})`);
+      parts.push(`Tool call ${callId}: ${name}(${args})`);
     } else if (item.type === "function_call_output") {
+      const callId = jsonString(item.call_id) ?? "";
       const output = jsonString(item.output) ?? JSON.stringify(item.output ?? "");
 
-      parts.push(`Tool result: ${output}`);
+      parts.push(`Tool result for call ${callId}: ${output}`);
     }
   }
 

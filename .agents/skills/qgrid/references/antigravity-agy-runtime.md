@@ -293,7 +293,7 @@ Flow:
   `JSON.stringify` for JSON answers), or as `function_call` items with the same tool names in order
   when the reply was a `tool_call` envelope. Retries (no new items), regenerations (different
   reply), and edited or trimmed history are rejected.
-- A resumed turn sends only the current input text. After a clean `end_turn` with `keep`, the record
+- A resumed turn sends only the new tool results at the end of `history` and the current input text. After a clean `end_turn` with `keep`, the record
   is updated and returned to the idle map; any other end (timeout, abort, isolation violation, RPC
   error, other stop reason) closes the session.
 - A resumed turn that fails with a JSON-RPC error before any delta (not a quota error) is retried
@@ -384,8 +384,8 @@ must also advertise `agentCapabilities.promptCapabilities.embeddedContext: true`
 is sent as a `resource` block (step 3).
 Measured: 0.06–0.32 s.
 
-Per fresh session (`runAgyAcpTurn`; a resumed session skips steps 1 and 2 and sends only the current
-input in step 3):
+Per fresh session (`runAgyAcpTurn`; a resumed session skips steps 1 and 2 and sends only the new
+tool results and the current input in step 3):
 
 1. `session/new` with `{ cwd: "/tmp/qgrid-antigravity", mcpServers: [], _meta: { antigravity: {
    systemPrompt: { append: <caller system> } } } }`. The first `session/new` after start took about

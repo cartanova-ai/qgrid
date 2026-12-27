@@ -115,6 +115,7 @@ export interface GenerateRequest {
   timeoutMs?: number;
   abortSignal?: AbortSignal;
   // 매 turn에 전달하는 현재 input과 전체 history.
+  // 새 user 입력. tool 결과만 이어 보내는 turn 이면 비어 있다(결과는 coldHistory 에 있다).
   coldInput: Array<UserInput>;
   coldHistory?: Array<JsonValue>;
   // Provider-neutral cache affinity hints. Direct OpenAI currently receives these while still

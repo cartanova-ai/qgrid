@@ -61,6 +61,10 @@ describe("buildStreamJsonInput", () => {
     expect(lines[0]!.message.content[0]).toHaveProperty("type", "text");
   });
 
+  it("새 user 입력이 없으면 계속하라는 안내가 실행 user 줄이 된다", () => {
+    expect(buildStreamJsonInput({ input: [] }).at(-1)!.message.content[0]!.text).toMatch(/^Now continue/);
+  });
+
   it("tool history(KTD10): function_call/output 도 assistant context 로 평탄화, 실행 user 1줄만", () => {
     const coldHistory: Array<JsonValue> = [
       { type: "function_call", name: "rollDice", arguments: '{"sides":20}', call_id: "tu_1" },
@@ -75,8 +79,8 @@ describe("buildStreamJsonInput", () => {
     expect(userLineCount(lines)).toBe(1); // tool output 이 user 로 재실행되지 않음 (P0-2)
     expect(lines[0]!.type).toBe("assistant");
     const ctx = lines[0]!.message.content[0]!.text;
-    expect(ctx).toContain("Tool call: rollDice");
-    expect(ctx).toContain("Tool result: 17");
+    expect(ctx).toMatch(/Tool call \S+: rollDice/);
+    expect(ctx).toMatch(/Tool result for call \S+: 17/);
     // native tool_use / tool_result 블록이 없어야 함 (text 만)
     for (const line of lines) {
       expect(line.message.content.every((c) => c.type === "text")).toBe(true);

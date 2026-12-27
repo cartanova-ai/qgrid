@@ -12,6 +12,7 @@ import {
   type SessionPinHint,
 } from "../../utils/providers/common/provider-dispatcher";
 import {
+  isJsonObject,
   type JsonValue,
   type ProviderId,
   type UserInput,
@@ -44,7 +45,7 @@ function toolResultsToText(toolResults: QgridToolResultInput[]): string {
     return `Tool result for call ${tr.toolCallId}${name}${errMark}: ${tr.output}`;
   });
 
-  return `${lines.join("\n")}\n\nNow continue answering the user's request using these results.`;
+  return lines.join("\n");
 }
 
 export interface ConvDecision {
@@ -114,8 +115,7 @@ export function decideConvRouting(
   }
 
   return {
-    // tool follow-up도 실행 user 줄에 결과를 사용해 계속 답하라는 안내를 담는다.
-    coldInput: buildDeltaInput(input),
+    coldInput: buildDeltaInput(input, history),
     coldHistory: history,
     systemHash: sysHash,
     promptCacheKey: cacheKey,
@@ -134,12 +134,37 @@ export function decideSessionPin(input: QueryInput): SessionPinHint {
   };
 }
 
-// 후속 turn 의 input: tool 결과가 있으면 그걸 text 로, 없으면 마지막 user(prompt).
-function buildDeltaInput(input: QueryInput): Array<UserInput> {
+// history 에 function_call_output 이 이미 있는 tool call id.
+function answeredCallIds(history: Array<JsonValue>): Set<JsonValue | undefined> {
+  return new Set(
+    history.flatMap((item) =>
+      isJsonObject(item) && item.type === "function_call_output" ? [item.call_id] : [],
+    ),
+  );
+}
+
+// 후속 turn 의 input. tool 결과의 자리는 history 의 tool call 바로 뒤다. 여기에는 새 user 입력만 담고
+// (없으면 빈 배열), 결과는 history 에 없을 때만 text 로 붙인다.
+function buildDeltaInput(input: QueryInput, history: Array<JsonValue> = []): Array<UserInput> {
   if (input.toolResults && input.toolResults.length > 0) {
-    return [{ type: "text", text: toolResultsToText(input.toolResults), text_elements: [] }];
+    const answered = answeredCallIds(history);
+    const missing = input.toolResults.filter((result) => !answered.has(result.toolCallId));
+    const hasNewInput = Boolean(input.input?.length) || input.prompt.length > 0;
+
+    return [
+      ...(missing.length > 0 ? [textInput(toolResultsToText(missing))] : []),
+      ...(hasNewInput ? buildUserInput(input) : []),
+    ];
   }
 
+  return buildUserInput(input);
+}
+
+function textInput(text: string): UserInput {
+  return { type: "text", text, text_elements: [] };
+}
+
+function buildUserInput(input: QueryInput): Array<UserInput> {
   if (input.input && input.input.length > 0) {
     const hasText = input.input.some((part) => part.type === "text");
 
@@ -152,13 +177,13 @@ function buildDeltaInput(input: QueryInput): Array<UserInput> {
     });
 
     if (!hasText && input.prompt.length > 0) {
-      return [{ type: "text", text: input.prompt, text_elements: [] }, ...parts];
+      return [textInput(input.prompt), ...parts];
     }
 
     return parts;
   }
 
-  return [{ type: "text", text: input.prompt, text_elements: [] }];
+  return [textInput(input.prompt)];
 }
 
 // 응답 threadCoord + 요청 시점 정보로 다음 thread 좌표를 발급한다.

@@ -69,6 +69,14 @@ On the next AI SDK call, if prompt history contains tool results for all pending
 4. Send `toolResults`.
 5. Keep the call's `logger` setting. The server reopens the request-log parent for the follow-up and settles it again when the turn ends.
 
+A tool result belongs in one place: `history`, as the `function_call_output` right after its call. Every
+provider reads it there, so the current input carries only a new user message, and is empty when there is
+none. OpenAI and Grok then end the request at the tool result. Anthropic and Antigravity run only a user
+line, so their adapter fills the empty input with a fixed continue instruction. Repeating the results as
+user text billed them twice. The server adds a result to
+the current input only when a direct HTTP caller left it out of `history`. A resumed Antigravity session does
+not receive `history`, so its adapter sends the results at the end of `history` before the current input.
+
 If tool results do not match any pending run, qgrid warns and sends the request without stale `runContext`.
 The registry is keyed per pending run so concurrent `generateText(...tools...)` calls on the same qgrid model instance can finish in any order.
 
@@ -341,9 +349,9 @@ The combined contract requires qgrid server 2.5.4 and
 
 OpenAI follow-ups replay the complete Responses-format history. A valid `runContext` carries opaque `prompt_cache_key` affinity, not a provider thread address.
 
-Anthropic follow-ups do not reuse Claude sessions. qgrid starts a fresh Claude process, replays flattened full history, and sends the tool-result continuation input.
+Anthropic follow-ups do not reuse Claude sessions. qgrid starts a fresh Claude process, replays flattened full history including the tool results, and sends a continue instruction.
 
-Antigravity follow-ups return the previous turn's `runContext.threadCoord`, and a request with tools keeps its ACP session. If the follow-up history is exactly the previous input, the `tool_call` reply as `function_call` items, and their `function_call_output` items, qgrid sends only the tool-result continuation input to that session; otherwise it replays full history on a fresh session (`antigravity-agy-runtime.md`, Session Pinning).
+Antigravity follow-ups return the previous turn's `runContext.threadCoord`, and a request with tools keeps its ACP session. If the follow-up history is exactly the previous input, the `tool_call` reply as `function_call` items, and their `function_call_output` items, qgrid sends only the new tool results and the continue instruction to that session; otherwise it replays full history on a fresh session (`antigravity-agy-runtime.md`, Session Pinning).
 
 ## Request Logs
 

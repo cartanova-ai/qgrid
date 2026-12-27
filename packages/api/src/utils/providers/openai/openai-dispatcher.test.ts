@@ -61,6 +61,22 @@ async function tickTimer(): Promise<void> {
 }
 
 describe("OpenAIDispatcher direct runtime", () => {
+  it("tool 결과로 끝나는 turn 에는 user 메시지를 더하지 않는다", async () => {
+    const seen: OpenAIResponsesOptions[] = [];
+
+    const d = dispatcher((options) => {
+      seen.push(options);
+      return events({ type: "completed", responseId: "r" });
+    });
+
+    const history = [{ type: "function_call_output", call_id: "c1", output: "ok" }];
+
+    await d.onTokenAdded(1, "one", credentials);
+    await d.generate(request({ coldHistory: history, coldInput: [] }));
+
+    expect(seen[0]?.history).toEqual(history);
+  });
+
   it("sends Codex's hosted web search only when the request asks for it", async () => {
     const seen: OpenAIResponsesOptions[] = [];
 

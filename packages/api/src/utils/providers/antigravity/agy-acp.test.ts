@@ -581,7 +581,7 @@ describe("runAgyAcpTurn 세션 고정", () => {
     const output = { type: "function_call_output", call_id: "call_1", output: "42" };
 
     await runAgyAcpTurn(turn([], "U1"), noop, pool);
-    await runAgyAcpTurn(turn([user("U1"), call, output], "Tool result: 42", "sess-1", true), noop, pool);
+    await runAgyAcpTurn(turn([user("U1"), call, output], "continue", "sess-1", true), noop, pool);
     const last = await runAgyAcpTurn(
       turn([user("U1"), call, output, assistant("found it")], "U2", "sess-1"),
       noop,
@@ -589,7 +589,7 @@ describe("runAgyAcpTurn 세션 고정", () => {
     );
 
     expect(last).toMatchObject({ text: "bye", conversationId: "sess-1", sessionTurns: 3 });
-    expect(prompts(servers[0]!).map(([, text]) => text)).toEqual(["U1", "Tool result: 42", "U2"]);
+    expect(prompts(servers[0]!).map(([, text]) => text)).toEqual(["U1", "Tool result for call call_1: 42\n\ncontinue", "U2"]);
   });
 
   it("재시도·재생성처럼 이어 갈 수 없는 history 는 그 세션을 닫고 새 세션에 전체 history 를 재생한다", async () => {

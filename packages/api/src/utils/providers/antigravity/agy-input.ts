@@ -6,7 +6,7 @@
  * 여기 섞지 않는다(세션 `_meta` 로 전달 — agy-acp.ts).
  */
 import { flattenColdHistory, userInputToText } from "../anthropic/stream-json-adapter";
-import { type JsonValue, type UserInput } from "../common/provider-types";
+import { isJsonObject, type JsonValue, type UserInput } from "../common/provider-types";
 
 export const AGY_HISTORY_HEADER = "Prior conversation context:";
 export const AGY_CURRENT_HEADER = "Current user message:";
@@ -23,4 +23,20 @@ export function buildAgyUserMessage(opts: {
   if (!flattened) return current;
 
   return `${AGY_HISTORY_HEADER}\n${flattened}\n\n${AGY_CURRENT_HEADER}\n${current}`;
+}
+
+/** 이어 쓰는 세션은 이전 대화를 이미 갖고 있다. history 끝에 새로 붙은 tool 결과와 현재 입력만 보낸다. */
+export function buildAgyResumeMessage(opts: {
+  coldHistory?: Array<JsonValue>;
+  input: Array<UserInput>;
+}): string {
+  const history = opts.coldHistory ?? [];
+
+  const lastSeen = history.findLastIndex(
+    (item) => !isJsonObject(item) || item.type !== "function_call_output",
+  );
+
+  return [flattenColdHistory(history.slice(lastSeen + 1)), userInputToText(opts.input)]
+    .filter(Boolean)
+    .join("\n\n");
 }
