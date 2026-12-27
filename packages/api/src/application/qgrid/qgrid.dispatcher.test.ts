@@ -8,7 +8,7 @@ import {
 import { systemHash } from "./conv-routing";
 import { OpenAIDispatcher } from "../../utils/providers/openai/openai-dispatcher";
 import { ImageGenerationError } from "../../utils/providers/openai/openai-responses-runtime";
-import { normalizeOpenAIEvent } from "../../utils/providers/openai/openai-backend-protocol";
+import { normalizeOpenAIEvent, type OpenAIResponsesOptions } from "../../utils/providers/openai/openai-backend-protocol";
 import {
   buildAndValidateStrictOutputSchema,
   buildStrictOutputSchema,
@@ -200,35 +200,78 @@ describe("QgridDispatcherClass", () => {
     }
   });
 
-  it.each(["generate", "stream"])("%s yields a completed tool-call message before a speculative later answer", async (mode) => {
-    const tool = JSON.stringify({result: {action: "tool_call", answer: null, toolCalls: [{toolName: "lookupMarker", args: "{}"}]}});
-    const answer = JSON.stringify({result: {action: "answer", answer: {marker: ""}, toolCalls: null}});
-    const provider = new OpenAIDispatcher("https", {clientFactory: () => ({
-      async *responses() {
-        yield normalizeOpenAIEvent({type: "response.output_item.added", item: {id: "preamble", type: "message", phase: "commentary", content: []}})!;
-        yield normalizeOpenAIEvent({type: "response.output_text.delta", item_id: "preamble", delta: "We need request tool structured."})!;
-        yield normalizeOpenAIEvent({type: "response.output_item.done", item: {id: "preamble", type: "message", phase: "commentary", content: [{type: "output_text", text: "We need request tool structured."}]}})!;
-        for (const [id, phase, text] of [["tool", "commentary", tool], ["answer", "final_answer", answer]]) {
-          yield normalizeOpenAIEvent({type: "response.output_item.added", item: {id, type: "message", role: "assistant", phase, content: []}})!;
-          yield normalizeOpenAIEvent({type: "response.output_text.delta", item_id: id, delta: text})!;
-          yield normalizeOpenAIEvent({type: "response.output_item.done", item: {id, type: "message", role: "assistant", phase, content: [{type: "output_text", text}]}})!;
-        }
-        yield normalizeOpenAIEvent({type: "response.completed", response: {id: "r", model: "gpt-6-luna", usage: {input_tokens: 10, output_tokens: 30, total_tokens: 40}}})!;
-      },
-    })});
+  it.each(["generate", "stream"])("%s sends caller tools to OpenAI natively and returns its function calls", async (mode) => {
+    const args = ['{"js":"s.replace(/\\\\s/, \\"\\")"}', '{"q":"우유 \\"1L\\""}'];
+    const responses = vi.fn(async function* (_options: OpenAIResponsesOptions) {
+      yield normalizeOpenAIEvent({type: "response.output_item.added", item: {id: "note", type: "message", phase: "commentary", content: []}})!;
+      yield normalizeOpenAIEvent({type: "response.output_text.delta", item_id: "note", delta: "Looking it up."})!;
+      yield normalizeOpenAIEvent({type: "response.output_item.done", item: {id: "note", type: "message", phase: "commentary", content: [{type: "output_text", text: "Looking it up."}]}})!;
+      for (const [index, value] of args.entries()) {
+        const item = {type: "function_call", call_id: `upstream_${index}`, name: "lookupMarker"};
+        yield normalizeOpenAIEvent({type: "response.output_item.added", item: {...item, arguments: ""}})!;
+        for (const delta of value.match(/.{1,5}/gsu)!) yield normalizeOpenAIEvent({type: "response.function_call_arguments.delta", delta})!;
+        yield normalizeOpenAIEvent({type: "response.output_item.done", item: {...item, arguments: value}})!;
+      }
+      yield normalizeOpenAIEvent({type: "response.completed", response: {id: "r", model: "gpt-6-luna", usage: {input_tokens: 10, output_tokens: 30, total_tokens: 40}}})!;
+    });
+    const provider = new OpenAIDispatcher("https", {clientFactory: () => ({ responses })});
     await provider.onTokenAdded(1, "test", {accessToken: "unused", refreshToken: "", accountId: "unused", accessTokenExpiresAt: Date.now()+60000});
     const dispatcher = new QgridDispatcherClass();
     dispatcher.openaiDispatcher = provider;
-    const input = {model: "openai/gpt-6-luna", prompt: "lookup", tools: [{name: "lookupMarker", inputSchema: {type: "object"}}], jsonSchema: JSON.stringify({type: "object",properties: {marker: {type: "string"}}})};
+    // An open object and an optional field: strict mode would rewrite both.
+    const inputSchema = {type: "object", properties: {q: {type: "string"}, notes: {type: "object", additionalProperties: {}}}};
+    const jsonSchema = JSON.stringify({type: "object", properties: {marker: {type: "string"}}, required: ["marker"], additionalProperties: false});
+    const input = {model: "openai/gpt-6-luna", prompt: "lookup", tools: [{name: "lookupMarker", description: "Look up", inputSchema}], toolChoice: "required" as const, jsonSchema};
     const deltas: string[] = [];
     let result: QueryOutput | undefined;
     if (mode === "generate") result = await dispatcher.query(input);
-    else await dispatcher.queryStream(input, {onDelta: text => deltas.push(text), onComplete: value => {result = value;}, onError: error => {throw error;}});
+    else await dispatcher.queryStream({...input, toolCallIdPrefix: "call_abc"}, {onDelta: text => deltas.push(text), onComplete: value => {result = value;}, onError: error => {throw error;}});
+
+    const sent = responses.mock.calls[0]![0];
+    expect(sent.tools).toEqual([{type: "function", name: "lookupMarker", description: "Look up", parameters: inputSchema, strict: false}]);
+    expect(sent.toolChoice).toBe("required");
+    expect(sent.outputSchema?.schema).toEqual(JSON.parse(jsonSchema));
     expect(result?.finishReason).toBe("tool-calls");
-    expect(result?.content[0]).toMatchObject({type: "tool-call", toolName: "lookupMarker", input: "{}"});
-    expect(result?.usage.output_tokens).toBe(30); // Drain through completion; don't undercount discarded text.
-    if (mode === "stream") expect(deltas.join("")).toBe(tool);
+    expect(result?.content).toMatchObject(args.map((value) => ({type: "tool-call", toolName: "lookupMarker", input: value})));
+    expect(result?.usage.output_tokens).toBe(30);
+
+    if (mode === "stream") {
+      expect(result?.content).toMatchObject([{toolCallId: "call_abc_0"}, {toolCallId: "call_abc_1"}]);
+      // Clients parse the stream as the tool envelope, whichever provider served the turn.
+      expect(JSON.parse(deltas.join(""))).toEqual({result: {action: "tool_call", answer: null, toolCalls: args.map((value) => ({toolName: "lookupMarker", args: value}))}});
+      expect(deltas.length).toBeGreaterThan(args.length);
+    }
     await provider.stop();
+  });
+
+  it.each([
+    ["text", undefined, 'a "b"\n', 'a "b"\n'],
+    ["json", '{"type":"object"}', '{"a":"\\n"}', {a: "\n"}],
+  ])("streams a native %s answer as an answer envelope", async (_kind, jsonSchema, text, answer) => {
+    const dispatcher = new QgridDispatcherClass();
+    dispatcher.openaiDispatcher = {
+      generateStream: async (_req: GenerateRequest, cb: GenerateStreamCallbacks) => {
+        for (const char of text) cb.onDelta(char);
+        cb.onComplete(providerResult({text}));
+      },
+    } as never;
+    const deltas: string[] = [];
+    let output: QueryOutput | undefined;
+    await dispatcher.queryStream(
+      {model: "openai/gpt-6-luna", prompt: "hi", tools: [{name: "search", inputSchema: {type: "object"}}], jsonSchema},
+      {onDelta: (delta) => deltas.push(delta), onComplete: (value) => {output = value;}, onError: vi.fn()},
+    );
+
+    expect(JSON.parse(deltas.join(""))).toEqual({result: {action: "answer", answer, toolCalls: null}});
+    expect(output).toMatchObject({text, finishReason: "stop", content: [{type: "text", text}]});
+  });
+
+  it("rejects a native turn that ends with neither an answer nor a tool call", async () => {
+    const dispatcher = new QgridDispatcherClass();
+    dispatcher.openaiDispatcher = {generate: async () => providerResult({text: ""})} as never;
+    await expect(
+      dispatcher.query({model: "openai/gpt-6-luna", prompt: "hi", tools: [{name: "search", inputSchema: {type: "object"}}]}),
+    ).rejects.toThrow("no answer and no tool call");
   });
 
   it("accepts only boolean thinking values on both query and prepareStream's shared input", () => {
@@ -1229,18 +1272,18 @@ describe("QgridDispatcherClass", () => {
   });
 
   it.each([
-    ["openai", "query"],
-    ["openai", "queryStream"],
+    ["grok", "query"],
+    ["grok", "queryStream"],
     ["anthropic", "query"],
     ["anthropic", "queryStream"],
   ] as const)(
-    // openai 는 composed strict envelope 를 provider 로 보내고, anthropic 은 보내지 않는다
+    // grok 은 composed strict envelope 를 provider 로 보내고, anthropic 은 보내지 않는다
     // (SON-532 — envelope 계약은 프롬프트로 안내). 응답 해석(emulation)은 양쪽 동일하다.
     "%s %s tools + jsonSchema 경로: outputSchema 전달 계약과 envelope 해석",
     async (provider, method) => {
       const dispatcher = new QgridDispatcherClass();
       const model =
-        provider === "openai" ? "openai/gpt-5.5" : "anthropic/claude-sonnet-4-6";
+        provider === "grok" ? "grok/grok-4.7" : "anthropic/claude-sonnet-4-6";
       let request: GenerateRequest | undefined;
       let mappedText: string | undefined;
 
@@ -1251,7 +1294,7 @@ describe("QgridDispatcherClass", () => {
             text: '{"result":{"action":"answer","answer":{"payload":"ok"},"toolCalls":null}}',
           });
         });
-        if (provider === "openai") dispatcher.openaiDispatcher = { generate } as never;
+        if (provider === "grok") dispatcher.grokDispatcher = { generate } as never;
         else dispatcher.anthropicDispatcher = { generate } as never;
 
         const output = await dispatcher.query({ prompt: "hi", model, ...toolsAndSchema });
@@ -1267,8 +1310,8 @@ describe("QgridDispatcherClass", () => {
             );
           },
         );
-        if (provider === "openai") {
-          dispatcher.openaiDispatcher = { generateStream } as never;
+        if (provider === "grok") {
+          dispatcher.grokDispatcher = { generateStream } as never;
         } else {
           dispatcher.anthropicDispatcher = { generateStream } as never;
         }
@@ -1285,7 +1328,7 @@ describe("QgridDispatcherClass", () => {
         );
       }
 
-      if (provider === "openai") {
+      if (provider === "grok") {
         expect(request?.outputSchema).toMatchObject({
           properties: {
             result: {
@@ -1497,7 +1540,7 @@ describe("QgridDispatcherClass antigravity route", () => {
     expect(result.text).toBe('{"result":"ok"}');
   });
 
-  it.each(["openai/gpt-6-luna", "antigravity/gemini-4-hydrogen"])(
+  it.each(["openai/gpt-6-luna", "grok/grok-4.7", "antigravity/gemini-4-hydrogen"])(
     "%s 는 toolChoice required 를 계약에 넣고 글로 답하면 query 와 queryStream 모두 거절한다",
     async (model) => {
       const dispatcher = new QgridDispatcherClass();
@@ -1509,6 +1552,7 @@ describe("QgridDispatcherClass antigravity route", () => {
         cb.onComplete(turn),
       );
       dispatcher.openaiDispatcher = { generate, generateStream } as never;
+      dispatcher.grokDispatcher = { generate, generateStream } as never;
       dispatcher.antigravityDispatcher = { generate, generateStream } as never;
       const args = {
         prompt: "hi",
@@ -1525,6 +1569,12 @@ describe("QgridDispatcherClass antigravity route", () => {
 
       expect(String(onError.mock.calls[0]?.[0])).toContain("a tool call was required");
       for (const req of [generate.mock.calls[0]?.[0], generateStream.mock.calls[0]?.[0]]) {
+        if (model.startsWith("openai/")) {
+          expect(req).toMatchObject({ toolChoice: "required", tools: [{ name: "search" }] });
+          expect(req?.outputSchema).toBeUndefined();
+          continue;
+        }
+
         const contract = req?.systemPrompt ?? JSON.stringify(req?.outputSchema);
         expect(contract).toContain('"tool_call"');
         expect(contract).not.toMatch(/"action":\s*(\{[^}]*)?"answer"/);
@@ -1532,7 +1582,7 @@ describe("QgridDispatcherClass antigravity route", () => {
     },
   );
 
-  it.each(["openai/gpt-6-luna", "antigravity/gemini-4-hydrogen"])(
+  it.each(["grok/grok-4.7", "antigravity/gemini-4-hydrogen"])(
     "%s 스트림의 tool call id 는 클라이언트에 미리 알린 접두사를 쓴다",
     async (model) => {
       const dispatcher = new QgridDispatcherClass();
@@ -1549,7 +1599,7 @@ describe("QgridDispatcherClass antigravity route", () => {
           }),
         ),
       );
-      dispatcher.openaiDispatcher = { generateStream } as never;
+      dispatcher.grokDispatcher = { generateStream } as never;
       dispatcher.antigravityDispatcher = { generateStream } as never;
       const onComplete = vi.fn();
 
@@ -1695,7 +1745,7 @@ describe("QgridDispatcherClass antigravity route", () => {
 
   it("strict schema cache does not collide when tool name and description contain null bytes", () => {
     const schemaA = buildAndValidateStrictOutputSchema({
-      model: "openai/gpt-6-luna",
+      model: "grok/grok-4.7",
       tools: [
         {
           name: "lookup",
@@ -1705,7 +1755,7 @@ describe("QgridDispatcherClass antigravity route", () => {
       ],
     });
     const schemaB = buildAndValidateStrictOutputSchema({
-      model: "openai/gpt-6-luna",
+      model: "grok/grok-4.7",
       tools: [
         {
           name: "lookup\0a",
@@ -1722,7 +1772,7 @@ describe("QgridDispatcherClass antigravity route", () => {
 
   it("strict schema cache keeps required tool calls apart from optional ones", () => {
     const input = {
-      model: "openai/gpt-6-luna",
+      model: "grok/grok-4.7",
       tools: [{ name: "lookup", inputSchema: { type: "object", properties: {} } }],
     };
     const optional = buildAndValidateStrictOutputSchema(input);
@@ -1734,7 +1784,7 @@ describe("QgridDispatcherClass antigravity route", () => {
 
   it("strict schema cache distinguishes lone surrogates from U+FFFD", () => {
     const schemaSurrogate = buildAndValidateStrictOutputSchema({
-      model: "openai/gpt-6-luna",
+      model: "grok/grok-4.7",
       tools: [
         {
           name: "tool_\uD800",
@@ -1744,7 +1794,7 @@ describe("QgridDispatcherClass antigravity route", () => {
       ],
     });
     const schemaReplacement = buildAndValidateStrictOutputSchema({
-      model: "openai/gpt-6-luna",
+      model: "grok/grok-4.7",
       tools: [
         {
           name: "tool_\uFFFD",

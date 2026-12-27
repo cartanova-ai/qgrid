@@ -204,6 +204,7 @@ export interface OpenAIUsage {
 export type OpenAINormalizedEvent =
   | { type: "created"; responseId?: string }
   | { type: "text-delta"; text: string; itemId?: string }
+  | { type: "tool-input-delta"; delta: string }
   | {
       type: "image";
       id?: string;
@@ -330,6 +331,10 @@ export function normalizeOpenAIEvent(raw: JsonValue): OpenAINormalizedEvent | un
     return itemId === undefined
       ? { type: "text-delta", text: delta }
       : { type: "text-delta", text: delta, itemId };
+  }
+
+  if (type === "response.function_call_arguments.delta" && delta !== undefined) {
+    return { type: "tool-input-delta", delta };
   }
 
   if (

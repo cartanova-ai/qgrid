@@ -6,6 +6,8 @@ import {
   type GenerateResult,
   type GenerateStreamCallbacks,
   type GeneratedImage,
+  type ProviderToolCall,
+  type ToolInputEvent,
 } from "../common/provider-dispatcher";
 import { isJsonObject, jsonString } from "../common/provider-types";
 import { ThinkingValidationError } from "../common/thinking";
@@ -195,11 +197,15 @@ const AUTO_IMAGE_TOOL: OpenAIResponseItem = {
  */
 const WEB_SEARCH_TOOL: OpenAIResponseItem = { type: "web_search", external_web_access: true };
 
+function hasFunctionTools(req: GenerateRequest): boolean {
+  return req.tools?.some((tool) => tool.type === "function") ?? false;
+}
+
 function requestOptions(req: GenerateRequest): OpenAIResponsesOptions {
   const { outputFormat, ...imageControls } = req.imageGenerationOptions ?? {};
   const auto = req.imageGeneration === "auto";
 
-  if (auto && req.outputSchema) {
+  if (auto && (req.outputSchema || hasFunctionTools(req))) {
     throw new ImageGenerationError(
       "gate",
       "Automatic image generation does not support structured output or external tools",
@@ -220,10 +226,14 @@ function requestOptions(req: GenerateRequest): OpenAIResponsesOptions {
     options.tools = [AUTO_IMAGE_TOOL];
   }
 
-  // Function tools reach OpenAI through qgrid's tool emulation; only hosted search goes native.
-  if (req.tools?.some((tool) => tool.type === "web_search")) {
-    options.tools = [...(options.tools ?? []), WEB_SEARCH_TOOL];
+  if (req.tools?.length) {
+    options.tools = [
+      ...(options.tools ?? []),
+      ...req.tools.map((tool) => (tool.type === "web_search" ? WEB_SEARCH_TOOL : { ...tool })),
+    ];
   }
+
+  if (req.toolChoice) options.toolChoice = req.toolChoice;
 
   const reasoning = asReasoning(req);
 
@@ -254,7 +264,7 @@ function requestOptions(req: GenerateRequest): OpenAIResponsesOptions {
 }
 
 /**
- * Codex Responses on the shared token pool: text, tool emulation, and chat-driven images. Keeps
+ * Codex Responses on the shared token pool: text, function tools, and chat-driven images. Keeps
  * one direct client per token and retires it when the pool invalidates that token.
  */
 export class OpenAIResponsesRuntime {
@@ -281,14 +291,18 @@ export class OpenAIResponsesRuntime {
       );
 
     try {
-      cb.onComplete(await this.run(req, cb.onDelta));
+      cb.onComplete(await this.run(req, cb.onDelta, cb.onToolInput));
     } catch (error) {
       cb.onError(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
   }
 
-  async run(req: GenerateRequest, onDelta?: (text: string) => void): Promise<GenerateResult> {
+  async run(
+    req: GenerateRequest,
+    onDelta?: (text: string) => void,
+    onToolInput?: (event: ToolInputEvent) => void,
+  ): Promise<GenerateResult> {
     if (req.thinking === false) {
       const model = req.model ?? "";
 
@@ -320,7 +334,7 @@ export class OpenAIResponsesRuntime {
     try {
       if (signal.aborted) throw abortError(signal);
 
-      return await this.runDirect(lease, { ...req, abortSignal: signal }, onDelta);
+      return await this.runDirect(lease, { ...req, abortSignal: signal }, onDelta, onToolInput);
     } finally {
       this.inFlight--;
       lease.release();
@@ -331,6 +345,7 @@ export class OpenAIResponsesRuntime {
     selection: TokenSelection,
     req: GenerateRequest,
     onDelta?: (text: string) => void,
+    onToolInput?: (event: ToolInputEvent) => void,
   ): Promise<GenerateResult> {
     const startedAt = Date.now();
     let firstDeltaAt: number | undefined;
@@ -343,7 +358,8 @@ export class OpenAIResponsesRuntime {
       req.onProgress?.({ ttftMs: firstDeltaAt - startedAt });
     };
 
-    let outputMessageAccepted = false;
+    const functionTools = hasFunctionTools(req);
+    const toolCalls: ProviderToolCall[] = [];
     const messagePhases = new Map<string, string>();
     const streamedMessageIds = new Set<string>();
 
@@ -396,7 +412,7 @@ export class OpenAIResponsesRuntime {
         const itemPhase = event.type === "output-item" ? jsonString(event.item.phase) : undefined;
 
         if (
-          req.stopAfterOutputMessage &&
+          functionTools &&
           event.type === "output-item" &&
           event.item.type === "message" &&
           itemId !== undefined &&
@@ -406,9 +422,7 @@ export class OpenAIResponsesRuntime {
         }
 
         if (event.type === "text-delta") {
-          if (outputMessageAccepted) continue;
-
-          if (req.stopAfterOutputMessage && event.itemId) {
+          if (functionTools && event.itemId) {
             // Buffer commentary/unclassified messages until their completed item.
             // Known final answers retain incremental streaming.
             if (messagePhases.get(event.itemId) !== "final_answer") continue;
@@ -422,8 +436,7 @@ export class OpenAIResponsesRuntime {
           event.type === "output-item" &&
           event.completed &&
           event.item.type === "message" &&
-          !outputMessageAccepted &&
-          req.stopAfterOutputMessage &&
+          functionTools &&
           Array.isArray(event.item.content)
         ) {
           const messageText = event.item.content
@@ -437,22 +450,37 @@ export class OpenAIResponsesRuntime {
             })
             .join("");
 
-          // A valid client tool request ends this application turn. Later answers cannot
-          // know its result yet. Never split/repair malformed JSON within a message.
-          const phase = itemPhase;
-
-          if (messageText) outputMessageAccepted = req.stopAfterOutputMessage(messageText, phase);
-
           if (
             itemId !== undefined &&
             !streamedMessageIds.has(itemId) &&
-            (phase !== "commentary" || outputMessageAccepted) &&
+            itemPhase !== "commentary" &&
             messageText
           ) {
             markFirstDelta();
             text += messageText;
             onDelta?.(messageText);
-            streamedMessageIds.add(itemId);
+          }
+        } else if (functionTools && event.type === "tool-input-delta") {
+          markFirstDelta();
+          onToolInput?.({ type: "delta", delta: event.delta });
+        } else if (
+          functionTools &&
+          event.type === "output-item" &&
+          event.item.type === "function_call"
+        ) {
+          const toolCallId = jsonString(event.item.call_id);
+          const toolName = jsonString(event.item.name);
+          const input = jsonString(event.item.arguments);
+
+          if (toolCallId === undefined || toolName === undefined || input === undefined) {
+            throw new Error("OpenAI returned an incomplete function call");
+          }
+
+          if (event.completed) {
+            toolCalls.push({ toolCallId, toolName, input });
+            onToolInput?.({ type: "end" });
+          } else {
+            onToolInput?.({ type: "start", toolName });
           }
         } else if (event.type === "image") {
           if (auto) throw new ImageGenerationError("incomplete", "Unexpected image output");
@@ -616,6 +644,8 @@ export class OpenAIResponsesRuntime {
     const result = driverResult();
 
     if (images.length) result.images = images;
+
+    if (toolCalls.length) result.toolCalls = toolCalls;
 
     return result;
   }

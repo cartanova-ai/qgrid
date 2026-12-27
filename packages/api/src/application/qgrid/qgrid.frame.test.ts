@@ -1387,7 +1387,7 @@ describe("QgridFrame.queryStream request logging", () => {
   });
 
   it.each([
-    ["openai", "openai/gpt-5.6-terra", "gpt-5.6-terra"],
+    ["grok", "grok/grok-4.7", "grok-4.7"],
     ["anthropic", "anthropic/claude-sonnet-4-6", "claude-sonnet-4-6"],
   ] as const)(
     "finishes a malformed %s structured stream through the real dispatcher without hanging",
@@ -1433,8 +1433,8 @@ describe("QgridFrame.queryStream request logging", () => {
           });
         },
       );
-      if (provider === "openai") {
-        dispatcher.openaiDispatcher = { generateStream } as never;
+      if (provider === "grok") {
+        dispatcher.grokDispatcher = { generateStream } as never;
       } else {
         dispatcher.anthropicDispatcher = { generateStream } as never;
       }
@@ -3236,7 +3236,7 @@ describe("QgridFrame Grok query contract (U11)", () => {
     expect(reply.header).not.toHaveBeenCalled();
   });
 
-  it("runs grok tools through the same structured-output emulation as openai (D8)", async () => {
+  it("keeps grok tools on the structured-output emulation while openai takes them natively (D8)", async () => {
     const tools = [
       {
         name: "get_weather",
@@ -3248,7 +3248,10 @@ describe("QgridFrame Grok query contract (U11)", () => {
       result: { action: "tool_call", answer: null, toolCalls: [{ toolName: "get_weather", args: '{"city":"Seoul"}' }] },
     });
     const grok = directProvider(grokTurn({ text: envelope }));
-    const openai = directProvider(grokTurn({ text: envelope, model: "gpt-6-sol", providerMetadata: undefined }));
+    const openai = directProvider(grokTurn({
+      text: "", model: "gpt-6-sol", providerMetadata: undefined,
+      toolCalls: [{ toolCallId: "upstream", toolName: "get_weather", input: '{"city":"Seoul"}' }],
+    }));
     const routing = new QgridDispatcherClass({ grokDispatcher: grok });
     routing.openaiDispatcher = openai as never;
 
@@ -3259,7 +3262,10 @@ describe("QgridFrame Grok query contract (U11)", () => {
     const openaiReq = openai.generate.mock.calls[0]![0];
     // No native tool plumbing: the envelope schema is the only tool contract on the wire.
     expect(grokReq.tools).toBeUndefined();
-    expect(grokReq.outputSchema).toEqual(openaiReq.outputSchema);
+    expect(JSON.stringify(grokReq.outputSchema)).toContain('"tool_call"');
+    expect(openaiReq.outputSchema).toBeUndefined();
+    expect(openaiReq.stopAfterOutputMessage).toBeUndefined();
+    expect(openaiReq.tools).toMatchObject([{ type: "function", name: "get_weather", strict: false }]);
     expect(typeof grokReq.stopAfterOutputMessage).toBe("function");
     for (const out of [grokOut, openaiOut]) {
       expect(out.finishReason).toBe("tool-calls");

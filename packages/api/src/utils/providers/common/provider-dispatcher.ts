@@ -105,7 +105,7 @@ export interface GenerateRequest {
   outputSchema?: JsonValue;
   // A completed control message can yield to the caller before speculative later text.
   // The transport must still drain to completion for usage, cancellation and errors.
-  stopAfterOutputMessage?: (text: string, phase?: string) => boolean;
+  stopAfterOutputMessage?: (text: string) => boolean;
   effort?: string;
   thinking?: boolean;
   verbosity?: Verbosity;
@@ -134,8 +134,10 @@ export interface GenerateRequest {
   // Opaque provider namespaces (for example `providerOptions.xai`). Each dispatcher validates its
   // own namespace; other providers ignore it.
   providerOptions?: { [key: string]: JsonValue | undefined };
-  // Native tools for providers that accept them on the wire (Grok).
+  // Native tools for providers that accept them on the wire (OpenAI, Grok).
   tools?: ToolDefinition[];
+  // The turn must call one of the native function `tools` (OpenAI).
+  toolChoice?: "required";
   // Reports run facts as soon as they are known, before the turn completes. Each call carries only
   // the fields that just became known; a failover reports the next token again.
   onProgress?: (progress: GenerateProgress) => void;
@@ -192,7 +194,15 @@ export interface StreamCallbacks<TComplete> {
 
 // 상위(qgrid.dispatcher)로 가는 스트림 콜백. onComplete 는 non-stream 의 GenerateResult 와
 // 동일 shape(tokenName/threadCoord 포함)를 받아, 두 경로가 같은 일급 타입을 공유한다.
-export type GenerateStreamCallbacks = StreamCallbacks<GenerateResult>;
+export type GenerateStreamCallbacks = StreamCallbacks<GenerateResult> & {
+  // Native function calls, one at a time in call order.
+  onToolInput?: (event: ToolInputEvent) => void;
+};
+
+export type ToolInputEvent =
+  | { type: "start"; toolName: string }
+  | { type: "delta"; delta: string }
+  | { type: "end" };
 
 export interface ProviderDispatcher {
   generate(req: GenerateRequest): Promise<GenerateResult>;

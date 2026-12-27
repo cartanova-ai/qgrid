@@ -446,7 +446,7 @@ describe("OpenAIDispatcher direct runtime", () => {
     await d.onTokenAdded(1, "one", credentials);
     const deltas: string[] = [];
     const complete = vi.fn();
-    await d.generateStream(request({stopAfterOutputMessage: () => false}), {
+    await d.generateStream(request({tools: [{type: "function" as const, name: "lookup", parameters: {type: "object"}}]}), {
       onDelta: (v) => deltas.push(v),
       onComplete: complete,
       onError: vi.fn(),
@@ -473,17 +473,17 @@ describe("OpenAIDispatcher direct runtime", () => {
     expect(progress).toHaveBeenCalledTimes(2);
   });
 
-  it("still rejects an upstream failure after accepting a completed output message", async () => {
+  it("still rejects an upstream failure after a completed function call", async () => {
     const failure = new Error("upstream failed after tool request");
     const d = dispatcher(() => events(
-      {type: "text-delta", text: "tool request"},
-      {type: "output-item", completed: true, item: {type: "message", content: [{type: "output_text", text: "tool request"}]}},
+      {type: "output-item", item: {type: "function_call", call_id: "c", name: "lookup", arguments: ""}},
+      {type: "output-item", completed: true, item: {type: "function_call", call_id: "c", name: "lookup", arguments: "{}"}},
       {type: "error", error: failure},
     ));
     await d.onTokenAdded(1, "one", credentials);
     const complete = vi.fn();
     const onError = vi.fn();
-    await expect(d.generateStream(request({stopAfterOutputMessage: () => true}), {onDelta: vi.fn(), onComplete: complete, onError})).rejects.toBe(failure);
+    await expect(d.generateStream(request({tools: [{type: "function" as const, name: "lookup", parameters: {type: "object"}}]}), {onDelta: vi.fn(), onComplete: complete, onError})).rejects.toBe(failure);
     expect(complete).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(failure);
   });

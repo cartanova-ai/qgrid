@@ -20,6 +20,7 @@ import {
   type GenerateStreamCallbacks,
   type MediaDispatcher,
   type ProviderDispatcher,
+  type ProviderFunctionToolDefinition,
   type StreamCallbacks,
   type VoiceDispatcher,
 } from "../../utils/providers/common/provider-dispatcher";
@@ -45,6 +46,7 @@ import {
   maskToken,
   ProcessError,
   type ProviderStartupState,
+  type QgridTool,
   type QueryInput,
   type QueryOutput,
   type TokenStats,
@@ -53,6 +55,7 @@ import { composeSystemWithSchemaContract, isColdSpawnProvider } from "./schema-p
 import { type TokenSubscriber } from "./token-subscriber";
 import {
   applyToolCallEmulation,
+  createEnvelopeWriter,
   type EnvelopeParseCache,
   isToolCallEnvelope,
 } from "./tool-emulation";
@@ -310,9 +313,17 @@ export class QgridDispatcherClass {
     let parsedEnvelope: EnvelopeParseCache | undefined;
 
     const result = await dispatcher.generate({
-      ...buildDirectRequest(input, route.model, outputSchema, answerKind, abortSignal, (cache) => {
-        parsedEnvelope = cache;
-      }),
+      ...buildDirectRequest(
+        input,
+        provider,
+        route.model,
+        outputSchema,
+        answerKind,
+        abortSignal,
+        (cache) => {
+          parsedEnvelope = cache;
+        },
+      ),
       promptCacheKey: input.imageGeneration ? undefined : decision.promptCacheKey,
       preferredTokenId:
         input.preferredTokenId ?? (input.imageGeneration ? undefined : decision.preferredTokenId),
@@ -334,6 +345,7 @@ export class QgridDispatcherClass {
       answerKind,
       toolChoice: input.toolChoice,
       parsedEnvelope,
+      nativeToolCalls: usesNativeTools(provider) ? (result.toolCalls ?? []) : undefined,
     });
   }
 
@@ -418,10 +430,17 @@ export class QgridDispatcherClass {
 
     let parsedEnvelope: EnvelopeParseCache | undefined;
 
+    // The stream contract carries tool turns as envelope text, so native deltas are rewritten into it.
+    const envelopeWriter =
+      input.tools?.length && usesNativeTools(provider)
+        ? createEnvelopeWriter(answerKind, cb.onDelta)
+        : undefined;
+
     await dispatcher.generateStream(
       {
         ...buildDirectRequest(
           input,
+          provider,
           route.model,
           outputSchema,
           answerKind,
@@ -436,11 +455,13 @@ export class QgridDispatcherClass {
         coldHistory: decision.coldHistory,
       },
       {
-        onDelta: cb.onDelta,
+        onDelta: envelopeWriter?.text ?? cb.onDelta,
+        onToolInput: envelopeWriter?.toolInput,
         onThreadId: cb.onThreadId,
         onTurnId: cb.onTurnId,
         onComplete: (turnResult) => {
           this.recordCompleted(provider, turnResult.tokenName);
+          envelopeWriter?.end();
           cb.onComplete(
             applyToolCallEmulation(toEmulationResult(turnResult, input.serviceTier), input.tools, {
               threadCoord: issueConvContext(
@@ -452,6 +473,7 @@ export class QgridDispatcherClass {
               toolChoice: input.toolChoice,
               toolCallIdPrefix: input.toolCallIdPrefix,
               parsedEnvelope,
+              nativeToolCalls: usesNativeTools(provider) ? (turnResult.toolCalls ?? []) : undefined,
             }),
           );
         },
@@ -461,9 +483,15 @@ export class QgridDispatcherClass {
   }
 }
 
+// OpenAI takes caller tools as native functions; every other provider uses the tool envelope.
+function usesNativeTools(provider: string | undefined): boolean {
+  return provider === "openai";
+}
+
 // Direct provider(OpenAI, Grok) 공통 요청 필드. cache affinity 필드는 stream 여부에 따라 호출부가 채운다.
 function buildDirectRequest(
   input: InternalQueryInput,
+  provider: ProviderId,
   model: string,
   outputSchema: JsonValue | undefined,
   answerKind: "json" | "text",
@@ -477,9 +505,10 @@ function buildDirectRequest(
     model,
     systemPrompt: input.system,
     outputSchema,
-    stopAfterOutputMessage: input.tools?.length
-      ? (text, phase) => isToolCallEnvelope(text, input.tools!, answerKind, phase, onParsedEnvelope)
-      : undefined,
+    stopAfterOutputMessage:
+      input.tools?.length && !usesNativeTools(provider)
+        ? (text) => isToolCallEnvelope(text, input.tools!, answerKind, onParsedEnvelope)
+        : undefined,
     thinking: input.thinking,
     effort: input.thinking === false ? undefined : input.effort,
     verbosity: input.verbosity,
@@ -495,12 +524,32 @@ function buildDirectRequest(
 
   if (input.webSearch) request.tools = [{ type: "web_search" }];
 
+  if (input.tools?.length && usesNativeTools(provider)) {
+    request.tools = [...(request.tools ?? []), ...input.tools.map(toFunctionTool)];
+    request.toolChoice = input.toolChoice;
+  }
+
   // Opaque namespaces; the Grok dispatcher reads `xai`, OpenAI ignores it.
   if (input.providerOptions?.xai) {
     request.providerOptions = { xai: { ...input.providerOptions.xai } };
   }
 
   return request;
+}
+
+function toFunctionTool(tool: QgridTool): ProviderFunctionToolDefinition {
+  const definition: ProviderFunctionToolDefinition = {
+    type: "function",
+    name: tool.name,
+    // SAFETY: the request arrived as JSON, and the schema pipeline has already serialized it.
+    parameters: tool.inputSchema as JsonValue,
+    // Strict mode rewrites optional fields and open objects, and Astra's backend rejects it.
+    strict: false,
+  };
+
+  if (tool.description) definition.description = tool.description;
+
+  return definition;
 }
 
 interface ProviderRoute {
@@ -642,9 +691,11 @@ export function buildAndValidateStrictOutputSchema(
 
   if (cached !== undefined) return cached;
 
-  const rawSchema = input.tools?.length
+  const emulatedTools = usesNativeTools(provider) ? undefined : input.tools;
+
+  const rawSchema = emulatedTools?.length
     ? buildToolCallSchema(
-        input.tools,
+        emulatedTools,
         validated.outputSchema,
         validated.serializedToolSchemas,
         input.toolChoice,

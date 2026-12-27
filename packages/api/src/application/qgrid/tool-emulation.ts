@@ -3,6 +3,10 @@ import { Buffer } from "node:buffer";
 import { getLogger } from "@logtape/logtape";
 import { z } from "zod";
 
+import {
+  type ProviderToolCall,
+  type ToolInputEvent,
+} from "../../utils/providers/common/provider-dispatcher";
 import { jsonString, type JsonValue } from "../../utils/providers/common/provider-types";
 
 // 응답(모델 출력) envelope 의 자원 한도. caller 스키마 전처리 한도(CALLER_SCHEMA_LIMITS)와 값이
@@ -102,6 +106,8 @@ interface ToolCallEmulationOptions {
   toolChoice?: QueryInput["toolChoice"];
   toolCallIdPrefix?: string;
   parsedEnvelope?: EnvelopeParseCache;
+  // Set when the provider took `tools` natively: `result.text` is then the answer, not an envelope.
+  nativeToolCalls?: ProviderToolCall[];
 }
 
 export function applyToolCallEmulation(
@@ -109,7 +115,7 @@ export function applyToolCallEmulation(
   tools: QgridTool[] | undefined,
   options: ToolCallEmulationOptions,
 ): QueryOutput {
-  const { threadCoord, images, answerKind, toolChoice, parsedEnvelope } = options;
+  const { threadCoord, images, answerKind, toolChoice, parsedEnvelope, nativeToolCalls } = options;
 
   const toolCallIdPrefix =
     options.toolCallIdPrefix ?? `call_${Math.random().toString(36).slice(2, 10)}`;
@@ -120,18 +126,32 @@ export function applyToolCallEmulation(
     return answerOutput(result, result.text, images, runContext);
   }
 
-  const parsed =
-    parsedEnvelope && parsedEnvelope.text === result.text
+  if (nativeToolCalls?.length) {
+    const toolCalls = nativeToolCalls.map(({ toolName, input }) => ({ toolName, args: input }));
+
+    return toolCallOutput(result, toolCalls, toolCallIdPrefix, images, runContext);
+  }
+
+  const parsed = nativeToolCalls
+    ? undefined
+    : parsedEnvelope && parsedEnvelope.text === result.text
       ? parsedEnvelope.parsed
       : parseEnvelope(result.text, tools, answerKind);
 
-  if (parsed.action === "tool_call") {
+  if (parsed?.action === "tool_call") {
     return toolCallOutput(result, parsed.toolCalls, toolCallIdPrefix, images, runContext);
   }
 
   // Cold-spawn providers get the contract as prompt text only, so the model can still break it.
   if (toolChoice === "required") {
     throw new ToolCallEmulationError("a tool call was required, but the model answered");
+  }
+
+  if (!parsed) {
+    // Commentary is left out of `text`, so a turn of commentary alone ends up here.
+    if (!result.text) throw new ToolCallEmulationError("the model gave no answer and no tool call");
+
+    return answerOutput(result, result.text, images, runContext);
   }
 
   const textAnswer =
@@ -144,78 +164,87 @@ export function applyToolCallEmulation(
   return answerOutput(result, textAnswer, images, runContext);
 }
 
-const commentaryToolCallControl = z.looseObject({
-  result: z.looseObject({ action: z.literal("tool_call") }),
-});
+function escapeJsonString(text: string): string {
+  return JSON.stringify(text).slice(1, -1);
+}
+
+/**
+ * Rewrites a native text or tool-call stream as envelope text, the stream format qgrid clients
+ * parse for every provider. A turn is either an answer or tool calls, as in the envelope itself.
+ */
+export function createEnvelopeWriter(answerKind: AnswerKind, write: (text: string) => void) {
+  const answerQuote = answerKind === "text" ? '"' : "";
+  let action: EnvelopeResponse["action"] | undefined;
+
+  return {
+    text(delta: string): void {
+      if (action === "tool_call") return;
+
+      if (!action) write(`{"result":{"action":"answer","answer":${answerQuote}`);
+      action = "answer";
+      write(answerKind === "text" ? escapeJsonString(delta) : delta);
+    },
+
+    toolInput(event: ToolInputEvent): void {
+      if (action === "answer") return;
+
+      if (event.type === "start") {
+        write(action ? "," : '{"result":{"action":"tool_call","answer":null,"toolCalls":[');
+        action = "tool_call";
+        write(`{"toolName":${JSON.stringify(event.toolName)},"args":"`);
+      } else if (event.type === "delta") {
+        write(escapeJsonString(event.delta));
+      } else {
+        write('"}');
+      }
+    },
+
+    end(): void {
+      if (action === "answer") write(`${answerQuote},"toolCalls":null}}`);
+
+      if (action === "tool_call") write("]}}");
+    },
+  };
+}
 
 export function isToolCallEnvelope(
   text: string,
   tools: QgridTool[],
   answerKind: AnswerKind,
-  phase?: string,
   onParsed?: (cache: EnvelopeParseCache) => void,
 ): boolean {
-  let preParsed: JsonValue | undefined;
-
-  if (phase === "commentary") {
-    // Commentary is not the structured answer. Only an explicit tool control
-    // object is eligible, and that object must still pass the strict parser.
-    if (Buffer.byteLength(text, "utf8") > STRUCTURED_ENVELOPE_LIMITS.maxUtf8Bytes) {
-      throw new ToolCallEmulationError(
-        `tool envelope exceeds UTF-8 byte limit of ${STRUCTURED_ENVELOPE_LIMITS.maxUtf8Bytes}`,
-      );
-    }
-
-    try {
-      preParsed = JSON.parse(text);
-    } catch {
-      return false;
-    }
-
-    if (!commentaryToolCallControl.safeParse(preParsed).success) return false;
-  }
-
-  const parsed = parseEnvelope(text, tools, answerKind, preParsed);
+  const parsed = parseEnvelope(text, tools, answerKind);
   onParsed?.({ text, parsed });
 
   return parsed.action === "tool_call";
 }
 
-function parseEnvelope(
-  text: string,
-  tools: QgridTool[],
-  answerKind: AnswerKind,
-  preParsed?: JsonValue,
-) {
+function parseEnvelope(text: string, tools: QgridTool[], answerKind: AnswerKind) {
   let value: JsonValue;
 
-  if (preParsed !== undefined) {
-    value = preParsed;
-  } else {
-    if (Buffer.byteLength(text, "utf8") > STRUCTURED_ENVELOPE_LIMITS.maxUtf8Bytes) {
-      throw new ToolCallEmulationError(
-        `tool envelope exceeds UTF-8 byte limit of ${STRUCTURED_ENVELOPE_LIMITS.maxUtf8Bytes}`,
-      );
-    }
+  if (Buffer.byteLength(text, "utf8") > STRUCTURED_ENVELOPE_LIMITS.maxUtf8Bytes) {
+    throw new ToolCallEmulationError(
+      `tool envelope exceeds UTF-8 byte limit of ${STRUCTURED_ENVELOPE_LIMITS.maxUtf8Bytes}`,
+    );
+  }
 
-    try {
-      value = JSON.parse(text);
-    } catch (error) {
-      // 관용 폴백 없음. openai 는 envelope 이 structured output 으로 강제되므로 여기 도달한
-      // 비 JSON 은 버그다. anthropic 은 계약을 프롬프트로만 안내하므로(SON-532) 비 JSON 이
-      // "예상 가능한 모델 실패"지만, 그래도 구제하지 않는다 — 과거의 텍스트 구제는 퇴화
-      // 봉투를 답변으로 흘려보내 조용한 오염을 만들었다(2026-07 medpath, 13.5k 건).
-      // 정직한 실패가 보여야 소비자가 재시도하거나 근본 원인을 고친다.
-      // 진단에는 위반 원문의 머리가 필요하다(SON-495 전례) — parse 에러 위치만으로는
-      // "프로즈로 답했는지 / 펜스가 남았는지 / JSON 이 잘렸는지"를 구분할 수 없다.
-      const head = JSON.stringify(text.slice(0, 200));
-      logger.warn(
-        `tool envelope parse failed: ${error instanceof Error ? error.message : String(error)}; head=${head}`,
-      );
-      throw new ToolCallEmulationError(
-        `invalid tool envelope (response is not JSON — the model ignored the envelope contract; retry is the caller's decision): ${error instanceof Error ? error.message : String(error)}; response head: ${head}`,
-      );
-    }
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    // 관용 폴백 없음. grok 은 envelope 이 structured output 으로 강제되므로 여기 도달한
+    // 비 JSON 은 버그다. anthropic 은 계약을 프롬프트로만 안내하므로(SON-532) 비 JSON 이
+    // "예상 가능한 모델 실패"지만, 그래도 구제하지 않는다 — 과거의 텍스트 구제는 퇴화
+    // 봉투를 답변으로 흘려보내 조용한 오염을 만들었다(2026-07 medpath, 13.5k 건).
+    // 정직한 실패가 보여야 소비자가 재시도하거나 근본 원인을 고친다.
+    // 진단에는 위반 원문의 머리가 필요하다(SON-495 전례) — parse 에러 위치만으로는
+    // "프로즈로 답했는지 / 펜스가 남았는지 / JSON 이 잘렸는지"를 구분할 수 없다.
+    const head = JSON.stringify(text.slice(0, 200));
+    logger.warn(
+      `tool envelope parse failed: ${error instanceof Error ? error.message : String(error)}; head=${head}`,
+    );
+    throw new ToolCallEmulationError(
+      `invalid tool envelope (response is not JSON — the model ignored the envelope contract; retry is the caller's decision): ${error instanceof Error ? error.message : String(error)}; response head: ${head}`,
+    );
   }
 
   assertStructuredEnvelopeComplexity(value);
