@@ -146,7 +146,8 @@ const { text } = await generateText({
 });
 ```
 
-Tool calls work through the qgrid server's structured output emulation.
+`openai/` models take tools as native functions. For the other providers the qgrid
+server emulates tool calls through structured output.
 The AI SDK manages tool execution; qgrid handles only each turn's LLM call.
 Executable tools require a bounded `stopWhen` so the AI SDK continues after a
 tool-call step and asks the model for the final response.

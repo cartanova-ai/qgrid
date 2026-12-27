@@ -145,7 +145,8 @@ const { text } = await generateText({
 });
 ```
 
-tool-call은 qgrid 서버의 structured output emulation으로 동작합니다.
+`openai/` 모델에는 tool을 네이티브 function으로 넘깁니다. 다른 provider의 tool-call은
+qgrid 서버의 structured output emulation으로 동작합니다.
 AI SDK가 tool 실행을 관리하고, qgrid는 각 턴의 LLM 호출만 담당합니다.
 실행 가능한 tool을 쓸 때는 제한이 있는 `stopWhen`을 지정해야 AI SDK가
 tool-call 턴 뒤에도 계속 진행해 모델의 최종 응답을 받습니다.

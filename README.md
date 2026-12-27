@@ -21,7 +21,7 @@ Qgrid solves this with an AI SDK `LanguageModelV3` custom provider over four sub
 
 As a result:
 
-- **Tool Calling** — The AI SDK's `tools` option works as-is across all four providers. The server produces tool-call shapes through structured output emulation, and the AI SDK manages tool execution.
+- **Tool Calling** — The AI SDK's `tools` option works as-is across all four providers. The server sends tools to OpenAI as native functions and emulates tool calls through structured output for the others, and the AI SDK manages tool execution.
 - **Multi-step Agent Loop** — `stopWhen` and `maxSteps` automatically repeat tool-call → tool execution → next turn. You can build agents on a subscription token.
 - **Structured Output** — Request a JSON schema with `Output.object({ schema })`. OpenAI and Grok enforce it through constrained decoding; Anthropic and Antigravity deliver the caller's original schema as prompt guidance in plain text mode (no `--json-schema` scoring or hidden retries), strip code fences, and rely on validation in the consumer's zod. Non-conforming output fails honestly instead of returning broken JSON.
 - **Prompt Caching** — Pass a `sessionKey` to derive stable, opaque prompt-cache affinity on OpenAI and Grok while Qgrid replays the full history on every request, or to pin and resume the ACP session on Antigravity.

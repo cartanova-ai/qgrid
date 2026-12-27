@@ -21,7 +21,7 @@ Qgrid는 네 구독 기반 런타임 위에 AI SDK `LanguageModelV3` custom prov
 
 덕분에:
 
-- **Tool Calling** — AI SDK의 `tools` 옵션이 네 provider 모두에서 그대로 동작. 서버가 structured output emulation으로 tool-call 형태를 만들고, AI SDK가 tool 실행을 관리.
+- **Tool Calling** — AI SDK의 `tools` 옵션이 네 provider 모두에서 그대로 동작. 서버가 OpenAI에는 tool을 네이티브 function으로 넘기고, 나머지 provider에서는 structured output emulation으로 tool-call 형태를 만들며, AI SDK가 tool 실행을 관리.
 - **Multi-step Agent Loop** — `stopWhen`, `maxSteps`로 tool-call → tool 실행 → 다음 턴을 자동 반복. 구독 토큰으로 agent를 만들 수 있음.
 - **Structured Output** — `Output.object({ schema })` 로 JSON schema를 요청합니다. OpenAI와 Grok은 디코딩 단계에서 schema를 강제(constrained decoding)합니다. Anthropic과 Antigravity는 `--json-schema` 채점이나 숨은 재시도 없이 호출자 원본 schema를 시스템 프롬프트 말미에 텍스트로 주입해 평문 모드로 생성하고 코드 펜스만 제거하며, 검증은 호출자의 zod가 맡아 위반 출력이 깨진 JSON 대신 명시적 검증 실패로 드러납니다.
 - **Prompt Caching** — `sessionKey`를 넘기면 OpenAI·Grok에서는 매 요청 전체 history를 재전송하면서 안정적인 불투명 `prompt_cache_key` affinity를 유지하고, Antigravity에서는 직전 턴의 ACP 세션을 핀으로 이어 씁니다.
