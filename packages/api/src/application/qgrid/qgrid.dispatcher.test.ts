@@ -1532,6 +1532,47 @@ describe("QgridDispatcherClass antigravity route", () => {
     },
   );
 
+  it.each(["openai/gpt-6-luna", "antigravity/gemini-4-hydrogen"])(
+    "%s 스트림의 tool call id 는 클라이언트에 미리 알린 접두사를 쓴다",
+    async (model) => {
+      const dispatcher = new QgridDispatcherClass();
+      const generateStream = vi.fn(async (_req: GenerateRequest, cb: GenerateStreamCallbacks) =>
+        cb.onComplete(
+          providerResult({
+            text: JSON.stringify({
+              result: {
+                action: "tool_call",
+                answer: null,
+                toolCalls: [{ toolName: "search", args: "{}" }],
+              },
+            }),
+          }),
+        ),
+      );
+      dispatcher.openaiDispatcher = { generateStream } as never;
+      dispatcher.antigravityDispatcher = { generateStream } as never;
+      const onComplete = vi.fn();
+
+      await dispatcher.queryStream(
+        {
+          prompt: "hi",
+          model,
+          tools: [{ name: "search", inputSchema: { type: "object" } }],
+          toolCallIdPrefix: "call_abc",
+        },
+        {
+          onDelta: () => {},
+          onComplete,
+          onError: (e) => {
+            throw e;
+          },
+        },
+      );
+
+      expect(onComplete.mock.calls[0]?.[0].content).toMatchObject([{ toolCallId: "call_abc_0" }]);
+    },
+  );
+
   it("antigravity 는 회송 좌표를 sessionPin 으로 넘기고 응답 세션 좌표를 다음 턴용으로 발급한다", async () => {
     const dispatcher = new QgridDispatcherClass();
     const turn = providerResult({ threadCoord: { workerId: 4, threadId: "sess-9", epoch: 3 } });

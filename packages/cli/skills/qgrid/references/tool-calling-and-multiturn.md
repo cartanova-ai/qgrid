@@ -326,9 +326,12 @@ once it resolves to `"tool_call"` it re-emits each call's `args` as
 - Undetermined envelopes emit nothing.
 - AI SDK needs the final tool call id at `tool-input-start`, before the server
   decodes the envelope. `prepareStream` therefore returns `toolCallIdPrefix`, and
-  the n-th call of the turn gets `<prefix>_<n>` on both sides. Without a prefix
-  (older servers) or when `args` precedes `toolName`, the arguments are emitted
-  at once from `done`.
+  the turn's n-th call, counted from 0, gets `<prefix>_<n>` on both sides.
+  Without a prefix (older servers), or when the envelope puts `args` before
+  `toolName` or `toolCalls` before `action`, the arguments are emitted at once
+  from `done`.
+- Arguments stream before the server validates the envelope. A rejected turn
+  ends with an `error` part and no `tool-call`, as with a provider's native stream.
 - `answerKind: "text"`: the answer JSON string is unescaped to plain text;
   escape sequences split across delta boundaries are safe (char-level state
   machine).

@@ -173,7 +173,7 @@ interface QgridQueryArgs {
 
 const prepareStreamOutputSchema = z.object({
   streamId: z.string(),
-  // The n-th tool call of the turn gets the id `<prefix>_<n>`. Older servers omit it.
+  // The turn's n-th tool call, counted from 0, gets the id `<prefix>_<n>`. Older servers omit it.
   toolCallIdPrefix: z.string().optional(),
 });
 
@@ -330,7 +330,7 @@ function providerWarnings(
   const warnings: SharedV3Warning[] = [];
 
   for (const feature of UNSUPPORTED_CALL_OPTIONS) {
-    if (callOptions[feature] !== undefined) warnings.push({ type: "unsupported", feature });
+    if (callOptions[feature] != null) warnings.push({ type: "unsupported", feature });
   }
 
   for (const tool of callOptions.tools ?? []) {
@@ -919,30 +919,6 @@ export function qgrid(
       let deltaTextEmitted = false;
       const streamedToolCallIds = new Set<string>();
 
-      // 툴이 있으면 델타는 봉투 JSON 원문이다. 증분 파싱해 action:"answer" 로
-      // 판명되는 순간부터 answer 값만 재방출하고 (SON-527), tool_call 이면 툴 인자를
-      // 재방출한다. 툴 호출 id 를 미리 알 수 없는 옛 서버에서는 done 에서 한 번에 내보낸다.
-      const createEnvelopeParser = (
-        controller: ReadableStreamDefaultController<LanguageModelV3StreamPart>,
-      ) =>
-        createEnvelopeStreamParser(
-          jsonSchema ? "json" : "text",
-          toolCallIdPrefix === undefined
-            ? undefined
-            : (event) => {
-                const id = `${toolCallIdPrefix}_${event.index}`;
-
-                if (event.type === "start") {
-                  streamedToolCallIds.add(id);
-                  controller.enqueue({ type: "tool-input-start", id, toolName: event.toolName });
-                } else if (event.type === "delta") {
-                  controller.enqueue({ type: "tool-input-delta", id, delta: event.delta });
-                } else {
-                  controller.enqueue({ type: "tool-input-end", id });
-                }
-              },
-        );
-
       let cancelled = false;
       let processing: Promise<void>;
 
@@ -972,7 +948,33 @@ export function qgrid(
             ),
           });
           let streamCompleted = false;
-          const envelopeParser = hasTools ? createEnvelopeParser(controller) : undefined;
+
+          // 툴이 있으면 델타는 봉투 JSON 원문이다. 증분 파싱해 action:"answer" 로
+          // 판명되는 순간부터 answer 값만 재방출하고 (SON-527), tool_call 이면 툴 인자를
+          // 재방출한다. 툴 호출 id 를 미리 알 수 없는 옛 서버에서는 done 에서 한 번에 내보낸다.
+          const envelopeParser = hasTools
+            ? createEnvelopeStreamParser(
+                jsonSchema ? "json" : "text",
+                toolCallIdPrefix === undefined
+                  ? undefined
+                  : (event) => {
+                      const id = `${toolCallIdPrefix}_${event.index}`;
+
+                      if (event.type === "start") {
+                        streamedToolCallIds.add(id);
+                        controller.enqueue({
+                          type: "tool-input-start",
+                          id,
+                          toolName: event.toolName,
+                        });
+                      } else if (event.type === "delta") {
+                        controller.enqueue({ type: "tool-input-delta", id, delta: event.delta });
+                      } else {
+                        controller.enqueue({ type: "tool-input-end", id });
+                      }
+                    },
+              )
+            : undefined;
 
           for await (const event of parseSSE(streamRes.body!, signal)) {
             if (cancelled) return;

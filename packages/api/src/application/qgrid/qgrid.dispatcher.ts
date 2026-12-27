@@ -64,7 +64,7 @@ export type InternalQueryInput = QueryInput & {
   onProgress?: GenerateRequest["onProgress"];
   /** Pre-validated strictified output schema from frame preflight, avoiding double normalization. */
   precomputedOutputSchema?: JsonValue | null;
-  /** Streams only: the n-th tool call of the turn gets the id `<prefix>_<n>`. */
+  /** Streams only: the turn's n-th tool call, counted from 0, gets the id `<prefix>_<n>`. */
   toolCallIdPrefix?: string;
   /**
    * Server-side only (GPT-Live delegation): turns on the provider's hosted web search. OpenAI and
