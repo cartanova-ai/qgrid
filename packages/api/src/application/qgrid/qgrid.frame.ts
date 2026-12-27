@@ -265,6 +265,11 @@ function estimatePendingStreamBytes(
   return argsBytes + Buffer.byteLength(JSON.stringify(precomputedOutputSchema), "utf8");
 }
 
+/** Told to the client before the stream starts, so it can emit tool arguments as they arrive. */
+function toolCallIdPrefix(streamId: string): string {
+  return `call_${streamId.slice(0, 8)}`;
+}
+
 function deletePendingStream(streamId: string): PendingStreamEntry | undefined {
   const entry = pendingStreams.get(streamId);
 
@@ -2180,14 +2185,14 @@ class QgridFrameClass extends BaseFrameClass {
   }
 
   @api({ httpMethod: "POST", clients: ["axios", "tanstack-mutation"] })
-  async prepareStream(args: QueryInput): Promise<{ streamId: string }> {
+  async prepareStream(args: QueryInput): Promise<{ streamId: string; toolCallIdPrefix: string }> {
     rejectImageGenerationStream(args);
     const precomputedOutputSchema = rejectInvalidCallerSchemas(args);
     const resolvedArgs = await resolveTokenName(args);
     const streamId = crypto.randomUUID();
     storePendingStream(streamId, resolvedArgs, precomputedOutputSchema);
 
-    return { streamId };
+    return { streamId, toolCallIdPrefix: toolCallIdPrefix(streamId) };
   }
 
   @stream({ type: "sse", events: StreamEvents })
@@ -2228,6 +2233,7 @@ class QgridFrameClass extends BaseFrameClass {
     const dispatchBase: InternalQueryInput = {
       ...args,
       precomputedOutputSchema,
+      toolCallIdPrefix: toolCallIdPrefix(streamId),
     };
 
     try {

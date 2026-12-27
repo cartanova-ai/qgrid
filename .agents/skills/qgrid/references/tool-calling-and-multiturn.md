@@ -318,12 +318,17 @@ Unknown tool names throw. `answerKind` is required and derived from
 
 With tools, provider deltas are raw envelope JSON. The server forwards them
 unmodified over SSE. The SDK (`envelope-stream-parser.ts`, wired into
-`doStream`) incrementally parses that envelope and re-emits only the
-`result.answer` value as `text-delta` parts once `result.action` resolves to
-`"answer"` (SON-527, SDK-only change — the server was never the blocker).
+`doStream`) incrementally parses that envelope. Once `result.action` resolves to
+`"answer"` it re-emits the `result.answer` value as `text-delta` parts (SON-527);
+once it resolves to `"tool_call"` it re-emits each call's `args` as
+`tool-input-start`/`-delta`/`-end` parts.
 
-- Undetermined or `tool_call` envelopes emit nothing, matching the pre-change
-  hold-everything behavior.
+- Undetermined envelopes emit nothing.
+- AI SDK needs the final tool call id at `tool-input-start`, before the server
+  decodes the envelope. `prepareStream` therefore returns `toolCallIdPrefix`, and
+  the n-th call of the turn gets `<prefix>_<n>` on both sides. Without a prefix
+  (older servers) or when `args` precedes `toolName`, the arguments are emitted
+  at once from `done`.
 - `answerKind: "text"`: the answer JSON string is unescaped to plain text;
   escape sequences split across delta boundaries are safe (char-level state
   machine).

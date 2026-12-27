@@ -1272,11 +1272,12 @@ describe("QgridFrame.queryStream request logging", () => {
       return {};
     });
     const args = { prompt: "hi", model: "openai/gpt-5-codex" };
-    const { streamId } = await QgridFrame.prepareStream(args);
+    const { streamId, toolCallIdPrefix } = await QgridFrame.prepareStream(args);
 
     await QgridFrame.queryStream(streamId);
 
     expect(order).toEqual(["before", "dispatch", "after"]);
+    expect(dispatcherQueryStreamMock.mock.calls[0]?.[0]).toMatchObject({ toolCallIdPrefix });
     expect(sse.publish).toHaveBeenCalledWith(
       "done",
       expect.objectContaining({ requestLogId: 52, runContext: streamOutput().runContext }),

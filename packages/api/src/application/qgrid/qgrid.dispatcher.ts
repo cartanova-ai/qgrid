@@ -64,6 +64,8 @@ export type InternalQueryInput = QueryInput & {
   onProgress?: GenerateRequest["onProgress"];
   /** Pre-validated strictified output schema from frame preflight, avoiding double normalization. */
   precomputedOutputSchema?: JsonValue | null;
+  /** Streams only: the n-th tool call of the turn gets the id `<prefix>_<n>`. */
+  toolCallIdPrefix?: string;
   /**
    * Server-side only (GPT-Live delegation): turns on the provider's hosted web search. OpenAI and
    * Grok direct models; the Claude Code runtime has no such tool.
@@ -398,6 +400,7 @@ export class QgridDispatcherClass {
                 threadCoord: issuedCoord,
                 answerKind,
                 toolChoice: input.toolChoice,
+                toolCallIdPrefix: input.toolCallIdPrefix,
               }),
             );
           },
@@ -447,6 +450,7 @@ export class QgridDispatcherClass {
               ),
               answerKind,
               toolChoice: input.toolChoice,
+              toolCallIdPrefix: input.toolCallIdPrefix,
               parsedEnvelope,
             }),
           );

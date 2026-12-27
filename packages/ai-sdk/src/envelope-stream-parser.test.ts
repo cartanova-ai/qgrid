@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createEnvelopeStreamParser, type EnvelopeAnswerKind } from "./envelope-stream-parser";
+import {
+  createEnvelopeStreamParser,
+  type EnvelopeAnswerKind,
+  type EnvelopeToolInput,
+} from "./envelope-stream-parser";
 
 function pushAll(kind: EnvelopeAnswerKind, chunks: string[]): string {
   const parser = createEnvelopeStreamParser(kind);
@@ -14,7 +18,55 @@ function expectSplitInvariant(kind: EnvelopeAnswerKind, envelope: string, expect
   }
 }
 
+function toolInputs(chunks: string[]): EnvelopeToolInput[] {
+  const events: EnvelopeToolInput[] = [];
+  const parser = createEnvelopeStreamParser("text", (event) => events.push(event));
+  chunks.forEach((chunk) => parser.push(chunk));
+  return events;
+}
+
 describe("envelope-stream-parser", () => {
+  describe("tool inputs", () => {
+    const calls = [
+      { toolName: "search", args: '{"query":"일본 \\"여행\\"\\n","toolCalls":[{"args":"x"}]}' },
+      { toolName: "open", args: "{}" },
+    ];
+    const envelope = JSON.stringify({
+      result: { action: "tool_call", answer: null, toolCalls: calls },
+    });
+
+    it("emits each call's arguments identically at every split point", () => {
+      for (let i = 0; i <= envelope.length; i++) {
+        const events = toolInputs([envelope.slice(0, i), envelope.slice(i)]);
+        const emitted = calls.map((_, index) => ({
+          toolName: events.flatMap((e) => (e.type === "start" && e.index === index ? [e.toolName] : [])).join(),
+          args: events.flatMap((e) => (e.type === "delta" && e.index === index ? [e.delta] : [])).join(""),
+        }));
+        expect(emitted, `split at ${i}`).toEqual(calls);
+        expect(events.filter((e) => e.type === "end").map((e) => e.index)).toEqual([0, 1]);
+      }
+    });
+
+    it("emits arguments before the envelope is complete", () => {
+      const cut = envelope.indexOf("여행");
+      expect(toolInputs([envelope.slice(0, cut)])).toEqual([
+        { type: "start", index: 0, toolName: "search" },
+        { type: "delta", index: 0, delta: '{"query":"일본 \\"' },
+      ]);
+    });
+
+    it("leaves a call whose arguments precede its name to the done event", () => {
+      expect(
+        toolInputs(['{"result":{"action":"tool_call","toolCalls":[{"args":"{}","toolName":"a"}]}}']),
+      ).toEqual([]);
+    });
+
+    it("emits nothing for an answer that looks like a tool call", () => {
+      const answer = JSON.stringify({ result: { action: "answer", answer: envelope, toolCalls: null } });
+      expect(toolInputs([answer])).toEqual([]);
+    });
+  });
+
   describe("answerKind: text", () => {
     const answerEnvelope = (answer: string) =>
       `{"result":{"action":"answer","answer":${JSON.stringify(answer)},"toolCalls":null}}`;

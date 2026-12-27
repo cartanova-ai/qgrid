@@ -100,6 +100,7 @@ interface ToolCallEmulationOptions {
   // 필수: 호출부가 answer 인코딩을 항상 명시해야 한다 (input.jsonSchema 유무로 판정).
   answerKind: AnswerKind;
   toolChoice?: QueryInput["toolChoice"];
+  toolCallIdPrefix?: string;
   parsedEnvelope?: EnvelopeParseCache;
 }
 
@@ -109,6 +110,10 @@ export function applyToolCallEmulation(
   options: ToolCallEmulationOptions,
 ): QueryOutput {
   const { threadCoord, images, answerKind, toolChoice, parsedEnvelope } = options;
+
+  const toolCallIdPrefix =
+    options.toolCallIdPrefix ?? `call_${Math.random().toString(36).slice(2, 10)}`;
+
   const runContext = threadCoord ? { threadCoord } : undefined;
 
   if (!tools?.length) {
@@ -121,7 +126,7 @@ export function applyToolCallEmulation(
       : parseEnvelope(result.text, tools, answerKind);
 
   if (parsed.action === "tool_call") {
-    return toolCallOutput(result, parsed.toolCalls, images, runContext);
+    return toolCallOutput(result, parsed.toolCalls, toolCallIdPrefix, images, runContext);
   }
 
   // Cold-spawn providers get the contract as prompt text only, so the model can still break it.
@@ -249,15 +254,16 @@ function parseEnvelope(
 function toolCallOutput(
   result: EmulationResult,
   toolCalls: ToolCall[],
+  toolCallIdPrefix: string,
   images: EmulationImage[] | undefined,
   runContext: QueryOutput["runContext"],
 ): QueryOutput {
   return {
     ...result,
     content: appendImages(
-      toolCalls.map((toolCall) => ({
+      toolCalls.map((toolCall, index) => ({
         type: "tool-call",
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
+        toolCallId: `${toolCallIdPrefix}_${index}`,
         toolName: toolCall.toolName,
         input: toolCall.args,
       })),

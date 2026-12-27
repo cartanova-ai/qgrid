@@ -171,7 +171,12 @@ interface QgridQueryArgs {
   toolResults?: ToolResultPayload[];
 }
 
-const prepareStreamOutputSchema = z.object({ streamId: z.string() });
+const prepareStreamOutputSchema = z.object({
+  streamId: z.string(),
+  // The n-th tool call of the turn gets the id `<prefix>_<n>`. Older servers omit it.
+  toolCallIdPrefix: z.string().optional(),
+});
+
 const streamErrorSchema = z.object({ message: z.string() });
 
 function isStringValue(value: JSONValue | undefined): value is string {
@@ -874,7 +879,7 @@ export function qgrid(
         throw new Error(`qgrid prepareStream ${prepRes.status}: ${text}`);
       }
 
-      const { streamId } = prepareStreamOutputSchema.parse(await prepRes.json());
+      const { streamId, toolCallIdPrefix } = prepareStreamOutputSchema.parse(await prepRes.json());
 
       const streamRes = await fetch(`${serverUrl}/api/qgrid/queryStream?streamId=${streamId}`, {
         signal,
@@ -888,13 +893,31 @@ export function qgrid(
       const textId = `${TEXT_STREAM_ID_PREFIX}_${Math.random().toString(36).slice(2, 10)}`;
       let textStarted = false;
       let deltaTextEmitted = false;
+      const streamedToolCallIds = new Set<string>();
 
       // 툴이 있으면 델타는 봉투 JSON 원문이다. 증분 파싱해 action:"answer" 로
-      // 판명되는 순간부터 answer 값만 재방출한다 (SON-527). tool_call 이거나
-      // 미판명 구간이면 파서가 "" 를 돌려줘 기존처럼 보류된다.
-      const envelopeParser = hasTools
-        ? createEnvelopeStreamParser(jsonSchema ? "json" : "text")
-        : undefined;
+      // 판명되는 순간부터 answer 값만 재방출하고 (SON-527), tool_call 이면 툴 인자를
+      // 재방출한다. 툴 호출 id 를 미리 알 수 없는 옛 서버에서는 done 에서 한 번에 내보낸다.
+      const createEnvelopeParser = (
+        controller: ReadableStreamDefaultController<LanguageModelV3StreamPart>,
+      ) =>
+        createEnvelopeStreamParser(
+          jsonSchema ? "json" : "text",
+          toolCallIdPrefix === undefined
+            ? undefined
+            : (event) => {
+                const id = `${toolCallIdPrefix}_${event.index}`;
+
+                if (event.type === "start") {
+                  streamedToolCallIds.add(id);
+                  controller.enqueue({ type: "tool-input-start", id, toolName: event.toolName });
+                } else if (event.type === "delta") {
+                  controller.enqueue({ type: "tool-input-delta", id, delta: event.delta });
+                } else {
+                  controller.enqueue({ type: "tool-input-end", id });
+                }
+              },
+        );
 
       let cancelled = false;
       let processing: Promise<void>;
@@ -924,6 +947,7 @@ export function qgrid(
             ),
           });
           let streamCompleted = false;
+          const envelopeParser = hasTools ? createEnvelopeParser(controller) : undefined;
 
           for await (const event of parseSSE(streamRes.body!, signal)) {
             if (cancelled) return;
@@ -990,17 +1014,20 @@ export function qgrid(
                     controller.enqueue({ type: "text-delta", id: tid, delta: item.text });
                     controller.enqueue({ type: "text-end", id: tid });
                   } else if (item.type === "tool-call") {
-                    controller.enqueue({
-                      type: "tool-input-start",
-                      id: item.toolCallId,
-                      toolName: item.toolName,
-                    });
-                    controller.enqueue({
-                      type: "tool-input-delta",
-                      id: item.toolCallId,
-                      delta: item.input,
-                    });
-                    controller.enqueue({ type: "tool-input-end", id: item.toolCallId });
+                    if (!streamedToolCallIds.has(item.toolCallId)) {
+                      controller.enqueue({
+                        type: "tool-input-start",
+                        id: item.toolCallId,
+                        toolName: item.toolName,
+                      });
+                      controller.enqueue({
+                        type: "tool-input-delta",
+                        id: item.toolCallId,
+                        delta: item.input,
+                      });
+                      controller.enqueue({ type: "tool-input-end", id: item.toolCallId });
+                    }
+
                     controller.enqueue({
                       type: "tool-call",
                       toolCallId: item.toolCallId,

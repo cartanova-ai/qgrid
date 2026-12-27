@@ -1650,12 +1650,12 @@ describe("qgrid AI SDK provider", () => {
 
   // ── SON-527: 툴 사용 시 봉투 증분 파싱으로 answer 델타 재방출 ──
   describe("envelope answer delta re-emission with tools", () => {
-    function stubStreamFetch(deltas: string[], done: unknown) {
+    function stubStreamFetch(deltas: string[], done: unknown, toolCallIdPrefix?: string) {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: string) => {
           if (url.includes("/prepareStream")) {
-            return new Response(JSON.stringify({ streamId: "s-envelope" }), {
+            return new Response(JSON.stringify({ streamId: "s-envelope", toolCallIdPrefix }), {
               status: 200,
               headers: { "content-type": "application/json" },
             });
@@ -1751,6 +1751,43 @@ describe("qgrid AI SDK provider", () => {
         type: "finish",
         finishReason: { unified: "tool-calls" },
       });
+    });
+
+    it.each([
+      ["as they arrive", "call_abc", ['{"city":', '"tokyo"}']],
+      ["at once when an older server sends no id prefix", undefined, ['{"city":"tokyo"}']],
+    ])("emits tool arguments %s", async (_name, toolCallIdPrefix, expectedDeltas) => {
+      const envelope =
+        '{"result":{"action":"tool_call","answer":null,"toolCalls":[{"toolName":"getWeather","args":"{\\"city\\":\\"tokyo\\"}"}]}}';
+      const cut = envelope.indexOf('\\"tokyo');
+      const id = "call_abc_0";
+      stubStreamFetch(
+        [envelope.slice(0, cut), envelope.slice(cut)],
+        {
+          text: "",
+          content: [
+            { type: "tool-call", toolCallId: id, toolName: "getWeather", input: '{"city":"tokyo"}' },
+          ],
+          finishReason: "tool-calls",
+          model: "gpt-6-luna",
+          usage,
+          durationMs: 100,
+          costUsd: 0.01,
+        },
+        toolCallIdPrefix,
+      );
+
+      const parts = await collectParts({
+        prompt: [{ role: "user", content: [{ type: "text", text: "weather" }] }],
+        tools: [tool()],
+      });
+
+      expect(parts.filter((p) => String(p.type).startsWith("tool-"))).toEqual([
+        { type: "tool-input-start", id, toolName: "getWeather" },
+        ...expectedDeltas.map((delta) => ({ type: "tool-input-delta", id, delta })),
+        { type: "tool-input-end", id },
+        { type: "tool-call", toolCallId: id, toolName: "getWeather", input: '{"city":"tokyo"}' },
+      ]);
     });
 
     it("re-emits raw answer JSON deltas when tools and a user schema are combined", async () => {

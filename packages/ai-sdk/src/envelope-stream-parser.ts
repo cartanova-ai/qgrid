@@ -5,11 +5,12 @@
  *   { "result": { "action": "answer"|"tool_call", "answer": ..., "toolCalls": ... } }
  *
  * 서버는 이 봉투를 그대로 SSE delta 로 흘리므로, 클라이언트에서 증분 파싱해
- * `action:"answer"` 로 판명되는 순간부터 `answer` 값만 델타로 재방출한다.
+ * `action:"answer"` 면 `answer` 값을, `action:"tool_call"` 이면 각 툴의 `args` 를 델타로
+ * 재방출한다.
  *
  * - action 미판명 구간: answer 조각을 내부 버퍼에 축적 (방출 없음).
  * - action = "answer": 버퍼 flush 후 실시간 방출.
- * - action = "tool_call": 버퍼 폐기, 이후 영구 침묵 — 기존 동작과 동일.
+ * - action = "tool_call": 버퍼 폐기, 이후 툴 인자만 `onToolInput` 으로 방출.
  *
  * answerKind 별 방출 형태:
  * - "text": answer 는 JSON 문자열 → 이스케이프 해제한 평문. 델타 경계에서
@@ -23,6 +24,12 @@
  */
 
 export type EnvelopeAnswerKind = "text" | "json";
+
+/** `index` 는 봉투의 `toolCalls` 안 순서다. */
+export type EnvelopeToolInput =
+  | { type: "start"; index: number; toolName: string }
+  | { type: "delta"; index: number; delta: string }
+  | { type: "end"; index: number };
 
 export interface EnvelopeStreamParser {
   /** 델타 조각을 넣고, 지금 방출해도 되는 텍스트를 돌려받는다 (없으면 ""). */
@@ -49,10 +56,13 @@ const CHAR_RBRACKET = 93;
 const CHAR_LBRACE = 123;
 const CHAR_RBRACE = 125;
 
-export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): EnvelopeStreamParser {
+export function createEnvelopeStreamParser(
+  answerKind: EnvelopeAnswerKind,
+  onToolInput: (event: EnvelopeToolInput) => void = () => {},
+): EnvelopeStreamParser {
   // ── 방출 제어 ──────────────────────────────────────────────
   let action: "answer" | "tool_call" | null = null;
-  let discard = false; // tool_call 판명 또는 회복 불가 입력 → 영구 침묵
+  let discard = false; // 회복 불가 입력 → 영구 침묵
   let pending = ""; // action 미판명 동안 모아둔 answer 조각
   let out = ""; // 이번 push 에서 방출할 조각
 
@@ -60,7 +70,7 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
     if (discard || text === "") return;
 
     if (action === "answer") out += text;
-    else pending += text;
+    else if (action === null) pending += text;
   };
 
   const resolveAction = (value: string) => {
@@ -71,11 +81,22 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
       out += pending;
       pending = "";
     } else {
-      // tool_call 및 미지의 값 — 방출하지 않는 쪽으로 수렴한다.
+      // 미지의 값은 방출하지 않는 쪽으로 수렴한다.
       action = "tool_call";
-      discard = true;
+      discard = value !== "tool_call";
       pending = "";
     }
+  };
+
+  // ── 툴 인자 방출 ──────────────────────────────────────────
+  let toolIndex = -1;
+  let toolName: string | null = null;
+  let argsOut = ""; // 이번 push 에서 방출할 인자 조각
+
+  const flushArgs = () => {
+    if (argsOut === "") return;
+    onToolInput({ type: "delta", index: toolIndex, delta: argsOut });
+    argsOut = "";
   };
 
   // ── 메인 토크나이저 상태 ──────────────────────────────────
@@ -94,7 +115,7 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
   let actionBuf = "";
 
   // capture: 지금 파싱 중인 문자열/값이 무엇인지.
-  let capture: "none" | "action" | "answer-text" = "none";
+  let capture: "none" | "action" | "answer-text" | "tool-name" | "tool-args" = "none";
 
   // ── answer raw 캡처 상태 (answerKind: "json") ─────────────
   // 메인 토크나이저를 잠시 세우고 answer 값 전체를 verbatim 통과시킨다.
@@ -108,10 +129,19 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
   const atEnvelopeLevel = () =>
     stack.length === 2 && stack[0].openedAtKey === null && stack[1].openedAtKey === "result";
 
-  const deliverStringChar = (ch: string) => {
-    if (stringIsKey) keyBuf += ch;
-    else if (capture === "action") actionBuf += ch;
-    else if (capture === "answer-text") emit(ch);
+  // toolCalls 배열의 항목 오브젝트 직속 값인지 판별.
+  const atToolCallLevel = () =>
+    stack.length === 4 &&
+    stack[1].openedAtKey === "result" &&
+    stack[2].openedAtKey === "toolCalls" &&
+    stack[2].type === "array";
+
+  const deliverString = (text: string) => {
+    if (stringIsKey) keyBuf += text;
+    else if (capture === "action") actionBuf += text;
+    else if (capture === "answer-text") emit(text);
+    else if (capture === "tool-name") toolName += text;
+    else if (capture === "tool-args") argsOut += text;
   };
 
   const endString = () => {
@@ -125,6 +155,11 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
     }
 
     if (capture === "action") resolveAction(actionBuf);
+    else if (capture === "tool-args") {
+      flushArgs();
+      onToolInput({ type: "end", index: toolIndex });
+    }
+
     capture = "none";
     mode = "afterValue";
   };
@@ -210,6 +245,18 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
         actionBuf = "";
       } else if (watchedAnswer && answerKind === "text") {
         capture = "answer-text";
+      } else if (action === "tool_call" && atToolCallLevel() && currentKey === "toolName") {
+        capture = "tool-name";
+        toolName = "";
+      } else if (
+        action === "tool_call" &&
+        atToolCallLevel() &&
+        currentKey === "args" &&
+        toolName !== null
+      ) {
+        // 이름보다 먼저 온 args 는 방출하지 않는다 (done 폴백이 커버).
+        capture = "tool-args";
+        onToolInput({ type: "start", index: toolIndex, toolName });
       } else {
         capture = "none";
       }
@@ -220,6 +267,12 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
     if (c === "{") {
       stack.push({ type: "object", openedAtKey: currentKey });
       currentKey = null;
+
+      if (atToolCallLevel()) {
+        toolIndex++;
+        toolName = null;
+      }
+
       mode = "key";
 
       return;
@@ -274,7 +327,7 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
             return;
           }
 
-          deliverStringChar(String.fromCharCode(code));
+          deliverString(String.fromCharCode(code));
         }
 
         return;
@@ -297,7 +350,7 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
           return;
         }
 
-        deliverStringChar(mapped);
+        deliverString(mapped);
 
         return;
       }
@@ -314,7 +367,7 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
         return;
       }
 
-      deliverStringChar(c);
+      deliverString(c);
 
       return;
     }
@@ -436,11 +489,7 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
             i++;
           }
 
-          if (i > start) {
-            if (stringIsKey) keyBuf += chunk.slice(start, i);
-            else if (capture === "action") actionBuf += chunk.slice(start, i);
-            else if (capture === "answer-text") emit(chunk.slice(start, i));
-          }
+          if (i > start) deliverString(chunk.slice(start, i));
 
           if (i < len) {
             const code = chunk.charCodeAt(i);
@@ -459,6 +508,7 @@ export function createEnvelopeStreamParser(answerKind: EnvelopeAnswerKind): Enve
         if (discard) break;
       }
 
+      flushArgs();
       const emitted = out;
       out = "";
 

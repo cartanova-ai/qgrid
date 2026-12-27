@@ -9,7 +9,7 @@
   },
   {
     "path": "api/src/application/qgrid/qgrid.frame.ts",
-    "checksum": "8f30af31dd0dc38b1c203e92ad0f6b4e6b2c0437"
+    "checksum": "77d90078c2f16b4215d9924a9154b34a3fd37a40"
   },
   {
     "path": "api/src/application/qgrid/qgrid.types.ts",
@@ -137,7 +137,7 @@
   },
   {
     "path": "web/src/services/services.generated.ts",
-    "checksum": "0b0a97b24dc481006942ae58a4813cb38890f53b"
+    "checksum": "b5c38337ece33ac2fa3a95b439f3dba332d8f7e0"
   },
   {
     "path": "web/src/services/setting/setting.types.ts",

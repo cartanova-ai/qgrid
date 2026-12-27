@@ -250,6 +250,19 @@ describe("applyToolCallEmulation envelope validation", () => {
     ).toThrowError(/unknown emulated tool/);
   });
 
+  it("numbers tool call ids under the prefix the stream client was told", () => {
+    const call = { toolName: tools[0]!.name, args: "{}" };
+    const text = JSON.stringify({
+      result: { action: "tool_call", answer: null, toolCalls: [call, call] },
+    });
+    const out = applyToolCallEmulation({ ...baseResult, text }, tools, {
+      answerKind: "text",
+      toolCallIdPrefix: "call_abc",
+    });
+
+    expect(out.content).toMatchObject([{ toolCallId: "call_abc_0" }, { toolCallId: "call_abc_1" }]);
+  });
+
   it("rejects an answer when a tool call was required", () => {
     const text = JSON.stringify({ result: { action: "answer", answer: "done", toolCalls: null } });
 

@@ -839,7 +839,9 @@ export namespace QgridService {
       mutationFn: (params: { args: QueryInput }) => QgridService.query(params.args),
     });
 
-  export async function prepareStream(args: QueryInput): Promise<{ streamId: string }> {
+  export async function prepareStream(
+    args: QueryInput,
+  ): Promise<{ streamId: string; toolCallIdPrefix: string }> {
     return fetch({
       method: "POST",
       url: `/api/qgrid/prepareStream`,
