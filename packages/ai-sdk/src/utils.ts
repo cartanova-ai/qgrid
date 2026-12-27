@@ -155,13 +155,27 @@ function toolOutputText(output: ToolResultOutput): string {
     return toolPayloadText.parse(output.value);
   }
 
-  return output.value
-    .map((part) => {
-      if (part.type === "text") return part.text;
+  return output.value.map(toolContentText).join("\n");
+}
 
-      return toolContentImagePart(part) ? "[image]" : toolPayloadText.parse(part);
-    })
-    .join("\n");
+function toolContentText(part: ToolContentPart): string {
+  if (part.type === "text") return part.text;
+
+  return toolContentImagePart(part) ? "[image]" : toolPayloadText.parse(part);
+}
+
+/** Tool output as `input_text` and `input_image` parts in the caller's order, like `@ai-sdk/openai`. */
+function toolOutputParts(output: ToolResultOutput, toImageUrl: ToImageUrl): ResponsesUserPart[] {
+  if (output.type !== "content") return [];
+
+  return output.value.map((part) => {
+    const image = toolContentImagePart(part);
+    const url = image && toImageUrl(image);
+
+    return url
+      ? { type: "input_image", image_url: url }
+      : { type: "input_text", text: toolContentText(part) };
+  });
 }
 
 type ToolCallWithResult = {
@@ -417,21 +431,15 @@ export function extractPromptAndHistory(
     } else if (msg.role === "tool") {
       for (const part of msg.content) {
         if ("toolName" in part && part.type === "tool-result") {
-          const images = toolOutputImageParts(part.output);
-          const urls = images.flatMap((image) => toImageUrl(image) ?? []);
+          const parts = toolOutputParts(part.output, toImageUrl);
+          const urls = parts.flatMap((p) => (p.type === "input_image" ? [p.image_url] : []));
           imageUrls.push(...urls);
-          droppedImageCount += images.length - urls.length;
+          droppedImageCount += toolOutputImageParts(part.output).length - urls.length;
 
           history.push({
             type: "function_call_output",
             call_id: ("toolCallId" in part ? part.toolCallId : "") ?? "",
-            output:
-              urls.length > 0
-                ? [
-                    { type: "input_text", text: toolOutputText(part.output) },
-                    ...urls.map((url) => ({ type: "input_image" as const, image_url: url })),
-                  ]
-                : toolOutputText(part.output),
+            output: urls.length > 0 ? parts : toolOutputText(part.output),
           });
         }
       }

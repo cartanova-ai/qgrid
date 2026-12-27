@@ -146,9 +146,13 @@ function answeredCallIds(history: Array<JsonValue>): Set<JsonValue | undefined> 
 // 후속 turn 의 input. tool 결과의 자리는 history 의 tool call 바로 뒤다. 여기에는 새 user 입력만 담고
 // (없으면 빈 배열), 결과는 history 에 없을 때만 text 로 붙인다.
 function buildDeltaInput(input: QueryInput, history: Array<JsonValue> = []): Array<UserInput> {
-  if (input.toolResults && input.toolResults.length > 0) {
+  const last = history.at(-1);
+  const endsWithToolResult = isJsonObject(last) && last.type === "function_call_output";
+
+  // A client that lost its run (a retry on a new model instance) sends the history without toolResults.
+  if (input.toolResults?.length || endsWithToolResult) {
     const answered = answeredCallIds(history);
-    const missing = input.toolResults.filter((result) => !answered.has(result.toolCallId));
+    const missing = (input.toolResults ?? []).filter((result) => !answered.has(result.toolCallId));
     const hasNewInput = Boolean(input.input?.length) || input.prompt.length > 0;
 
     return [

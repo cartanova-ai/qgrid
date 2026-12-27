@@ -138,11 +138,35 @@ describe("tool-result images", () => {
       type: "function_call_output",
       call_id: "c1",
       output: [
-        { type: "input_text", text: "1000x800\n[image]" },
+        { type: "input_text", text: "1000x800" },
         { type: "input_image", image_url: "data:image/jpeg;base64,QUJD" },
       ],
     });
     expect(result.imageUrls).toEqual(["data:image/jpeg;base64,QUJD"]);
+  });
+
+  it("keeps the caller's order and marks an image it cannot send", () => {
+    const value = [
+      { type: "file-data", data: "QUJD", mediaType: "image/jpeg" },
+      { type: "text", text: "back" },
+      { type: "file-data", data: "REVG", mediaType: "image/tiff" },
+    ];
+    const content = [{ type: "tool-result", toolCallId: "c1", toolName: "open_photo", output: { type: "content", value } }];
+
+    const result = extractPromptAndHistory([{ role: "tool", content }] as never, {
+      toImageUrl: (part) => (part.mediaType === "image/tiff" ? undefined : imageUrl(part)),
+    });
+
+    expect(result.history).toMatchObject([
+      {
+        output: [
+          { type: "input_image", image_url: "data:image/jpeg;base64,QUJD" },
+          { type: "input_text", text: "back" },
+          { type: "input_text", text: "[image]" },
+        ],
+      },
+    ]);
+    expect(result.droppedImageCount).toBe(1);
   });
 
   it("drops them with a count otherwise, and never leaks base64 into text", () => {

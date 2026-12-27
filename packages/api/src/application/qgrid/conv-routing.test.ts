@@ -54,13 +54,18 @@ describe("decideConvRouting", () => {
       { type: "function_call_output", call_id: "call_1", output: "22C" },
     ]);
 
-    const decide = (history?: string, prompt = "") =>
+    const decide = (history?: string, prompt = "", toolResults?: QueryInput["toolResults"]) =>
       decideConvRouting(
-        input({ prompt, history, toolResults: [{ toolCallId: "call_1", output: "22C" }] }),
+        input({ prompt, history, toolResults: toolResults ?? [{ toolCallId: "call_1", output: "22C" }] }),
         { directProvider },
       ).coldInput;
 
     expect(decide(answered)).toEqual([]);
+    // A retry on a new model instance has no run to match, so it sends no toolResults.
+    expect(decide(answered, "", [])).toEqual([]);
+    expect(decide(answered, "stop after this", [])).toEqual([
+      { type: "text", text: "stop after this", text_elements: [] },
+    ]);
     expect(decide(answered, "stop after this")).toEqual([
       { type: "text", text: "stop after this", text_elements: [] },
     ]);
