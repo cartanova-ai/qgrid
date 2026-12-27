@@ -48,7 +48,7 @@ export function isColdSpawnModel(model?: string): boolean {
  */
 export function composeSystemWithSchemaContract(
   system: string | undefined,
-  input: Pick<QueryInput, "tools" | "jsonSchema">,
+  input: Pick<QueryInput, "tools" | "jsonSchema" | "toolChoice">,
 ): string | undefined {
   const contract = renderSchemaContractPrompt(input);
 
@@ -59,10 +59,10 @@ export function composeSystemWithSchemaContract(
 
 /** 요청에 스키마/tools 가 없으면 undefined — 계약 주입 없이 평범한 텍스트 요청이다. */
 export function renderSchemaContractPrompt(
-  input: Pick<QueryInput, "tools" | "jsonSchema">,
+  input: Pick<QueryInput, "tools" | "jsonSchema" | "toolChoice">,
 ): string | undefined {
   if (input.tools?.length) {
-    return renderToolEnvelopePrompt(input.tools, input.jsonSchema);
+    return renderToolEnvelopePrompt(input.tools, input.jsonSchema, input.toolChoice);
   }
 
   if (input.jsonSchema !== undefined) {
@@ -299,7 +299,11 @@ function exampleValueForSchema(schema: JsonValue | undefined): ExampleResult {
 // envelope 계약 문구는 buildToolCallSchema 의 description 들과 같은 표현을 쓴다
 // ("Do not invoke ... as native Claude Code tools" 등) — 모델이 structured/프롬프트
 // 어느 안내를 받아도 같은 규칙을 읽게 한다.
-export function renderToolEnvelopePrompt(tools: QgridTool[], jsonSchema?: string): string {
+export function renderToolEnvelopePrompt(
+  tools: QgridTool[],
+  jsonSchema?: string,
+  toolChoice?: QueryInput["toolChoice"],
+): string {
   const { toolCallExample, textAnswerExample } = buildEnvelopeExamples(tools);
 
   const toolList = tools
@@ -357,11 +361,19 @@ export function renderToolEnvelopePrompt(tools: QgridTool[], jsonSchema?: string
     "",
     'Your entire reply must be a single JSON object of the form {"result": ...} —',
     "raw JSON only, no code fences, no prose before or after the JSON.",
-    'The "result" value is exactly one of the two variants:',
-    "",
-    ...toolCallVariant,
-    "",
-    ...answerVariant,
+    ...(toolChoice === "required"
+      ? [
+          'This turn must call a tool. The "result" value is always this variant:',
+          "",
+          ...toolCallVariant,
+        ]
+      : [
+          'The "result" value is exactly one of the two variants:',
+          "",
+          ...toolCallVariant,
+          "",
+          ...answerVariant,
+        ]),
     "",
     "Available client tools:",
     toolList,

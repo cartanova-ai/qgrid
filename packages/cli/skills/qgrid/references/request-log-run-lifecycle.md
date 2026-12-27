@@ -31,7 +31,7 @@ A `tool-calls` turn settles immediately because many runs end there: a terminal 
 
 A tool-result follow-up carries the returned `runContext` and tool results. `RequestLogModel.continueToolRun` reopens the settled parent (`succeeded` → `running`) and completes the pending tool steps in one transaction, then the turn appends its generate step and settles the parent again. Callers do not select a single-request or run mode.
 
-- Reopening requires a supplied result that a tool call of the run's latest step still waits for. A repeated follow-up, or one sent after the final answer, is rejected with `already succeeded`. `error` and `aborted` runs are never reopened.
+- Reopening a `succeeded` run requires a supplied result that a tool call of the run's latest step still waits for. A repeated follow-up, or one sent after the final answer, is rejected with `already succeeded`. An `error` or `aborted` run gave its caller no answer, so a follow-up is a retry and reopens it.
 - A parent that is already `running` accepts the follow-up without that check. This covers rows left open by servers that did not settle `tool-calls` turns, live sessions, and two overlapping follow-ups for the same result. Overlapping follow-ups share a step index, each records its own generate step, and the last one to finish sets the status.
 - Reopening keeps the recorded totals. Each settle recomputes them from the generate steps instead of adding to the parent, and `tool_call_count` grows only in the transaction that inserts tool steps, so nothing is counted twice. A continued turn without images leaves the image cost of an earlier turn unchanged.
 

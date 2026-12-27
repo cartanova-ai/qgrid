@@ -383,6 +383,7 @@ Content-Type: application/json
         "inputSchema": "unknown"
       }
     ],
+    "toolChoice": "required",
     "thinking": true,
     "effort": "EFFORT",
     "verbosity": "low",
@@ -454,6 +455,7 @@ Content-Type: application/json
         "inputSchema": "unknown"
       }
     ],
+    "toolChoice": "required",
     "thinking": true,
     "effort": "EFFORT",
     "verbosity": "low",

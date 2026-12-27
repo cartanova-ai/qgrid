@@ -1644,6 +1644,18 @@ describe("QgridDispatcherClass antigravity route", () => {
     expect(schemaA).not.toEqual(schemaB);
   });
 
+  it("strict schema cache keeps required tool calls apart from optional ones", () => {
+    const input = {
+      model: "openai/gpt-6-luna",
+      tools: [{ name: "lookup", inputSchema: { type: "object", properties: {} } }],
+    };
+    const optional = buildAndValidateStrictOutputSchema(input);
+    const required = buildAndValidateStrictOutputSchema({ ...input, toolChoice: "required" });
+
+    expect(optional).toHaveProperty(["properties", "result", "anyOf", "length"], 2);
+    expect(required).toHaveProperty(["properties", "result", "anyOf", "length"], 1);
+  });
+
   it("strict schema cache distinguishes lone surrogates from U+FFFD", () => {
     const schemaSurrogate = buildAndValidateStrictOutputSchema({
       model: "openai/gpt-6-luna",

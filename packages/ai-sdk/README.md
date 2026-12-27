@@ -182,9 +182,12 @@ qgrid 2.5.4 constrains every model turn with a composed action envelope. Tool-ca
 turns remain AI SDK tool calls, while the final `answer` is constrained by the
 user schema and returned as `output`. Keep a bounded `stopWhen`; otherwise AI SDK
 stops after its default first step and cannot produce the final structured output.
-This requires both qgrid server 2.5.4 and `@cartanova/qgrid-ai-sdk` 2.5.4. AI SDK
-`toolChoice` is not currently transported or enforced; tool selection remains
-model-driven.
+This requires both qgrid server 2.5.4 and `@cartanova/qgrid-ai-sdk` 2.5.4.
+
+AI SDK `toolChoice` is supported on every language model. `required` and
+`{ type: "tool", toolName }` need an upgraded qgrid server; older servers ignore
+them. `anthropic/` and `antigravity/` models get `required` as prompt text, so a
+reply without a tool call fails the request instead of being returned as text.
 
 ### Provider Options
 
@@ -339,7 +342,8 @@ not remove backgrounds or resize output. Apply any final crop/resize policy in t
 `generateText` and `streamText` use the language-model interface, which has no image-generation
 options. Image input (image→text) works on `openai/`, `anthropic/` and `grok/` models: image parts in
 user messages and tool results are sent to the model. `antigravity/` models and assistant-message images drop image parts and report an
-`unsupported` warning in `result.warnings`. Use
+`unsupported` warning in `result.warnings`. User-message files that are not images, such as PDFs, are
+not sent either and report the same kind of warning. Use
 `generateImage` references when the intended result is a generated or edited image. Dashboard
 `qgrid_chat` registers an internal image tool by default: its chat model decides whether to
 generate an image, writes a self-contained prompt, and selects up to five recent conversation
@@ -967,7 +971,6 @@ If multiple projects/workflows share one qgrid server, set `QGRID_PROJECT_NAME`.
   so the tuple and `$ref` restrictions above do not apply there; only the
   size, node, and depth budgets are checked. The former 64 KiB argument limit
   no longer applies.
-- AI SDK `toolChoice` is not currently supported by qgrid.
 
 ## Repository testing
 

@@ -75,6 +75,19 @@ describe("renderToolEnvelopePrompt", () => {
     expect(rendered).not.toContain("<JSON conforming");
   });
 
+  it("toolChoice required 면 answer 변형과 그 스키마를 안내하지 않는다", () => {
+    const rendered = renderSchemaContractPrompt({
+      tools: TOOLS,
+      jsonSchema: USER_SCHEMA,
+      toolChoice: "required",
+    });
+
+    expect(rendered).toContain("This turn must call a tool.");
+    expect(rendered).toContain('"action":"tool_call"');
+    expect(rendered).not.toContain("Final answer");
+    expect(rendered).not.toContain(USER_SCHEMA);
+  });
+
   it("생성기가 다루지 못하는 inputSchema 는 예시를 생략하고 구조 서술로 대체한다 (fail-closed)", () => {
     const patternTool = [
       {

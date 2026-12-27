@@ -787,14 +787,17 @@ describe("RequestLogModel run lifecycle", () => {
     );
   });
 
-  it.each(["error", "aborted"])("never reopens a run that ended as %s", async (status) => {
-    const chain = mockQueryBuilder([{ status }]);
+  it.each(["error", "aborted"])("reopens a run that ended as %s for a retry", async (status) => {
+    const chain = Object.assign(mockQueryBuilder([{ status, max_step: 0 }]), {
+      update: vi.fn(async () => 1),
+    });
     const raw = vi.fn(async () => undefined);
     mockTransactionalWritePuri({ knex: { raw }, from: vi.fn(() => chain) });
 
     await expect(
       RequestLogModel.continueToolRun(7, [{ toolCallId: "call-1", output: "sunny" }]),
-    ).rejects.toThrow(`request log run 7 is already ${status}`);
+    ).resolves.toBe(1);
+    expect(chain.update).toHaveBeenCalledWith({ status: "running", error_message: null });
   });
 });
 
@@ -1214,15 +1217,23 @@ describe("RequestLogModel PostgreSQL", () => {
     it.each([
       ["error", (id: number) => finishRunWithError(id, "provider failed", args)],
       ["aborted", (id: number) => finishRunAborted(id, args)],
-    ] as const)("keeps completed usage when a reopened run ends as %s", async (status, finish) => {
+    ] as const)("keeps completed usage when a reopened run ends as %s and lets a retry finish it", async (status, finish) => {
       const id = await startSettledRun();
       await RequestLogModel.continueToolRun(id, [{ toolCallId: "call-0", output: "a" }]);
       await finish(id);
 
       expect(await readRun(id)).toMatchObject({ status, ...totals(1, 1) });
-      await expect(
-        RequestLogModel.continueToolRun(id, [{ toolCallId: "call-0", output: "a" }]),
-      ).rejects.toThrow(`already ${status}`);
+
+      const retry = await RequestLogModel.continueToolRun(id, [
+        { toolCallId: "call-0", output: "a" },
+      ]);
+      expect(retry).toBe(1);
+      await afterQuery(id, retry, args, turn("stop"));
+      expect(await readRun(id)).toMatchObject({
+        status: "succeeded",
+        error_message: null,
+        ...totals(2, 1),
+      });
     });
 
     it("does not reopen a settled run for results it already consumed or never asked for", async () => {

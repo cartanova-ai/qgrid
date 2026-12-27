@@ -269,6 +269,8 @@ export const QueryInput = z.looseObject({
   timeout: QueryTimeoutMs.optional(),
   jsonSchema: z.string().optional(),
   tools: z.array(QgridTool).optional(),
+  // The turn must call one of `tools`. Omitted: the model may also answer.
+  toolChoice: z.literal("required").optional(),
   // Boolean literals keep Sonamu's HTTP caster from accepting "true"/"false" strings.
   thinking: z.union([z.literal(true), z.literal(false)]).optional(),
   effort: z.string().optional(),

@@ -24,7 +24,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../utils/providers/common/provider-types";
-import { type QgridTool } from "./qgrid.types";
+import { type QgridTool, type QueryInput } from "./qgrid.types";
 
 const USER_OUTPUT_DEFINITION = "__qgrid_user_output";
 const USER_OUTPUT_REF = `#/$defs/${USER_OUTPUT_DEFINITION}`;
@@ -49,6 +49,7 @@ export function buildToolCallSchema(
   tools: QgridTool[],
   answerSchema?: JsonValue,
   serializedToolSchemas?: readonly string[],
+  toolChoice?: QueryInput["toolChoice"],
 ): JsonValue {
   const toolDescriptions = tools
     .map((tool, index) => {
@@ -58,27 +59,29 @@ export function buildToolCallSchema(
     })
     .join("\n");
 
+  // A required tool call has no answer variant, so the user schema has nowhere to go.
+  const answerAllowed = toolChoice !== "required";
+
   const normalizedAnswerSchema =
-    answerSchema === undefined ? undefined : rebaseUserOutputSchema(answerSchema);
+    answerSchema === undefined || !answerAllowed ? undefined : rebaseUserOutputSchema(answerSchema);
+
+  const answerVariant: JsonObject = {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["answer"] },
+      answer: normalizedAnswerSchema === undefined ? { type: "string" } : { $ref: USER_OUTPUT_REF },
+      toolCalls: { type: "null" },
+    },
+    required: ["action", "answer", "toolCalls"],
+    additionalProperties: false,
+  };
 
   const envelope: JsonObject = {
     type: "object",
     properties: {
       result: {
         anyOf: [
-          {
-            type: "object",
-            properties: {
-              action: { type: "string", enum: ["answer"] },
-              answer:
-                normalizedAnswerSchema === undefined
-                  ? { type: "string" }
-                  : { $ref: USER_OUTPUT_REF },
-              toolCalls: { type: "null" },
-            },
-            required: ["action", "answer", "toolCalls"],
-            additionalProperties: false,
-          },
+          ...(answerAllowed ? [answerVariant] : []),
           {
             type: "object",
             properties: {

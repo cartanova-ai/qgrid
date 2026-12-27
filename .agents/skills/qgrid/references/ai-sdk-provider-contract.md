@@ -180,15 +180,15 @@ Payload responsibilities:
 - Preserve and resend `runContext` for tool-call follow-ups.
 - Let the server infer single-turn completion versus an open tool-call run. Logging-disabled tool calls still use the SDK's local pending-call correlation and continue without a request-log id.
 - Derive/store/resend opaque affinity coordinates by `sessionKey` (not for `anthropic/*`).
-- For `openai/`, `anthropic/` and `grok/` language models, send user-message image/file parts as image input: the current turn goes in qgrid `input` (text + image data/HTTP URLs) and earlier user turns as history `input_image`. A size guard derived from the server body limit applies to the sum of all images in the prompt. `grok/` keeps only `https:` and `data:` URLs (the backend cannot fetch `http:`). Images sent as `image/*` bytes or base64 are labelled by their signature (PNG, JPEG, GIF, WebP); when none matches, `grok/` drops the image and other providers send it as `image/png`. Drop assistant image parts, and all image parts for `antigravity/` models, and report each drop as an AI SDK `unsupported` warning (`feature: "image input"`) in `warnings`, not only on the console.
+- For `openai/`, `anthropic/` and `grok/` language models, send user-message image/file parts as image input: the current turn goes in qgrid `input` (text + image data/HTTP URLs) and earlier user turns as history `input_image`. A size guard derived from the server body limit applies to the sum of all images in the prompt. `grok/` keeps only `https:` and `data:` URLs (the backend cannot fetch `http:`). Images sent as `image/*` bytes or base64 are labelled by their signature (PNG, JPEG, GIF, WebP); when none matches, `grok/` drops the image and other providers send it as `image/png`. Drop assistant image parts, and all image parts for `antigravity/` models, and report each drop as an AI SDK `unsupported` warning (`feature: "image input"`) in `warnings`, not only on the console. User-message files that are not images, such as PDFs, are not sent and are reported as `feature: "file input"`.
 - The separate image provider converts `generateImage` prompt references to qgrid `input` and rejects oversized inline reference images before transport. Callers should compress/resize large reference photos, preferably to WebP/JPEG.
 
 Tools and `jsonSchema` can be used together as of qgrid 2.5.4. On OpenAI the
 server composes them into one strict action envelope enforced by constrained
 decoding; on Anthropic (SON-532) the same envelope contract is rendered as text
 at the end of the system prompt and the reply is validated by `parseEnvelope`.
-`toolChoice` is not part of the current qgrid wire contract and must not be
-described as supported.
+All AI SDK `toolChoice` values are supported; see
+`tool-calling-and-multiturn.md`, "Multi-Step And Multi-Turn".
 
 Before provider dispatch, qgrid validates caller output schemas and every tool
 input schema with an iterative preflight. Output/tool schema serialization, tool

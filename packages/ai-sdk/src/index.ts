@@ -118,6 +118,7 @@ type PreparedPrompt = {
   history: PromptHistoryItem[];
   input?: QgridInputPart[];
   droppedImageCount: number;
+  droppedFileCount: number;
 };
 
 // The current turn's images travel in `input`; those of earlier user turns and tool results are
@@ -159,6 +160,7 @@ interface QgridQueryArgs {
   serviceTier?: string;
   timeout?: number;
   tools?: QgridToolDefinition[];
+  toolChoice?: "required";
   jsonSchema?: string;
   history?: string;
   projectName?: string;
@@ -233,6 +235,23 @@ const xaiResponseMetadataSchema = z.object({
   }),
 });
 
+/** Function tools `toolChoice` lets the model call: none of them, the named one, or all. */
+function callableTools({
+  tools,
+  toolChoice,
+}: LanguageModelV3CallOptions): LanguageModelV3FunctionTool[] | undefined {
+  if (toolChoice?.type === "none") return undefined;
+
+  return tools?.filter(
+    (t): t is LanguageModelV3FunctionTool =>
+      t.type === "function" && (toolChoice?.type !== "tool" || t.name === toolChoice.toolName),
+  );
+}
+
+function toolCallRequired({ toolChoice }: LanguageModelV3CallOptions): boolean {
+  return toolChoice?.type === "required" || toolChoice?.type === "tool";
+}
+
 function serializeObjectResponseFormat(
   responseFormat: LanguageModelV3CallOptions["responseFormat"],
 ): string | undefined {
@@ -287,6 +306,7 @@ function setThreadCoord(sessionKey: string, coord: QgridThreadCoord): void {
 function providerWarnings(
   options: QgridResolvedProviderOptions,
   droppedImageCount: number,
+  droppedFileCount: number,
   xaiWarnings: SharedV3Warning[] = [],
 ): LanguageModelV3GenerateResult["warnings"] {
   const warnings: SharedV3Warning[] = [];
@@ -305,6 +325,14 @@ function providerWarnings(
       type: "unsupported",
       feature: "image input",
       details: `${droppedImageCount} image part(s) were ignored. Only user-message and tool-result images on openai/, anthropic/ and grok/ models are sent; for image generation or editing, use generateImage with qgrid.image().`,
+    });
+  }
+
+  if (droppedFileCount > 0) {
+    warnings.push({
+      type: "unsupported",
+      feature: "file input",
+      details: `${droppedFileCount} user-message file part(s) that are not images were ignored. Send their text or page images instead.`,
     });
   }
 
@@ -564,15 +592,13 @@ export function qgrid(
     supportedUrls: {},
 
     async doGenerate(options: LanguageModelV3CallOptions): Promise<LanguageModelV3GenerateResult> {
-      const tools = options.tools?.filter(
-        (t): t is LanguageModelV3FunctionTool => t.type === "function",
-      );
+      const tools = callableTools(options);
 
       const hasTools = tools && tools.length > 0;
       const qgridOptions = getQgridProviderOptions(options);
       const xaiOptions = resolveXaiOptions(modelId, options);
 
-      const { prompt, system, history, input, droppedImageCount } = preparePrompt(
+      const { prompt, system, history, input, droppedImageCount, droppedFileCount } = preparePrompt(
         modelId,
         options.prompt,
       );
@@ -639,6 +665,8 @@ export function qgrid(
       if (timeoutMs !== undefined) args.timeout = timeoutMs;
 
       if (hasTools) args.tools = tools.map(toQgridTool);
+
+      if (hasTools && toolCallRequired(options)) args.toolChoice = "required";
 
       if (jsonSchema) args.jsonSchema = jsonSchema;
 
@@ -728,16 +756,19 @@ export function qgrid(
         content,
         finishReason,
         usage: toAiSdkUsage(data.usage),
-        warnings: providerWarnings(qgridOptions, droppedImageCount, xaiOptions.warnings),
+        warnings: providerWarnings(
+          qgridOptions,
+          droppedImageCount,
+          droppedFileCount,
+          xaiOptions.warnings,
+        ),
         providerMetadata: qgridProviderMetadata(data),
         response: { modelId: data.model },
       };
     },
 
     async doStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
-      const tools = options.tools?.filter(
-        (t): t is LanguageModelV3FunctionTool => t.type === "function",
-      );
+      const tools = callableTools(options);
 
       const hasTools = tools && tools.length > 0;
       const qgridOptions = getQgridProviderOptions(options);
@@ -755,7 +786,7 @@ export function qgrid(
       const logger = qgridOptions.logger;
       const tokenName = qgridOptions.tokenName;
 
-      const { prompt, system, history, input, droppedImageCount } = preparePrompt(
+      const { prompt, system, history, input, droppedImageCount, droppedFileCount } = preparePrompt(
         modelId,
         options.prompt,
       );
@@ -812,6 +843,8 @@ export function qgrid(
       if (timeoutMs !== undefined) args.timeout = timeoutMs;
 
       if (hasTools) args.tools = tools.map(toQgridTool);
+
+      if (hasTools && toolCallRequired(options)) args.toolChoice = "required";
 
       if (jsonSchema) args.jsonSchema = jsonSchema;
 
@@ -883,7 +916,12 @@ export function qgrid(
         try {
           controller.enqueue({
             type: "stream-start",
-            warnings: providerWarnings(qgridOptions, droppedImageCount, xaiOptions.warnings),
+            warnings: providerWarnings(
+              qgridOptions,
+              droppedImageCount,
+              droppedFileCount,
+              xaiOptions.warnings,
+            ),
           });
           let streamCompleted = false;
 

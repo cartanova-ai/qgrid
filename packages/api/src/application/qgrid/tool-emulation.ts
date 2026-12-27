@@ -19,6 +19,7 @@ import {
   type QgridContent,
   type QgridThreadCoord,
   type QgridTool,
+  type QueryInput,
   type QueryOutput,
 } from "./qgrid.types";
 
@@ -98,6 +99,7 @@ interface ToolCallEmulationOptions {
   images?: EmulationImage[];
   // 필수: 호출부가 answer 인코딩을 항상 명시해야 한다 (input.jsonSchema 유무로 판정).
   answerKind: AnswerKind;
+  toolChoice?: QueryInput["toolChoice"];
   parsedEnvelope?: EnvelopeParseCache;
 }
 
@@ -106,7 +108,7 @@ export function applyToolCallEmulation(
   tools: QgridTool[] | undefined,
   options: ToolCallEmulationOptions,
 ): QueryOutput {
-  const { threadCoord, images, answerKind, parsedEnvelope } = options;
+  const { threadCoord, images, answerKind, toolChoice, parsedEnvelope } = options;
   const runContext = threadCoord ? { threadCoord } : undefined;
 
   if (!tools?.length) {
@@ -120,6 +122,11 @@ export function applyToolCallEmulation(
 
   if (parsed.action === "tool_call") {
     return toolCallOutput(result, parsed.toolCalls, images, runContext);
+  }
+
+  // Cold-spawn providers get the contract as prompt text only, so the model can still break it.
+  if (toolChoice === "required") {
+    throw new ToolCallEmulationError("a tool call was required, but the model answered");
   }
 
   const textAnswer =

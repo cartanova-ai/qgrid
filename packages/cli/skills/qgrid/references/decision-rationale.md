@@ -71,8 +71,9 @@ Key decisions:
   decoder. Tools-only answers return the validated string verbatim; structured
   answers are serialized as JSON text for AI SDK `Output.object` parsing.
   Malformed envelopes fail instead of being rescued as text.
-- AI SDK `toolChoice` remains outside qgrid's wire contract. Do not imply that
-  qgrid transports or enforces it.
+- AI SDK `toolChoice` maps to what qgrid already has: `none` and a named tool
+  only change which tools the SDK sends, so the wire carries just
+  `toolChoice: "required"`, which drops the envelope's answer variant.
 - Tool-call request logs are a multi-step run: create run, append generate/tool steps, then settle the run after every turn. This makes AI SDK multi-step behavior visible in the dashboard instead of logging only one opaque completion.
 - Tool results update the existing `tool_call` step by `request_log_id + tool_call_id`. They are not logged as a second unrelated completion row.
 - A `tool-calls` turn settles its run as `succeeded` at once, and a follow-up reopens it (user decision 2026-12-25). Before that the run stayed `running` until its follow-up, so runs ending on a terminal tool showed zero usage and turned into `error` after 30 minutes. No new status was added: the server cannot know whether a result will come, and a separate waiting state would leave finished runs open again.

@@ -250,6 +250,17 @@ describe("applyToolCallEmulation envelope validation", () => {
     ).toThrowError(/unknown emulated tool/);
   });
 
+  it("rejects an answer when a tool call was required", () => {
+    const text = JSON.stringify({ result: { action: "answer", answer: "done", toolCalls: null } });
+
+    expect(() =>
+      applyToolCallEmulation({ ...baseResult, text }, tools, {
+        answerKind: "text",
+        toolChoice: "required",
+      }),
+    ).toThrowError(/a tool call was required/);
+  });
+
   it.each(["text", "json"] as const)(
     "fails malformed outer JSON explicitly in %s mode (no text rescue)",
     (answerKind) => {

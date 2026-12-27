@@ -965,7 +965,8 @@ class RequestLogModelClass extends BaseModelClass<
   /**
    * Applies a native qgrid tool follow-up and computes its next step index while
    * holding the per-run advisory lock shared with stale cleanup. A run settled by its
-   * tool-calls turn is reopened; its recorded totals stay until the next turn settles.
+   * tool-calls turn or by a failed turn is reopened; its recorded totals stay until the next turn
+   * settles.
    */
   @transactional({ dbPreset: "w" })
   async continueToolRun(
@@ -994,27 +995,28 @@ class RequestLogModelClass extends BaseModelClass<
 
     const latestStepIndex = latest?.max_step ?? -1;
 
-    if (run.status !== "running") {
-      // Only a result the latest turn still waits for reopens a settled run; a repeated follow-up
+    if (run.status === "succeeded") {
+      // Only a result the latest turn still waits for reopens a succeeded run; a repeated follow-up
       // or one sent after the final answer must not.
-      const awaited =
-        run.status === "succeeded" &&
-        (await wdb
-          .from("request_log_steps")
-          .select({ id: "id" })
-          .where("request_log_id", requestLogId)
-          .where("step_index", latestStepIndex)
-          .where("type", "tool_call")
-          .whereIn(
-            "tool_call_id",
-            toolResults.map((result) => result.toolCallId),
-          )
-          .where("tool_result", null)
-          .where("error", null)
-          .first());
+      const awaited = await wdb
+        .from("request_log_steps")
+        .select({ id: "id" })
+        .where("request_log_id", requestLogId)
+        .where("step_index", latestStepIndex)
+        .where("type", "tool_call")
+        .whereIn(
+          "tool_call_id",
+          toolResults.map((result) => result.toolCallId),
+        )
+        .where("tool_result", null)
+        .where("error", null)
+        .first();
 
-      if (!awaited) throw new Error(`request log run ${requestLogId} is already ${run.status}`);
+      if (!awaited) throw new Error(`request log run ${requestLogId} is already succeeded`);
+    }
 
+    // The caller of an error or aborted run got no answer, so its follow-up is a retry.
+    if (run.status !== "running") {
       await wdb
         .from("request_logs")
         .where("id", requestLogId)

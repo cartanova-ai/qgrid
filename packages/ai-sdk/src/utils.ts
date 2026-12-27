@@ -315,6 +315,7 @@ type ExtractPromptAndHistoryResult = {
   input?: QgridInputPart[];
   imageUrls: string[];
   droppedImageCount: number;
+  droppedFileCount: number;
 };
 
 type UserContent = Extract<LanguageModelV3Message, { role: "user" }>["content"];
@@ -331,6 +332,7 @@ interface PromptParts {
   parts: ResponsesUserPart[];
   imageUrls: string[];
   droppedImageCount: number;
+  droppedFileCount: number;
 }
 
 // Prompt helpers
@@ -343,6 +345,7 @@ export function extractPromptAndHistory(
   const toImageUrl = options.toImageUrl ?? (() => undefined);
   const imageUrls: string[] = [];
   let droppedImageCount = 0;
+  let droppedFileCount = 0;
   let system: string | undefined;
   const nonSystem: LanguageModelV3Message[] = [];
 
@@ -350,6 +353,7 @@ export function extractPromptAndHistory(
     const extracted = extractPromptParts(content, toImageUrl);
     imageUrls.push(...extracted.imageUrls);
     droppedImageCount += extracted.droppedImageCount;
+    droppedFileCount += extracted.droppedFileCount;
 
     return extracted;
   };
@@ -363,7 +367,7 @@ export function extractPromptAndHistory(
   }
 
   if (nonSystem.length === 0) {
-    return { prompt: "", system, history: [], imageUrls, droppedImageCount };
+    return { prompt: "", system, history: [], imageUrls, droppedImageCount, droppedFileCount };
   }
 
   const last = nonSystem[nonSystem.length - 1];
@@ -440,6 +444,7 @@ export function extractPromptAndHistory(
     history,
     imageUrls,
     droppedImageCount,
+    droppedFileCount,
   };
 
   if (input) result.input = input;
@@ -452,6 +457,7 @@ function extractPromptParts(content: UserContent, toImageUrl: ToImageUrl): Promp
   const texts: string[] = [];
   const imageUrls: string[] = [];
   let droppedImageCount = 0;
+  let droppedFileCount = 0;
 
   for (const part of content) {
     if ("text" in part) {
@@ -466,10 +472,12 @@ function extractPromptParts(content: UserContent, toImageUrl: ToImageUrl): Promp
       } else {
         droppedImageCount++;
       }
+    } else {
+      droppedFileCount++;
     }
   }
 
-  return { text: texts.join("\n"), parts, imageUrls, droppedImageCount };
+  return { text: texts.join("\n"), parts, imageUrls, droppedImageCount, droppedFileCount };
 }
 
 function inputPartsFromPromptParts(parts: ResponsesUserPart[]): QgridInputPart[] | undefined {

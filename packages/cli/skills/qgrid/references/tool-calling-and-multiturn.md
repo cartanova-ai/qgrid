@@ -348,8 +348,21 @@ This is different from a provider-native tool loop. Neither Codex nor Claude Cod
 
 The composed schema is reapplied to tool-result follow-up turns. Final output is
 identified by `action: "answer"` rather than by whether a tool happened to be
-available or called. AI SDK `toolChoice` is not transported or enforced by
-qgrid; the model selects between the envelope's answer and tool-call actions.
+available or called.
+
+AI SDK `toolChoice` decides which envelope variants and tools a turn gets:
+
+- `auto` or omitted: both variants; the model selects.
+- `required`: the SDK sends `toolChoice: "required"` and the server leaves out
+  the answer variant, together with the user output schema only that variant
+  uses. OpenAI and Grok enforce this through the strict schema. Anthropic and
+  Antigravity get it as prompt text, so an answer they return anyway fails as
+  a tool envelope error.
+- `{ type: "tool", toolName }`: the SDK sends only that tool, as `required`.
+- `none`: the SDK sends no tools, so the turn is a plain text or `jsonSchema` turn.
+
+`required` and a named tool need an upgraded server: older servers ignore the
+field and may still answer.
 
 The combined contract requires qgrid server 2.5.4 and
 `@cartanova/qgrid-ai-sdk` 2.5.4.

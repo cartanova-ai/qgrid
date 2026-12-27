@@ -181,8 +181,13 @@ qgrid 2.5.4는 모든 모델 턴에 합성된 action envelope를 강제합니다
 턴은 AI SDK tool call로 유지되고, 마지막 `answer`는 사용자 schema로 강제된 뒤
 `output`으로 반환됩니다. 제한이 있는 `stopWhen`을 지정하지 않으면 AI SDK가
 기본 첫 번째 step에서 멈춰 최종 structured output을 만들 수 없습니다. qgrid server
-2.5.4와 `@cartanova/qgrid-ai-sdk` 2.5.4가 모두 필요합니다. AI SDK의
-`toolChoice`는 현재 전송하거나 강제하지 않으며 tool 선택은 모델이 결정합니다.
+2.5.4와 `@cartanova/qgrid-ai-sdk` 2.5.4가 모두 필요합니다.
+
+AI SDK의 `toolChoice`는 모든 언어 모델에서 지원합니다. `required`와
+`{ type: "tool", toolName }`에는 업데이트한 qgrid 서버가 필요하며, 이전 서버는
+이를 무시합니다. `anthropic/`과 `antigravity/` 모델에는 `required`를 프롬프트
+텍스트로 전달하므로, tool call 없이 온 응답은 텍스트로 반환하지 않고 요청을
+실패시킵니다.
 
 ### Provider Options
 
@@ -337,8 +342,8 @@ const { image } = await generateImage({
 `generateText`와 `streamText`는 이미지 생성 옵션이 없는 대화 모델 인터페이스입니다.
 `openai/`·`anthropic/`·`grok/` 모델은 user 메시지와 도구 결과의 image part를 모델에 전달하므로 이미지 인식(image→text)이 됩니다.
 `antigravity/` 모델과 assistant 메시지의 이미지는 버려지고 `result.warnings`에 `unsupported` 경고가
-남습니다. 이미지 생성·편집이
-목적이면 `generateImage`의 참조 입력을 사용하세요. 대시보드 `qgrid_chat`은 내부 이미지
+남습니다. PDF처럼 이미지가 아닌 user 메시지 파일도 전달하지 않으며 같은 종류의 경고가 남습니다.
+이미지 생성·편집이 목적이면 `generateImage`의 참조 입력을 사용하세요. 대시보드 `qgrid_chat`은 내부 이미지
 도구를 기본으로 등록합니다. 채팅 모델이 생성 여부를 판단하고 완결된 프롬프트를 작성하며,
 편집 시 최근 대화 이미지 중 최대 5개를 선택합니다. 서버는 일반·투명 이미지 모두 구독
 Images를 직접 호출하고 요청 로그에는 채팅과 이미지 usage의 추정 비용을 합산합니다.
@@ -932,7 +937,6 @@ qgrid(modelId, {
 - Anthropic 경로는 schema를 다시 쓰지 않고 프롬프트 텍스트로 전달하므로 위의
   tuple·`$ref` 제약이 적용되지 않습니다. 크기, node 수, 깊이 한도만 검사합니다.
   예전의 64 KiB argv 한도는 더 이상 적용되지 않습니다.
-- AI SDK의 `toolChoice`는 현재 qgrid에서 지원하지 않습니다.
 
 ## 저장소 테스트
 

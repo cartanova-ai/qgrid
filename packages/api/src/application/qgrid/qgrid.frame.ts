@@ -1484,8 +1484,8 @@ function videoToolCallId(job: Pick<VideoJob, "requestId">): string {
   return `video_generation:${job.requestId}`;
 }
 
-// Resolves the pending video step and finishes the run. Best-effort: a run already expired by
-// stale cleanup only loses its late result.
+// Resolves the pending video step and finishes the run. Best-effort: failing to
+// record the result must not fail the status request.
 async function finishVideoRun(
   job: VideoJob,
   final: VideoStatusOutput,

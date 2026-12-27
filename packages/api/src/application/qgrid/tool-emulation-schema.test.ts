@@ -51,6 +51,20 @@ describe("buildToolCallSchema", () => {
     expect(schema).not.toHaveProperty(["properties", "result", "anyOf", 1, "description"]);
   });
 
+  it("leaves only the tool_call variant when a tool call is required", () => {
+    const answerSchema = { type: "object", properties: { city: { type: "string" } } };
+    const both = buildToolCallSchema(tools, answerSchema);
+    const required = buildToolCallSchema(tools, answerSchema, undefined, "required");
+
+    expect(required).not.toHaveProperty("$defs");
+    expect(required).toHaveProperty(["properties", "result", "anyOf", "length"], 1);
+    expect(required).toHaveProperty(
+      ["properties", "result", "anyOf", 0, "properties", "action", "enum"],
+      ["tool_call"],
+    );
+    expect(both).toHaveProperty(["properties", "result", "anyOf", "length"], 2);
+  });
+
   it("makes degenerate combinations grammatically impossible", () => {
     const schema = buildToolCallSchema(tools);
 

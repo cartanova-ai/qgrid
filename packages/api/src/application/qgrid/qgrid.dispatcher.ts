@@ -296,6 +296,7 @@ export class QgridDispatcherClass {
       return applyToolCallEmulation(toEmulationResult(result), input.tools, {
         threadCoord: issueConvContext(result.threadCoord, decision),
         answerKind,
+        toolChoice: input.toolChoice,
       });
     }
 
@@ -329,6 +330,7 @@ export class QgridDispatcherClass {
       threadCoord: coord,
       images: result.images,
       answerKind,
+      toolChoice: input.toolChoice,
       parsedEnvelope,
     });
   }
@@ -395,6 +397,7 @@ export class QgridDispatcherClass {
               applyToolCallEmulation(toEmulationResult(turnResult), input.tools, {
                 threadCoord: issuedCoord,
                 answerKind,
+                toolChoice: input.toolChoice,
               }),
             );
           },
@@ -443,6 +446,7 @@ export class QgridDispatcherClass {
                 turnResult.threadCoord.workerId,
               ),
               answerKind,
+              toolChoice: input.toolChoice,
               parsedEnvelope,
             }),
           );
@@ -546,6 +550,7 @@ function strictSchemaCacheKey(
   jsonSchema: string | undefined,
   tools: QueryInput["tools"],
   serializedToolSchemas: readonly string[],
+  toolChoice: QueryInput["toolChoice"],
 ): string {
   const hash = createHash("sha256");
 
@@ -564,6 +569,7 @@ function strictSchemaCacheKey(
 
   writeField(provider);
   writeField(jsonSchema);
+  writeField(toolChoice);
 
   if (tools?.length) {
     hash.update(`t:${tools.length};`);
@@ -580,13 +586,18 @@ function strictSchemaCacheKey(
 }
 
 export function buildStrictOutputSchema(
-  input: Pick<QueryInput, "tools" | "jsonSchema">,
+  input: Pick<QueryInput, "tools" | "jsonSchema" | "toolChoice">,
   provider?: string,
 ): JsonValue | undefined {
   const validated = parseAndValidateCallerSchemasDetailed(input);
 
   const outputSchema = input.tools?.length
-    ? buildToolCallSchema(input.tools, validated.outputSchema, validated.serializedToolSchemas)
+    ? buildToolCallSchema(
+        input.tools,
+        validated.outputSchema,
+        validated.serializedToolSchemas,
+        input.toolChoice,
+      )
     : validated.outputSchema;
 
   if (!outputSchema) return undefined;
@@ -596,7 +607,7 @@ export function buildStrictOutputSchema(
 }
 
 export function buildAndValidateStrictOutputSchema(
-  input: Pick<QueryInput, "model" | "tools" | "jsonSchema">,
+  input: Pick<QueryInput, "model" | "tools" | "jsonSchema" | "toolChoice">,
   provider = parseProviderRoute(input.model).provider,
 ): JsonValue | undefined {
   if (input.jsonSchema === undefined && !input.tools?.length) return undefined;
@@ -607,7 +618,7 @@ export function buildAndValidateStrictOutputSchema(
     input.jsonSchema !== undefined &&
     Buffer.byteLength(input.jsonSchema, "utf8") <= CALLER_SCHEMA_LIMITS.maxUtf8Bytes
   ) {
-    const key = strictSchemaCacheKey(provider, input.jsonSchema, undefined, []);
+    const key = strictSchemaCacheKey(provider, input.jsonSchema, undefined, [], undefined);
     const cached = getCachedStrictSchema(key);
 
     if (cached !== undefined) return cached;
@@ -625,6 +636,7 @@ export function buildAndValidateStrictOutputSchema(
     input.jsonSchema,
     input.tools,
     validated.serializedToolSchemas,
+    input.toolChoice,
   );
 
   const cached = getCachedStrictSchema(key);
@@ -632,7 +644,12 @@ export function buildAndValidateStrictOutputSchema(
   if (cached !== undefined) return cached;
 
   const rawSchema = input.tools?.length
-    ? buildToolCallSchema(input.tools, validated.outputSchema, validated.serializedToolSchemas)
+    ? buildToolCallSchema(
+        input.tools,
+        validated.outputSchema,
+        validated.serializedToolSchemas,
+        input.toolChoice,
+      )
     : validated.outputSchema;
 
   if (!rawSchema) return undefined;

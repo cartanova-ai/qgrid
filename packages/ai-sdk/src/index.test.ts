@@ -1477,6 +1477,41 @@ describe("qgrid AI SDK provider", () => {
     expectTypeOf<Extract<keyof QgridOpenAIProviderOptions, "imageGeneration" | "imageGenerationOptions">>().toEqualTypeOf<never>();
   });
 
+  describe("toolChoice", () => {
+    const tools = [tool(), { ...tool(), name: "listCities" }];
+
+    it.each([
+      [undefined, ["getWeather", "listCities"], undefined],
+      [{ type: "auto" }, ["getWeather", "listCities"], undefined],
+      [{ type: "required" }, ["getWeather", "listCities"], "required"],
+      [{ type: "tool", toolName: "listCities" }, ["listCities"], "required"],
+      [{ type: "none" }, undefined, undefined],
+    ])("maps %j the same way for generate and stream", async (toolChoice, names, sent) => {
+      const bodies: Array<{ args: { tools?: Array<{ name: string }>; toolChoice?: string } }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          return new Response("stop", { status: 500 });
+        }),
+      );
+      const options = {
+        prompt: [{ role: "user", content: [{ type: "text", text: "weather" }] }],
+        tools,
+        toolChoice,
+      } as never;
+
+      await expect(qgrid("openai/gpt-6-luna").doGenerate(options)).rejects.toThrow("500");
+      await expect(qgrid("openai/gpt-6-luna").doStream(options)).rejects.toThrow("500");
+
+      expect(bodies).toHaveLength(2);
+      for (const { args } of bodies) {
+        expect(args.tools?.map(({ name }) => name)).toEqual(names);
+        expect(args.toolChoice).toBe(sent);
+      }
+    });
+  });
+
   describe("language-model image input", () => {
     let queryBody: { args: Record<string, unknown> };
     beforeEach(() => {
@@ -1570,6 +1605,25 @@ describe("qgrid AI SDK provider", () => {
       expect(String(queryBody.args.history)).not.toContain("input_image");
       expect(result.warnings).toEqual([
         expect.objectContaining({ type: "unsupported", feature: "image input" }),
+      ]);
+    });
+
+    it("warns about user files that are not images", async () => {
+      const result = await qgrid("openai/gpt-6-luna").doGenerate({
+        prompt: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "summarize" },
+              { type: "file", mediaType: "application/pdf", data: "JVBERi0" },
+            ],
+          },
+        ],
+      } as never);
+
+      expect(JSON.stringify(queryBody)).not.toContain("JVBERi0");
+      expect(result.warnings).toEqual([
+        expect.objectContaining({ type: "unsupported", feature: "file input" }),
       ]);
     });
 
