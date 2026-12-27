@@ -1180,7 +1180,7 @@ export const CatalogTextModel = z.object({
   pricing: CatalogTokenPricing,
   // Reasoning effort values the model accepts, lowest first.
   efforts: z.array(z.string()),
-  // Whether user-message images reach the model (anthropic/ drops them).
+  // Whether user-message and tool-result images reach the model (antigravity/ drops them).
   imageInput: z.boolean(),
 });
 

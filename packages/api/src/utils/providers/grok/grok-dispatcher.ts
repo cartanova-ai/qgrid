@@ -436,7 +436,10 @@ function parseHistoryItem(raw: JsonValue, index: number): GrokInputItem {
 
     case "function_call_output": {
       const callId = jsonString(raw.call_id);
-      const output = jsonString(raw.output);
+
+      const output = Array.isArray(raw.output)
+        ? parseContentParts(raw.output, index)
+        : jsonString(raw.output);
 
       if (!callId || output === undefined) {
         throw new GrokInvalidRequestError(`Unsupported Grok history item at index ${index}`);
