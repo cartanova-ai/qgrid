@@ -50,6 +50,16 @@ it("encodes a Uint8Array subarray using only its slice bounds", () => {
 });
 
 describe("language-model conversation history", () => {
+  it("keeps every system message in order", () => {
+    const { system } = extractPromptAndHistory([
+      { role: "system", content: "first" },
+      { role: "system", content: "second" },
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+    ]);
+
+    expect(system).toBe("first\n\nsecond");
+  });
+
   const messages = [
     { role: "user", content: [{ type: "text", text: "Draw a circle." }] },
     { role: "assistant", content: [{ type: "file", mediaType: "image/png", data: "aW1hZ2U=" }] },

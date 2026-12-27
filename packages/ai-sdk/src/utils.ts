@@ -360,7 +360,7 @@ export function extractPromptAndHistory(
 
   for (const msg of messages) {
     if (msg.role === "system") {
-      system = msg.content;
+      system = system === undefined ? msg.content : `${system}\n\n${msg.content}`;
     } else {
       nonSystem.push(msg);
     }
