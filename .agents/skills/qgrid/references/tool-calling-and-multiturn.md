@@ -45,7 +45,7 @@ When `options.tools` contains function tools:
 3. Send `tools` in `/api/qgrid/query` or `/api/qgrid/prepareStream`.
 4. Forward the per-call `logger` switch when request logging is disabled.
 5. When a top-level object response format is present, send `jsonSchema` alongside
-   `tools`. The server composes both schemas and infers whether the logged request
+   `tools`. The server delivers both and infers whether the logged request
    becomes a multi-step run.
 
 When qgrid responds with `finishReason: "tool-calls"`:
@@ -142,8 +142,8 @@ This section explains why `tool-emulation-schema.ts` exists at all. Read it
 before changing schema composition; the mechanics look arbitrary without the
 failure it was built to prevent. Scope note (SON-532): this composition — and
 its `$defs` rebase with the anchor/dynamic-ref rejections below — runs only on
-the OpenAI delivery path now. Anthropic renders the contract as prompt text, so
-there is no document-root `$ref` collision and nothing to rebase or reject.
+the Grok delivery path now. OpenAI gets tools and the user schema separately,
+and Anthropic renders the contract as prompt text, so on those there is no document-root `$ref` collision and nothing to rebase or reject.
 
 ### The problem
 
@@ -364,9 +364,9 @@ output is identified by the turn holding an answer (`action: "answer"`, or no
 AI SDK `toolChoice` decides which envelope variants and tools a turn gets:
 
 - `auto` or omitted: both variants; the model selects.
-- `required`: the SDK sends `toolChoice: "required"` and the server leaves out
-  the answer variant, together with the user output schema only that variant
-  uses. OpenAI enforces it through `tool_choice`, Grok through the strict schema. Anthropic and
+- `required`: the SDK sends `toolChoice: "required"`. OpenAI enforces it through
+  `tool_choice`. Elsewhere the server leaves out the answer variant, together with
+  the user output schema only that variant uses; Grok enforces this through the strict schema. Anthropic and
   Antigravity get it as prompt text, so an answer they return anyway fails as
   a tool envelope error.
 - `{ type: "tool", toolName }`: the SDK sends only that tool, as `required`.

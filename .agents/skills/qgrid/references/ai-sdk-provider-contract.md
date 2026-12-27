@@ -200,7 +200,7 @@ names, descriptions, JSON escaping, and composition framing share an aggregate
 512 KiB UTF-8 budget. Schema JSON values are limited to 20,000 in aggregate, and
 each schema is limited to depth 128. Malformed, unsupported top-level output, or
 over-budget schemas fail with HTTP 400 before request-log creation or stream ID
-allocation. On OpenAI the fully composed and strictified schema is checked again
+allocation. On OpenAI and Grok the strictified schema (on Grok, composed with the tools) is checked again
 against the 512 KiB budget. Anthropic performs only this syntax/complexity
 preflight — no strictify, no argv ceiling (the old 64 KiB `--json-schema` limit
 is gone; large schema contracts ride the system-prompt file branch).

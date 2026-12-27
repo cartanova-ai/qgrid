@@ -414,7 +414,11 @@ export class OpenAIResponsesRuntime {
           markFirstDelta();
           text += event.text;
           onDelta?.(event.text);
-        } else if (event.type === "output-item" && event.item.phase === "commentary") {
+        } else if (
+          event.type === "output-item" &&
+          event.item.type === "message" &&
+          event.item.phase === "commentary"
+        ) {
           const itemId = jsonString(event.item.id);
 
           if (itemId !== undefined) commentaryIds.add(itemId);
