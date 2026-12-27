@@ -126,33 +126,32 @@ export function applyToolCallEmulation(
     return answerOutput(result, result.text, images, runContext);
   }
 
-  if (nativeToolCalls?.length) {
-    const toolCalls = nativeToolCalls.map(({ toolName, input }) => ({ toolName, args: input }));
+  if (nativeToolCalls) {
+    if (nativeToolCalls.length) {
+      const toolCalls = nativeToolCalls.map(({ toolName, input }) => ({ toolName, args: input }));
 
-    return toolCallOutput(result, toolCalls, toolCallIdPrefix, images, runContext);
-  }
+      return toolCallOutput(result, toolCalls, toolCallIdPrefix, images, runContext);
+    }
 
-  const parsed = nativeToolCalls
-    ? undefined
-    : parsedEnvelope && parsedEnvelope.text === result.text
-      ? parsedEnvelope.parsed
-      : parseEnvelope(result.text, tools, answerKind);
+    if (toolChoice === "required") throw missingToolCallError();
 
-  if (parsed?.action === "tool_call") {
-    return toolCallOutput(result, parsed.toolCalls, toolCallIdPrefix, images, runContext);
-  }
-
-  // Cold-spawn providers get the contract as prompt text only, so the model can still break it.
-  if (toolChoice === "required") {
-    throw new ToolCallEmulationError("a tool call was required, but the model answered");
-  }
-
-  if (!parsed) {
     // Commentary is left out of `text`, so a turn of commentary alone ends up here.
     if (!result.text) throw new ToolCallEmulationError("the model gave no answer and no tool call");
 
     return answerOutput(result, result.text, images, runContext);
   }
+
+  const parsed =
+    parsedEnvelope && parsedEnvelope.text === result.text
+      ? parsedEnvelope.parsed
+      : parseEnvelope(result.text, tools, answerKind);
+
+  if (parsed.action === "tool_call") {
+    return toolCallOutput(result, parsed.toolCalls, toolCallIdPrefix, images, runContext);
+  }
+
+  // Cold-spawn providers get the contract as prompt text only, so the model can still break it.
+  if (toolChoice === "required") throw missingToolCallError();
 
   const textAnswer =
     answerKind === "text" ? jsonString(parsed.answer) : JSON.stringify(parsed.answer);
@@ -162,6 +161,10 @@ export function applyToolCallEmulation(
   }
 
   return answerOutput(result, textAnswer, images, runContext);
+}
+
+function missingToolCallError(): ToolCallEmulationError {
+  return new ToolCallEmulationError("a tool call was required, but the model answered");
 }
 
 function escapeJsonString(text: string): string {

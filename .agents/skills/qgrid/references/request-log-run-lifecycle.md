@@ -52,7 +52,7 @@ The AI SDK provider tracks pending tool-call IDs. When the next AI SDK call cont
 
 qgrid converts tool results into continuation input for providers. Cold fallback still includes a "continue using these results" text input.
 
-Tool calls are produced through qgrid structured-output emulation, not native provider tool calling. The lifecycle records the emulated generate step, pending tool-call step rows, tool results on follow-up, and the final generate step. For full semantics, read `tool-calling-and-multiturn.md`.
+Tool calls come from native functions on OpenAI and from qgrid structured-output emulation elsewhere; the log looks the same. The lifecycle records the generate step, pending tool-call step rows, tool results on follow-up, and the final generate step. For full semantics, read `tool-calling-and-multiturn.md`.
 
 ## Provider and model storage
 

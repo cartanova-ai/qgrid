@@ -360,8 +360,7 @@ export class OpenAIResponsesRuntime {
 
     const functionTools = hasFunctionTools(req);
     const toolCalls: ProviderToolCall[] = [];
-    const messagePhases = new Map<string, string>();
-    const streamedMessageIds = new Set<string>();
+    const commentaryIds = new Set<string>();
 
     let usage = {
       totalTokens: 0,
@@ -408,58 +407,17 @@ export class OpenAIResponsesRuntime {
         requestOptions(req),
         req.abortSignal,
       )) {
-        const itemId = event.type === "output-item" ? jsonString(event.item.id) : undefined;
-        const itemPhase = event.type === "output-item" ? jsonString(event.item.phase) : undefined;
-
-        if (
-          functionTools &&
-          event.type === "output-item" &&
-          event.item.type === "message" &&
-          itemId !== undefined &&
-          itemPhase !== undefined
-        ) {
-          messagePhases.set(itemId, itemPhase);
-        }
-
         if (event.type === "text-delta") {
-          if (functionTools && event.itemId) {
-            // Buffer commentary/unclassified messages until their completed item.
-            // Known final answers retain incremental streaming.
-            if (messagePhases.get(event.itemId) !== "final_answer") continue;
-            streamedMessageIds.add(event.itemId);
-          }
+          // Commentary beside a tool call is not the answer and would break a structured one.
+          if (functionTools && event.itemId && commentaryIds.has(event.itemId)) continue;
 
           markFirstDelta();
           text += event.text;
           onDelta?.(event.text);
-        } else if (
-          event.type === "output-item" &&
-          event.completed &&
-          event.item.type === "message" &&
-          functionTools &&
-          Array.isArray(event.item.content)
-        ) {
-          const messageText = event.item.content
-            .flatMap((part) => {
-              const partText =
-                isJsonObject(part) && part.type === "output_text"
-                  ? jsonString(part.text)
-                  : undefined;
+        } else if (event.type === "output-item" && event.item.phase === "commentary") {
+          const itemId = jsonString(event.item.id);
 
-              return partText === undefined ? [] : [partText];
-            })
-            .join("");
-
-          if (
-            itemId !== undefined &&
-            !streamedMessageIds.has(itemId) &&
-            itemPhase !== "commentary" &&
-            messageText
-          ) {
-            markFirstDelta();
-            text += messageText;
-            onDelta?.(messageText);
-          }
+          if (itemId !== undefined) commentaryIds.add(itemId);
         } else if (functionTools && event.type === "tool-input-delta") {
           markFirstDelta();
           onToolInput?.({ type: "delta", delta: event.delta });
@@ -468,16 +426,14 @@ export class OpenAIResponsesRuntime {
           event.type === "output-item" &&
           event.item.type === "function_call"
         ) {
-          const toolCallId = jsonString(event.item.call_id);
-          const toolName = jsonString(event.item.name);
-          const input = jsonString(event.item.arguments);
-
-          if (toolCallId === undefined || toolName === undefined || input === undefined) {
-            throw new Error("OpenAI returned an incomplete function call");
-          }
+          const toolName = jsonString(event.item.name) ?? "";
 
           if (event.completed) {
-            toolCalls.push({ toolCallId, toolName, input });
+            toolCalls.push({
+              toolCallId: jsonString(event.item.call_id) ?? "",
+              toolName,
+              input: jsonString(event.item.arguments) ?? "",
+            });
             onToolInput?.({ type: "end" });
           } else {
             onToolInput?.({ type: "start", toolName });

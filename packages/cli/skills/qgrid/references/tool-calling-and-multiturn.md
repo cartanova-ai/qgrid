@@ -14,32 +14,25 @@ Use this reference before changing qgrid tool calling, AI SDK multi-step behavio
 
 ## High-Level Contract
 
-qgrid supports the AI SDK `tools` interface, but it does not use native provider tool calling.
+qgrid supports the AI SDK `tools` interface. OpenAI receives the tools as native Responses functions; Grok, Anthropic, and Antigravity get them through qgrid's structured-output emulation (the action envelope).
 
 - Users write normal AI SDK code with `generateText`, `streamText`, `tools`, `stopWhen`, and related AI SDK APIs.
 - The AI SDK owns client-side tool execution.
 - qgrid owns LLM turns and request logging.
-- qgrid turns AI SDK tools into a strict structured-output schema.
-- The model emits a structured object describing either a final answer or requested client-side tool calls.
-- qgrid maps that structured object back into AI SDK `tool-call` content.
+- On OpenAI, qgrid sends the tools as `function` definitions and maps the returned `function_call` items into AI SDK `tool-call` content.
+- On the other providers, qgrid turns the tools into an action-envelope schema, the model emits one object holding either a final answer or tool calls, and qgrid maps that object into AI SDK `tool-call` content.
 - The AI SDK executes the actual tool functions and calls qgrid again with tool results.
 
-OpenAI can emit separate commentary and final-answer message items in one response.
-Plain commentary is an intermediate update, not an emulation payload: do not join
-it to the final JSON. Known final-answer message deltas still stream incrementally.
-For tool emulation, a complete message that passes the strict envelope and tool-name
-validation with `action: tool_call` is the client handoff boundary. Stop aggregating
-and streaming later text from that response: it cannot incorporate a tool result
-that the client has not produced yet. Drain the upstream response to preserve usage,
-errors, and cancellation. Never split concatenated JSON inside a single message or
-recover malformed envelopes. Ordinary text requests keep their existing aggregation.
+OpenAI can write commentary beside a tool call, as a separate message item with
+`phase: "commentary"`. It is not the answer, so qgrid leaves it out of tool turns, as it
+did before the native path. Ordinary text requests keep it.
 
 `generateText` and `streamText` default to `isStepCount(1)`. When an executable
 tool can run before the final answer, callers must set a bounded `stopWhen`
 (for example `isStepCount(3)`) or the AI SDK stops after the first tool-call
 step and cannot produce the final text or `Output.object` value.
 
-Do not describe this as OpenAI native function calling, Claude native tool use, or Codex/Claude executing client tools. The tools are client-side AI SDK tools requested through structured-output emulation.
+No provider executes the tools. They are client-side AI SDK tools on every route; only the way the model asks for them differs.
 
 ## Client Flow
 
@@ -135,7 +128,8 @@ benchmark runs passed. Only those two models were measured.
 Do not instruct OpenAI to use a `StructuredOutput` or Claude Code tool: neither is
 provided on this route.
 
-Delivery differs by provider (SON-532). OpenAI: `qgrid.dispatcher.ts` strictifies the composed
+This section applies to every provider except OpenAI, which gets native functions. Delivery differs by
+provider (SON-532). Grok: `qgrid.dispatcher.ts` strictifies the composed
 envelope through `buildStrictOutputSchema` and passes it as the response format — constrained
 decoding enforces it. Anthropic: no schema is passed to CC at all; `schema-prompt.ts` renders the
 same envelope contract (the `{"result": ...}` wrapper, mutually exclusive variants, tool list) as
@@ -273,11 +267,14 @@ once per deploy.
 
 OpenAI/Codex:
 
-- qgrid does not register AI SDK tools as Codex native tools.
-- The direct request contains only the tools and schema required by qgrid's emulation path.
-- qgrid sends the strict tool-call schema in the direct Responses request's JSON-schema format.
-- Codex returns text matching the structured schema.
-- qgrid parses that text and maps it to qgrid `tool-call` content.
+- `qgrid.dispatcher.ts` sends each tool as a Responses `function` with `strict: false` and the caller's schema unchanged, plus `tool_choice: "required"` when the caller asks for it.
+- The user output schema, if any, goes to `text.format` by itself; it is not nested in an envelope.
+- `openai-responses-runtime.ts` collects `function_call` items into `GenerateResult.toolCalls` and reports argument deltas through `onToolInput`.
+- `strict` stays off because strict mode turns optional arguments into `null` and open objects into empty ones, and the GPT Astra backend rejects strict tools.
+
+Grok:
+
+- The strict envelope schema travels as the response format; see `grok-runtime.md` (D8).
 
 Anthropic/Claude Code:
 
@@ -295,9 +292,14 @@ Antigravity/agy:
 - Same text contract as Anthropic: the envelope is appended to the caller system prompt, which reaches agy through the ACP session `_meta` system-prompt append; the reply is fence-stripped and decoded by `parseEnvelope`.
 - `--json-schema` is not used and Antigravity's own tools are never exposed; an ACP `tool_call` or permission request aborts the request.
 
-In every provider, native provider tools are not the public abstraction. The public abstraction is AI SDK tools plus qgrid structured-output emulation.
+The public abstraction is AI SDK tools on every provider. Which wire format carries them is internal to the server.
 
 ## Applying Emulated Tool Calls
+
+On OpenAI, `applyToolCallEmulation` takes the native calls as they are: it adds the qgrid
+`toolCallId` and leaves the rest to AI SDK, which validates names and arguments. A turn with
+neither an answer nor a call raises `ToolCallEmulationError`. The rest of this section is about
+the envelope.
 
 `applyToolCallEmulation` handles provider text with a single strict decoder.
 There is no tolerant mode: any malformed, degenerate, or non-JSON envelope on a
@@ -316,8 +318,9 @@ Unknown tool names throw. `answerKind` is required and derived from
 
 ## Streaming With Tools (Envelope Delta Re-Emission)
 
-With tools, provider deltas are raw envelope JSON. The server forwards them
-unmodified over SSE. The SDK (`envelope-stream-parser.ts`, wired into
+With tools, the SSE stream carries envelope JSON on every provider. The server forwards
+emulated deltas unmodified. OpenAI's native text and argument deltas are rewritten into the
+same envelope text by `createEnvelopeWriter`, because published SDKs read only that format. The SDK (`envelope-stream-parser.ts`, wired into
 `doStream`) incrementally parses that envelope. Once `result.action` resolves to
 `"answer"` it re-emits the `result.answer` value as `text-delta` parts (SON-527);
 once it resolves to `"tool_call"` it re-emits each call's `args` as
@@ -347,23 +350,23 @@ once it resolves to `"tool_call"` it re-emits each call's `args` as
 
 AI SDK multi-step behavior is client-orchestrated:
 
-1. qgrid returns emulated tool calls.
+1. qgrid returns tool calls.
 2. AI SDK executes tools locally.
 3. AI SDK calls qgrid again with tool results.
 4. qgrid asks the model to continue from those results.
 
 This is different from a provider-native tool loop. Neither Codex nor Claude Code executes the AI SDK tool functions.
 
-The composed schema is reapplied to tool-result follow-up turns. Final output is
-identified by `action: "answer"` rather than by whether a tool happened to be
-available or called.
+The tools and the user output schema are sent again on tool-result follow-up turns. Final
+output is identified by the turn holding an answer (`action: "answer"`, or no
+`function_call` on OpenAI) rather than by whether a tool happened to be available.
 
 AI SDK `toolChoice` decides which envelope variants and tools a turn gets:
 
 - `auto` or omitted: both variants; the model selects.
 - `required`: the SDK sends `toolChoice: "required"` and the server leaves out
   the answer variant, together with the user output schema only that variant
-  uses. OpenAI and Grok enforce this through the strict schema. Anthropic and
+  uses. OpenAI enforces it through `tool_choice`, Grok through the strict schema. Anthropic and
   Antigravity get it as prompt text, so an answer they return anyway fails as
   a tool envelope error.
 - `{ type: "tool", toolName }`: the SDK sends only that tool, as `required`.

@@ -19,7 +19,7 @@ Use this reference when comparing OpenAI, Anthropic, Grok, and Antigravity behav
 | Multi-turn | Full Responses-format history is sent on every request | Fresh spawn receives flattened full history through stream-json | Full Responses-format history is sent on every request |
 | Cache key | Opaque model-scoped affinity key plus stable serialized prefix | Anthropic prefix cache via Claude Code | Opaque model-scoped affinity key, also used to derive Grok conversation ids |
 | Built-in tools | Direct request includes only requested qgrid tools/options | Claude tools disabled via `--tools ""` | Captured proxy supports `web_search`/`x_search`, but qgrid's public tool path remains the shared emulation contract |
-| AI SDK tools | Emulated via qgrid structured output schema | Emulated via prompt envelope; not native Claude Code tools | Emulated via the strict qgrid action envelope (D8), not provider-executed function tools |
+| AI SDK tools | Native Responses `function` tools, `strict: false` | Emulated via prompt envelope; not native Claude Code tools | Emulated via the strict qgrid action envelope (D8), not provider-executed function tools |
 | Structured output | Strict JSON schema is sent in the direct Responses request | Schema is prompt text; consumer validation owns correctness | Strict JSON schema is sent in the direct Responses request |
 | Usage accounting | Input includes cached input | Native categories are summed into total input | Responses reports cached/reasoning/context tokens and `cost_in_usd_ticks` |
 | Cost source | qgrid model price fallback | Prefer Claude Code `total_cost_usd`, else qgrid fallback | Provider ticks are authoritative; catalog-seeded fallback when ticks are absent |
@@ -83,4 +83,4 @@ All three providers return `GenerateResult` with:
 
 OpenAI and Grok receive strictified output schemas from `buildStrictOutputSchema`; Anthropic and Antigravity receive the original schema as prompt text and only have its syntax validated.
 
-Tool calling uses qgrid's shared action-envelope path. It is not native provider tool execution on any public route (`packages/api/src/application/qgrid/qgrid.dispatcher.ts`, `tool-emulation.ts`).
+OpenAI gets caller tools as native functions; the other providers use qgrid's shared action envelope. No provider executes the tools (`packages/api/src/application/qgrid/qgrid.dispatcher.ts`, `tool-emulation.ts`).

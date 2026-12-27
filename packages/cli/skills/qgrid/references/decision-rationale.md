@@ -61,8 +61,12 @@ Sources:
 
 Key decisions:
 
-- qgrid tool calling is intentionally implemented through structured-output emulation, not native provider tool use. The provider call returns a structured action with tool calls; the AI SDK loop executes tools and sends follow-up turns.
-- Tools and `jsonSchema` share one provider structured-output slot by composing
+- Tool calling goes through structured-output emulation on Grok, Anthropic, and Antigravity, and through native `function` tools on OpenAI. In both cases the AI SDK loop executes tools and sends follow-up turns.
+- OpenAI moved from emulation to native functions on 2026-12-28. In the envelope, `args` is a JSON string inside JSON, so a model writing code has to escape every backslash and quote twice, and it often failed: 191 of 15,930 logged tool calls held broken JSON. Twelve such turns were sent again on `openai/gpt-6.1-terra`, 54 runs per method: broken arguments in code-carrying tools went from 5 of 40 calls to 0 of 49, and unparseable envelopes from 3 to 0.
+  - Two recorded conversations replayed over 9 turns, twice each, used 24% and 29% less input. Uncached input went from 13.6k to 11.9k tokens in one and from 7.7k to 9.9k in the other. Requests sharing instructions and tools but starting a new conversation hit the prompt cache less often (1 of 16 against 11 of 16), yet read no more uncached input on average (2,238 against 2,425 tokens).
+  - The model picks different tools: more turns saved directly instead of running code first, and turns held fewer parallel calls. Which is better was not measured, and no other model was.
+  - Why emulation was chosen for OpenAI at first is not recorded. A guess: qgrid then used the Codex protocol (2026-05), and direct Responses transport came later (2026-08).
+- In the envelope, tools and `jsonSchema` share one provider structured-output slot by composing
   an action envelope on every turn. Its final `answer` branch embeds the user's
   schema; its `tool_call` branch carries emulated AI SDK calls. This keeps final
   output constrained even when tools are available but never called.
@@ -82,8 +86,9 @@ Key decisions:
 - Lifecycle endpoints remain public because `createQgridLogger` records non-qgrid AI SDK calls into qgrid logs without forcing those calls through the qgrid provider.
 - Structured-output failures should fail honestly. Especially on Claude Code, partial or invalid structured output must not be rescued into a fake success.
 - Streaming with tools re-emits `answer` deltas by incrementally parsing the
-  envelope client-side (SDK 2.6.10, SON-527). The server keeps forwarding raw
-  envelope deltas unchanged; the SDK parser is preview-only and the strict
+  envelope client-side (SDK 2.6.10, SON-527). The server forwards emulated
+  envelope deltas unchanged and rewrites OpenAI's native deltas into the same
+  envelope text, so published SDKs keep working; the SDK parser is preview-only and the strict
   server decoder still owns the final result. Silence-on-anomaly plus the done
   full-text fallback means the worst case degrades to the old hold-everything
   behavior, never to leaked envelope text. See
@@ -181,7 +186,7 @@ Key decisions:
 - **D5 — no new workspace package:** Grok runtime code lives under `packages/api/src/utils/providers/grok/`; SDK adapters stay in `packages/ai-sdk/src/`.
 - **D6 — exclude on-demand billing:** An account with `/settings.on_demand_enabled = true` is ineligible. There is no per-token override because the exclusion closes accidental paid usage.
 - **D7 — shared weighted routing:** Grok uses the common `SmoothWeightedRoundRobin` with `tokens.weight`, after quota, on-demand, cooldown, entitlement, and optional in-flight gates.
-- **D8 — preserve tool emulation:** Grok remains on qgrid's shared strict action-envelope tool contract. The provider can emit native function calls, but qgrid callers continue to receive the same emulated AI SDK multi-step lifecycle as the other routes.
+- **D8 — preserve tool emulation:** Grok remains on qgrid's shared strict action-envelope tool contract. The provider can emit native function calls, but qgrid callers continue to receive the same emulated AI SDK multi-step lifecycle as the other routes. OpenAI left the envelope on 2026-12-28 because of broken arguments; Grok was not measured for that.
 
 Current implementation evidence is in `grok-constants.ts`, `grok-dispatcher.ts`, `grok-oauth.ts`, `grok-media-client.ts`, `packages/api/src/application/qgrid/qgrid.frame.ts`, and `qgrid.dispatcher.ts`. See `references/grok-runtime.md` for operational details and unverified gaps.
 
