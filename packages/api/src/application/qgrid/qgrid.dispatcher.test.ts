@@ -5,6 +5,7 @@ import {
   type GenerateResult,
   type GenerateStreamCallbacks,
 } from "../../utils/providers/common/provider-dispatcher";
+import { type JsonValue } from "../../utils/providers/common/provider-types";
 import { systemHash } from "./conv-routing";
 import { OpenAIDispatcher } from "../../utils/providers/openai/openai-dispatcher";
 import { ImageGenerationError } from "../../utils/providers/openai/openai-responses-runtime";
@@ -244,34 +245,58 @@ describe("QgridDispatcherClass", () => {
     await provider.stop();
   });
 
+  async function openaiToolTurn(events: JsonValue[], jsonSchema?: string) {
+    const provider = new OpenAIDispatcher("https", {clientFactory: () => ({
+      async *responses() {
+        for (const event of events) yield normalizeOpenAIEvent(event)!;
+        yield normalizeOpenAIEvent({type: "response.completed", response: {id: "r", model: "gpt-6-luna"}})!;
+      },
+    })});
+    await provider.onTokenAdded(1, "test", {accessToken: "unused", refreshToken: "", accountId: "unused", accessTokenExpiresAt: Date.now()+60000});
+    const dispatcher = new QgridDispatcherClass();
+    dispatcher.openaiDispatcher = provider;
+    const input = {model: "openai/gpt-6-luna", prompt: "hi", tools: [{name: "search", inputSchema: {type: "object"}}], jsonSchema};
+    const deltas: string[] = [];
+    let streamed: QueryOutput | undefined;
+    try {
+      const generated = await dispatcher.query(input);
+      await dispatcher.queryStream(input, {onDelta: (delta) => deltas.push(delta), onComplete: (value) => {streamed = value;}, onError: vi.fn()});
+
+      return {generated, streamed, deltas};
+    } finally {
+      await provider.stop();
+    }
+  }
+
   it.each([
     ["text", undefined, 'a "b"\n', 'a "b"\n'],
     ["json", '{"type":"object"}', '{"a":"\\n"}', {a: "\n"}],
-  ])("streams a native %s answer as an answer envelope", async (_kind, jsonSchema, text, answer) => {
-    const dispatcher = new QgridDispatcherClass();
-    dispatcher.openaiDispatcher = {
-      generateStream: async (_req: GenerateRequest, cb: GenerateStreamCallbacks) => {
-        for (const char of text) cb.onDelta(char);
-        cb.onComplete(providerResult({text}));
-      },
-    } as never;
-    const deltas: string[] = [];
-    let output: QueryOutput | undefined;
-    await dispatcher.queryStream(
-      {model: "openai/gpt-6-luna", prompt: "hi", tools: [{name: "search", inputSchema: {type: "object"}}], jsonSchema},
-      {onDelta: (delta) => deltas.push(delta), onComplete: (value) => {output = value;}, onError: vi.fn()},
-    );
+  ])("returns a native %s answer and streams it as an answer envelope", async (_kind, jsonSchema, text, answer) => {
+    const {generated, streamed, deltas} = await openaiToolTurn([...text].map((delta) => ({type: "response.output_text.delta", item_id: "m", delta})), jsonSchema);
 
     expect(JSON.parse(deltas.join(""))).toEqual({result: {action: "answer", answer, toolCalls: null}});
-    expect(output).toMatchObject({text, finishReason: "stop", content: [{type: "text", text}]});
+    for (const output of [generated, streamed]) {
+      expect(output).toMatchObject({text, finishReason: "stop", content: [{type: "text", text}]});
+    }
+  });
+
+  it("returns the native tool call when the model also writes text in the same turn", async () => {
+    const item = {type: "function_call", call_id: "c", name: "search"};
+    const {generated, streamed, deltas} = await openaiToolTurn([
+      {type: "response.output_text.delta", item_id: "m", delta: "Searching."},
+      {type: "response.output_item.added", item: {...item, arguments: ""}},
+      {type: "response.function_call_arguments.delta", delta: "{}"},
+      {type: "response.output_item.done", item: {...item, arguments: "{}"}},
+    ]);
+
+    expect(JSON.parse(deltas.join("")).result.answer).toBe("Searching.");
+    for (const output of [generated, streamed]) {
+      expect(output).toMatchObject({finishReason: "tool-calls", content: [{type: "tool-call", toolName: "search", input: "{}"}]});
+    }
   });
 
   it("rejects a native turn that ends with neither an answer nor a tool call", async () => {
-    const dispatcher = new QgridDispatcherClass();
-    dispatcher.openaiDispatcher = {generate: async () => providerResult({text: ""})} as never;
-    await expect(
-      dispatcher.query({model: "openai/gpt-6-luna", prompt: "hi", tools: [{name: "search", inputSchema: {type: "object"}}]}),
-    ).rejects.toThrow("no answer and no tool call");
+    await expect(openaiToolTurn([])).rejects.toThrow("no answer and no tool call");
   });
 
   it("accepts only boolean thinking values on both query and prepareStream's shared input", () => {

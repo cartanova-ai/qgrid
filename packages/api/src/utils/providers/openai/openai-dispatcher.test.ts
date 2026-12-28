@@ -451,8 +451,10 @@ describe("OpenAIDispatcher direct runtime", () => {
       onComplete: complete,
       onError: vi.fn(),
     });
-    expect(deltas).toEqual(["a", "b"]);
-    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ text: "ab" }));
+    const envelope = '{"result":{"action":"answer","answer":"ab","toolCalls":null}}';
+    expect(deltas.join("")).toBe(envelope);
+    expect(deltas.length).toBeGreaterThan(2);
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ text: envelope }));
   });
 
   it("reports the selected token and the first-delta TTFT as progress before completing", async () => {

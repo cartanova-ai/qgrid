@@ -6,8 +6,6 @@ import {
   type GenerateResult,
   type GenerateStreamCallbacks,
   type GeneratedImage,
-  type ProviderToolCall,
-  type ToolInputEvent,
 } from "../common/provider-dispatcher";
 import { isJsonObject, jsonString } from "../common/provider-types";
 import { ThinkingValidationError } from "../common/thinking";
@@ -21,6 +19,7 @@ import {
 import { HandshakeGate } from "./openai-concurrency";
 import { type OpenAIDirectClient, type OpenAIDirectClientOptions } from "./openai-direct-client";
 import { type OpenAITokenPool, type TokenSelection } from "./openai-token-pool";
+import { createToolEnvelopeWriter } from "./openai-tool-envelope";
 import { type OpenAITransportKind } from "./openai-transport-config";
 
 // Verified with the subscription Responses backend; public API support is not sufficient.
@@ -291,18 +290,14 @@ export class OpenAIResponsesRuntime {
       );
 
     try {
-      cb.onComplete(await this.run(req, cb.onDelta, cb.onToolInput));
+      cb.onComplete(await this.run(req, cb.onDelta));
     } catch (error) {
       cb.onError(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
   }
 
-  async run(
-    req: GenerateRequest,
-    onDelta?: (text: string) => void,
-    onToolInput?: (event: ToolInputEvent) => void,
-  ): Promise<GenerateResult> {
+  async run(req: GenerateRequest, onDelta?: (text: string) => void): Promise<GenerateResult> {
     if (req.thinking === false) {
       const model = req.model ?? "";
 
@@ -334,7 +329,7 @@ export class OpenAIResponsesRuntime {
     try {
       if (signal.aborted) throw abortError(signal);
 
-      return await this.runDirect(lease, { ...req, abortSignal: signal }, onDelta, onToolInput);
+      return await this.runDirect(lease, { ...req, abortSignal: signal }, onDelta);
     } finally {
       this.inFlight--;
       lease.release();
@@ -345,7 +340,6 @@ export class OpenAIResponsesRuntime {
     selection: TokenSelection,
     req: GenerateRequest,
     onDelta?: (text: string) => void,
-    onToolInput?: (event: ToolInputEvent) => void,
   ): Promise<GenerateResult> {
     const startedAt = Date.now();
     let firstDeltaAt: number | undefined;
@@ -358,8 +352,12 @@ export class OpenAIResponsesRuntime {
       req.onProgress?.({ ttftMs: firstDeltaAt - startedAt });
     };
 
-    const functionTools = hasFunctionTools(req);
-    const toolCalls: ProviderToolCall[] = [];
+    const envelope = hasFunctionTools(req)
+      ? createToolEnvelopeWriter(req.outputSchema === undefined ? "text" : "json", (chunk) =>
+          onDelta?.(chunk),
+        )
+      : undefined;
+
     const commentaryIds = new Set<string>();
 
     let usage = {
@@ -409,11 +407,16 @@ export class OpenAIResponsesRuntime {
       )) {
         if (event.type === "text-delta") {
           // Commentary beside a tool call is not the answer and would break a structured one.
-          if (functionTools && event.itemId && commentaryIds.has(event.itemId)) continue;
+          if (envelope && event.itemId && commentaryIds.has(event.itemId)) continue;
 
           markFirstDelta();
-          text += event.text;
-          onDelta?.(event.text);
+
+          if (envelope) {
+            envelope.answerDelta(event.text);
+          } else {
+            text += event.text;
+            onDelta?.(event.text);
+          }
         } else if (
           event.type === "output-item" &&
           event.item.type === "message" &&
@@ -422,25 +425,20 @@ export class OpenAIResponsesRuntime {
           const itemId = jsonString(event.item.id);
 
           if (itemId !== undefined) commentaryIds.add(itemId);
-        } else if (functionTools && event.type === "tool-input-delta") {
+        } else if (envelope && event.type === "tool-input-delta") {
           markFirstDelta();
-          onToolInput?.({ type: "delta", delta: event.delta });
+          envelope.toolCallDelta(event.delta);
         } else if (
-          functionTools &&
+          envelope &&
           event.type === "output-item" &&
           event.item.type === "function_call"
         ) {
           const toolName = jsonString(event.item.name) ?? "";
 
           if (event.completed) {
-            toolCalls.push({
-              toolCallId: jsonString(event.item.call_id) ?? "",
-              toolName,
-              input: jsonString(event.item.arguments) ?? "",
-            });
-            onToolInput?.({ type: "end" });
+            envelope.toolCallEnd(toolName, jsonString(event.item.arguments) ?? "");
           } else {
-            onToolInput?.({ type: "start", toolName });
+            envelope.toolCallStart(toolName);
           }
         } else if (event.type === "image") {
           if (auto) throw new ImageGenerationError("incomplete", "Unexpected image output");
@@ -601,11 +599,11 @@ export class OpenAIResponsesRuntime {
       this.releaseClient(clientEntry);
     }
 
+    if (envelope) text = envelope.end();
+
     const result = driverResult();
 
     if (images.length) result.images = images;
-
-    if (toolCalls.length) result.toolCalls = toolCalls;
 
     return result;
   }

@@ -55,7 +55,6 @@ import { composeSystemWithSchemaContract, isColdSpawnProvider } from "./schema-p
 import { type TokenSubscriber } from "./token-subscriber";
 import {
   applyToolCallEmulation,
-  createEnvelopeWriter,
   type EnvelopeParseCache,
   isToolCallEnvelope,
 } from "./tool-emulation";
@@ -345,7 +344,6 @@ export class QgridDispatcherClass {
       answerKind,
       toolChoice: input.toolChoice,
       parsedEnvelope,
-      nativeToolCalls: usesNativeTools(provider) ? (result.toolCalls ?? []) : undefined,
     });
   }
 
@@ -430,12 +428,6 @@ export class QgridDispatcherClass {
 
     let parsedEnvelope: EnvelopeParseCache | undefined;
 
-    // The stream contract carries tool turns as envelope text, so native deltas are rewritten into it.
-    const envelopeWriter =
-      input.tools?.length && usesNativeTools(provider)
-        ? createEnvelopeWriter(answerKind, cb.onDelta)
-        : undefined;
-
     await dispatcher.generateStream(
       {
         ...buildDirectRequest(
@@ -455,13 +447,11 @@ export class QgridDispatcherClass {
         coldHistory: decision.coldHistory,
       },
       {
-        onDelta: envelopeWriter?.text ?? cb.onDelta,
-        onToolInput: envelopeWriter?.toolInput,
+        onDelta: cb.onDelta,
         onThreadId: cb.onThreadId,
         onTurnId: cb.onTurnId,
         onComplete: (turnResult) => {
           this.recordCompleted(provider, turnResult.tokenName);
-          envelopeWriter?.end();
           cb.onComplete(
             applyToolCallEmulation(toEmulationResult(turnResult, input.serviceTier), input.tools, {
               threadCoord: issueConvContext(
@@ -473,7 +463,6 @@ export class QgridDispatcherClass {
               toolChoice: input.toolChoice,
               toolCallIdPrefix: input.toolCallIdPrefix,
               parsedEnvelope,
-              nativeToolCalls: usesNativeTools(provider) ? (turnResult.toolCalls ?? []) : undefined,
             }),
           );
         },
@@ -483,7 +472,8 @@ export class QgridDispatcherClass {
   }
 }
 
-// OpenAI takes caller tools as native functions; every other provider uses the tool envelope.
+// OpenAI is asked with native functions, the others with the envelope schema or prompt. Only the
+// request differs: every provider answers a turn with tools in the envelope.
 function usesNativeTools(provider: string | undefined): boolean {
   return provider === "openai";
 }
@@ -505,10 +495,6 @@ function buildDirectRequest(
     model,
     systemPrompt: input.system,
     outputSchema,
-    stopAfterOutputMessage:
-      input.tools?.length && !usesNativeTools(provider)
-        ? (text) => isToolCallEnvelope(text, input.tools!, answerKind, onParsedEnvelope)
-        : undefined,
     thinking: input.thinking,
     effort: input.thinking === false ? undefined : input.effort,
     verbosity: input.verbosity,
@@ -524,9 +510,14 @@ function buildDirectRequest(
 
   if (input.webSearch) request.tools = [{ type: "web_search" }];
 
-  if (input.tools?.length && usesNativeTools(provider)) {
-    request.tools = [...(request.tools ?? []), ...input.tools.map(toFunctionTool)];
+  const { tools } = input;
+
+  if (tools?.length && usesNativeTools(provider)) {
+    request.tools = [...(request.tools ?? []), ...tools.map(toFunctionTool)];
     request.toolChoice = input.toolChoice;
+  } else if (tools?.length) {
+    request.stopAfterOutputMessage = (text) =>
+      isToolCallEnvelope(text, tools, answerKind, onParsedEnvelope);
   }
 
   // Opaque namespaces; the Grok dispatcher reads `xai`, OpenAI ignores it.

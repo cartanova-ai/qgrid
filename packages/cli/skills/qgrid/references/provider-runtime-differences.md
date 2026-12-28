@@ -83,4 +83,4 @@ All three providers return `GenerateResult` with:
 
 OpenAI and Grok receive strictified output schemas from `buildStrictOutputSchema`; Anthropic and Antigravity receive the original schema as prompt text and only have its syntax validated.
 
-OpenAI gets caller tools as native functions; the other providers use qgrid's shared action envelope. No provider executes the tools (`packages/api/src/application/qgrid/qgrid.dispatcher.ts`, `tool-emulation.ts`).
+OpenAI gets caller tools as native functions; the other providers use qgrid's shared action envelope. No provider executes the tools (`packages/api/src/application/qgrid/qgrid.dispatcher.ts`, `tool-emulation.ts`, `openai-tool-envelope.ts`).

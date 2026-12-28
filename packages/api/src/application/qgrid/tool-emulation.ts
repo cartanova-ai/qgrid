@@ -3,10 +3,6 @@ import { Buffer } from "node:buffer";
 import { getLogger } from "@logtape/logtape";
 import { z } from "zod";
 
-import {
-  type ProviderToolCall,
-  type ToolInputEvent,
-} from "../../utils/providers/common/provider-dispatcher";
 import { jsonString, type JsonValue } from "../../utils/providers/common/provider-types";
 
 // 응답(모델 출력) envelope 의 자원 한도. caller 스키마 전처리 한도(CALLER_SCHEMA_LIMITS)와 값이
@@ -106,8 +102,6 @@ interface ToolCallEmulationOptions {
   toolChoice?: QueryInput["toolChoice"];
   toolCallIdPrefix?: string;
   parsedEnvelope?: EnvelopeParseCache;
-  // Set when the provider took `tools` natively: `result.text` is then the answer, not an envelope.
-  nativeToolCalls?: ProviderToolCall[];
 }
 
 export function applyToolCallEmulation(
@@ -115,7 +109,7 @@ export function applyToolCallEmulation(
   tools: QgridTool[] | undefined,
   options: ToolCallEmulationOptions,
 ): QueryOutput {
-  const { threadCoord, images, answerKind, toolChoice, parsedEnvelope, nativeToolCalls } = options;
+  const { threadCoord, images, answerKind, toolChoice, parsedEnvelope } = options;
 
   const toolCallIdPrefix =
     options.toolCallIdPrefix ?? `call_${Math.random().toString(36).slice(2, 10)}`;
@@ -123,21 +117,6 @@ export function applyToolCallEmulation(
   const runContext = threadCoord ? { threadCoord } : undefined;
 
   if (!tools?.length) {
-    return answerOutput(result, result.text, images, runContext);
-  }
-
-  if (nativeToolCalls) {
-    if (nativeToolCalls.length) {
-      const toolCalls = nativeToolCalls.map(({ toolName, input }) => ({ toolName, args: input }));
-
-      return toolCallOutput(result, toolCalls, toolCallIdPrefix, images, runContext);
-    }
-
-    if (toolChoice === "required") throw missingToolCallError();
-
-    // Commentary is left out of `text`, so a turn of commentary alone ends up here.
-    if (!result.text) throw new ToolCallEmulationError("the model gave no answer and no tool call");
-
     return answerOutput(result, result.text, images, runContext);
   }
 
@@ -151,7 +130,9 @@ export function applyToolCallEmulation(
   }
 
   // Cold-spawn providers get the contract as prompt text only, so the model can still break it.
-  if (toolChoice === "required") throw missingToolCallError();
+  if (toolChoice === "required") {
+    throw new ToolCallEmulationError("a tool call was required, but the model answered");
+  }
 
   const textAnswer =
     answerKind === "text" ? jsonString(parsed.answer) : JSON.stringify(parsed.answer);
@@ -161,53 +142,6 @@ export function applyToolCallEmulation(
   }
 
   return answerOutput(result, textAnswer, images, runContext);
-}
-
-function missingToolCallError(): ToolCallEmulationError {
-  return new ToolCallEmulationError("a tool call was required, but the model answered");
-}
-
-function escapeJsonString(text: string): string {
-  return JSON.stringify(text).slice(1, -1);
-}
-
-/**
- * Rewrites a native text or tool-call stream as envelope text, the stream format qgrid clients
- * parse for every provider. A turn is either an answer or tool calls, as in the envelope itself.
- */
-export function createEnvelopeWriter(answerKind: AnswerKind, write: (text: string) => void) {
-  const answerQuote = answerKind === "text" ? '"' : "";
-  let action: EnvelopeResponse["action"] | undefined;
-
-  return {
-    text(delta: string): void {
-      if (action === "tool_call") return;
-
-      if (!action) write(`{"result":{"action":"answer","answer":${answerQuote}`);
-      action = "answer";
-      write(answerKind === "text" ? escapeJsonString(delta) : delta);
-    },
-
-    toolInput(event: ToolInputEvent): void {
-      if (action === "answer") return;
-
-      if (event.type === "start") {
-        write(action ? "," : '{"result":{"action":"tool_call","answer":null,"toolCalls":[');
-        action = "tool_call";
-        write(`{"toolName":${JSON.stringify(event.toolName)},"args":"`);
-      } else if (event.type === "delta") {
-        write(escapeJsonString(event.delta));
-      } else {
-        write('"}');
-      }
-    },
-
-    end(): void {
-      if (action === "answer") write(`${answerQuote},"toolCalls":null}}`);
-
-      if (action === "tool_call") write("]}}");
-    },
-  };
 }
 
 export function isToolCallEnvelope(

@@ -3248,10 +3248,7 @@ describe("QgridFrame Grok query contract (U11)", () => {
       result: { action: "tool_call", answer: null, toolCalls: [{ toolName: "get_weather", args: '{"city":"Seoul"}' }] },
     });
     const grok = directProvider(grokTurn({ text: envelope }));
-    const openai = directProvider(grokTurn({
-      text: "", model: "gpt-6-sol", providerMetadata: undefined,
-      toolCalls: [{ toolCallId: "upstream", toolName: "get_weather", input: '{"city":"Seoul"}' }],
-    }));
+    const openai = directProvider(grokTurn({ text: envelope, model: "gpt-6-sol", providerMetadata: undefined }));
     const routing = new QgridDispatcherClass({ grokDispatcher: grok });
     routing.openaiDispatcher = openai as never;
 

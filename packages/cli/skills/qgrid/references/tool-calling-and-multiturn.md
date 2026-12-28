@@ -19,7 +19,7 @@ qgrid supports the AI SDK `tools` interface. OpenAI receives the tools as native
 - Users write normal AI SDK code with `generateText`, `streamText`, `tools`, `stopWhen`, and related AI SDK APIs.
 - The AI SDK owns client-side tool execution.
 - qgrid owns LLM turns and request logging.
-- On OpenAI, qgrid sends the tools as `function` definitions and maps the returned `function_call` items into AI SDK `tool-call` content.
+- On OpenAI, qgrid sends the tools as `function` definitions. The OpenAI runtime rewrites the returned `function_call` items as the action envelope, so the rest of the server handles every provider the same way.
 - On the other providers, qgrid turns the tools into an action-envelope schema, the model emits one object holding either a final answer or tool calls, and qgrid maps that object into AI SDK `tool-call` content.
 - The AI SDK executes the actual tool functions and calls qgrid again with tool results.
 
@@ -299,10 +299,9 @@ The public abstraction is AI SDK tools on every provider. Which wire format carr
 
 ## Applying Emulated Tool Calls
 
-On OpenAI, `applyToolCallEmulation` takes the native calls as they are: it adds the qgrid
-`toolCallId` and leaves the rest to AI SDK, which validates names and arguments. A turn with
-neither an answer nor a call raises `ToolCallEmulationError`. The rest of this section is about
-the envelope.
+OpenAI turns arrive here as an envelope too, written by `openai-tool-envelope.ts` from the native
+items. If the model writes an answer and a tool call in one turn, the call wins in the result. A
+turn with neither fails.
 
 `applyToolCallEmulation` handles provider text with a single strict decoder.
 There is no tolerant mode: any malformed, degenerate, or non-JSON envelope on a
@@ -323,7 +322,7 @@ Unknown tool names throw. `answerKind` is required and derived from
 
 With tools, the SSE stream carries envelope JSON on every provider. The server forwards
 emulated deltas unmodified. OpenAI's native text and argument deltas are rewritten into the
-same envelope text by `createEnvelopeWriter`, because published SDKs read only that format. The SDK (`envelope-stream-parser.ts`, wired into
+same envelope text by `createToolEnvelopeWriter` in the OpenAI runtime, because published SDKs read only that format. The SDK (`envelope-stream-parser.ts`, wired into
 `doStream`) incrementally parses that envelope. Once `result.action` resolves to
 `"answer"` it re-emits the `result.answer` value as `text-delta` parts (SON-527);
 once it resolves to `"tool_call"` it re-emits each call's `args` as

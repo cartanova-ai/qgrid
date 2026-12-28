@@ -194,15 +194,7 @@ export interface StreamCallbacks<TComplete> {
 
 // 상위(qgrid.dispatcher)로 가는 스트림 콜백. onComplete 는 non-stream 의 GenerateResult 와
 // 동일 shape(tokenName/threadCoord 포함)를 받아, 두 경로가 같은 일급 타입을 공유한다.
-export type GenerateStreamCallbacks = StreamCallbacks<GenerateResult> & {
-  // Native function calls, one at a time in call order.
-  onToolInput?: (event: ToolInputEvent) => void;
-};
-
-export type ToolInputEvent =
-  | { type: "start"; toolName: string }
-  | { type: "delta"; delta: string }
-  | { type: "end" };
+export type GenerateStreamCallbacks = StreamCallbacks<GenerateResult>;
 
 export interface ProviderDispatcher {
   generate(req: GenerateRequest): Promise<GenerateResult>;
